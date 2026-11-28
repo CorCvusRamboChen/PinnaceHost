@@ -1,5 +1,6 @@
 import PinnaceProtocol
 import SwiftUI
+import SystemConfiguration
 
 struct HostPanel: View {
   let model: HostModel
@@ -39,14 +40,7 @@ struct HostPanel: View {
   }
 
   @ViewBuilder private var privacyScreen: some View {
-    HStack {
-      Text("配对码")
-      Text(model.pairingCode)
-        .font(.title2.monospacedDigit().weight(.semibold))
-        .textSelection(.enabled)
-      Spacer()
-      Button("更换") { model.changePairingCode() }
-    }
+    if let trust = model.trust { devices(trust) }
     Toggle("允许 iPhone 不遮挡屏幕", isOn: Bindable(model).allowsVisibleScreen)
     Text(model.allowsVisibleScreen ? "iPhone 可以选择连接期间不遮挡屏幕" : "连接期间 Mac 屏幕会被遮挡")
       .font(.caption)
@@ -61,6 +55,30 @@ struct HostPanel: View {
       Text("等待 iPhone 连接（端口 \(port)）")
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder private func devices(_ trust: DeviceTrust) -> some View {
+    if let name = SCDynamicStoreCopyLocalHostName(nil) as String? {
+      HStack {
+        Text("地址")
+        Text(name + ".local")
+          .monospaced()
+          .textSelection(.enabled)
+      }
+    }
+    let phones = trust.accountDevices.filter { $0.role == .client }.count
+    Text(trust.accountFailure ?? "同一 iCloud 账户的 \(phones) 台设备可直接连接；其他设备需输入这台 Mac 的登录密码，并在这里允许")
+      .font(.caption)
+      .foregroundStyle(trust.accountFailure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+      .fixedSize(horizontal: false, vertical: true)
+    ForEach(trust.approved) { device in
+      HStack {
+        Image(systemName: "iphone")
+        Text(device.name)
+        Spacer()
+        Button("移除") { trust.remove(device.key) }
+      }
     }
   }
 

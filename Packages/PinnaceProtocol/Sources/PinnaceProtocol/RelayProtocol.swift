@@ -1,6 +1,6 @@
-import CryptoKit
 import Foundation
 import Network
+import Security
 
 public enum PinnaceRelay {
   public static let defaultPort: UInt16 = 5988
@@ -8,19 +8,32 @@ public enum PinnaceRelay {
   /// A 4:4:4 keyframe of a large display at a LAN bitrate runs to a few megabytes.
   public static let maxFrameSize = 16 << 20
 
-  /// TCP wrapped in TLS keyed by the host's pairing code, so only a phone that knows the code gets through, and the
-  /// screen and keystrokes cross the network encrypted.
-  public static func parameters(pairingCode: String) -> NWParameters {
+  /// How Pinnace Host advertises itself on the local network. Its TXT record carries `txtKey` and `txtHost`.
+  public static let bonjourType = "_pinnace._tcp"
+  /// The host's key, as `DeviceIdentity.key`.
+  public static let txtKey = "key"
+  /// The host's local name, such as `studio.local`, to save as its address.
+  public static let txtHost = "host"
+
+  /// TCP wrapped in TLS 1.3 where each end presents its device's key, so the screen and keystrokes cross the network
+  /// encrypted, to a peer known by its key. `acceptsPeer` decides on the other end's key during the handshake. A host
+  /// takes every phone there and decides once connected, so it can tell a phone it doesn't know why: see
+  /// `ControlResponse.authenticationRequired`.
+  public static func parameters(
+    identity: DeviceIdentity,
+    asHost: Bool = false,
+    acceptsPeer: @escaping @Sendable (String) -> Bool = { _ in true }
+  ) -> NWParameters {
     let tls = NWProtocolTLS.Options()
-    let key = HMAC<SHA256>.authenticationCode(for: Data("Pinnace".utf8), using: SymmetricKey(data: Data(pairingCode.utf8)))
-    sec_protocol_options_add_pre_shared_key(
-      tls.securityProtocolOptions,
-      key.withUnsafeBytes { DispatchData(bytes: $0) } as __DispatchData,
-      Data("Pinnace".utf8).withUnsafeBytes { DispatchData(bytes: $0) } as __DispatchData
-    )
-    sec_protocol_options_append_tls_ciphersuite(
-      tls.securityProtocolOptions, tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!
-    )
+    let options = tls.securityProtocolOptions
+    sec_protocol_options_set_local_identity(options, sec_identity_create(identity.identity)!)
+    sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
+    if asHost { sec_protocol_options_set_peer_authentication_required(options, true) }
+    // Self-signed, so the system's own evaluation would refuse every peer.
+    sec_protocol_options_set_verify_block(options, { _, trust, complete in
+      let leaf = (SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate])?.first
+      complete(leaf.flatMap(DeviceIdentity.key(of:)).map(acceptsPeer) ?? false)
+    }, .global(qos: .userInitiated))
     let tcp = NWProtocolTCP.Options()
     tcp.noDelay = true
     tcp.connectionTimeout = 10
@@ -29,6 +42,18 @@ public enum PinnaceRelay {
     tcp.keepaliveInterval = 5
     tcp.keepaliveCount = 3
     return NWParameters(tls: tls, tcp: tcp)
+  }
+
+  /// The key the other end of `connection` presented, once it is ready.
+  public static func peerKey(of connection: NWConnection) -> String? {
+    guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else {
+      return nil
+    }
+    var leaf: SecCertificate?
+    _ = sec_protocol_metadata_access_peer_certificate_chain(metadata.securityProtocolMetadata) { certificate in
+      if leaf == nil { leaf = sec_certificate_copy_ref(certificate).takeRetainedValue() }
+    }
+    return leaf.flatMap(DeviceIdentity.key(of:))
   }
 }
 
@@ -183,6 +208,9 @@ public struct RelayFrameParser: Sendable {
 /// Client → host control messages carried on `RelayChannel.control`.
 /// Closing the relay connection ends the session.
 public enum ControlRequest: Codable, Hashable, Sendable {
+  /// Answers `authenticationRequired` with the Mac's login password, which the phone keeps to unlock the Mac with.
+  /// `deviceName` is what the Mac shows when it asks whether to let the phone in.
+  case authenticate(password: String, deviceName: String)
   case beginSession(SessionOptions)
   /// Resizes the session's display, for example when the phone turns. Answered with `display`.
   case resizeDisplay(pixelWidth: Int, pixelHeight: Int)
@@ -238,10 +266,23 @@ public enum ScrollGesturePhase: String, Codable, Hashable, Sendable {
   case momentumBegan, momentum, momentumEnded
 }
 
+public enum AuthenticationFailure: String, Codable, Hashable, Sendable {
+  case wrongPassword
+  /// The person at the Mac refused, or didn't answer in time.
+  case denied
+}
+
 /// Host → client control messages carried on `RelayChannel.control`.
 public enum ControlResponse: Codable, Hashable, Sendable {
-  /// Sent immediately when the client connects.
+  /// Sent when a client the host trusts connects, or once `authenticate` let it in. Nothing else comes before it.
   case hello(HostCapabilities)
+  /// Sent instead of `hello` to a client whose key the host doesn't know, neither from the same iCloud account nor
+  /// from an earlier approval. The host ignores every request but `authenticate` until it sends `hello`.
+  case authenticationRequired
+  /// The password was right, and the host is asking the person at the Mac whether to let the client in.
+  case awaitingApproval
+  /// `authenticate` didn't let the client in; the connection closes after it.
+  case authenticationFailed(AuthenticationFailure)
   /// Sent once the session's display exists and its video is about to start.
   case sessionReady(appliedPrivacyScreen: Bool, display: DisplayGeometry)
   /// Sent if the host cannot start the session, for example without the Screen Recording permission.

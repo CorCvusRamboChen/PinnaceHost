@@ -11,8 +11,8 @@ final class HostModel {
   private(set) var appName: String?
   private(set) var snapshot: TouchBarSnapshot?
   private(set) var failure: String?
-  /// What a phone enters to connect; it keys the connection's encryption.
-  private(set) var pairingCode: String
+  /// Which phones may connect; nil when this Mac's key can't be read or made.
+  let trust: DeviceTrust?
   /// Whether a phone may keep the Mac's own displays lit during its session.
   var allowsVisibleScreen: Bool {
     didSet {
@@ -77,15 +77,17 @@ final class HostModel {
   }
 
   init() {
-    pairingCode = UserDefaults.standard.string(forKey: "pairingCode") ?? Self.newPairingCode()
+    trust = DeviceIdentity.load(tag: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
+      .map(DeviceTrust.init(identity:))
     allowsVisibleScreen = UserDefaults.standard.bool(forKey: "allowsVisibleScreen")
-    UserDefaults.standard.set(pairingCode, forKey: "pairingCode")
+    UserDefaults.standard.removeObject(forKey: "pairingCode")
     if !TouchBarReader.isTrusted { TouchBarReader.requestTrust() }
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
     // The stream and the launcher's window previews need Screen Recording. Asked here, while someone is at the Mac;
     // macOS shows the prompt only the first time.
     if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
-    startControlServer()
+    controlFailure = trust == nil ? "无法在钥匙串中读取或创建这台 Mac 的密钥" : nil
+    if let trust { startControlServer(trust: trust) }
     // A display coming, going or changing size needs its cover to follow.
     Task {
       for await _ in NotificationCenter.default.notifications(named: NSApplication.didChangeScreenParametersNotification) {
@@ -132,14 +134,6 @@ final class HostModel {
     } catch {
       failure = "读取失败：\(error)"
     }
-  }
-
-  /// Makes a new pairing code; phones connected with the old one stay connected.
-  func changePairingCode() {
-    pairingCode = Self.newPairingCode()
-    UserDefaults.standard.set(pairingCode, forKey: "pairingCode")
-    relayServer?.stop()
-    startControlServer()
   }
 
   /// Makes session `id`'s display, or reuses the one a session left a moment ago, and blacks the Mac's out.
@@ -218,10 +212,6 @@ final class HostModel {
     }
     privacyScreen.cover(keeping: Set(activeSessions.values.map(\.display.id) + [spareDisplay?.id].compactMap { $0 }))
     return true
-  }
-
-  private static func newPairingCode() -> String {
-    String(format: "%06d", Int.random(in: 0..<1_000_000))
   }
 
   /// Answers the phone's requests once its session is ready.
@@ -463,10 +453,10 @@ final class HostModel {
     }
   }
 
-  private func startControlServer() {
+  private func startControlServer(trust: DeviceTrust) {
     do {
       let server = try RelayServer(
-        pairingCode: pairingCode,
+        trust: trust,
         capabilities: { [weak self] in self?.capabilities ?? HostCapabilities(canDisablePrivacyScreen: false) },
         onBeginSession: { [weak self] id, options in
           guard let self else { throw CancellationError() }

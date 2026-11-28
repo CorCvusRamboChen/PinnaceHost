@@ -9,6 +9,10 @@
 DEVELOPMENT_TEAM =
 PINNACE_BUNDLE_ID_PREFIX = com.example
 PRODUCT_BUNDLE_IDENTIFIER = $(PINNACE_BUNDLE_ID_PREFIX).pinnace.host
+// None by default: without iCloud the host still runs, and lets in only phones approved at the Mac. A team with an
+// iCloud container sets this to entitlements naming it, which the host reads back from its own signature.
+PINNACE_HOST_ENTITLEMENTS =
+CODE_SIGN_ENTITLEMENTS = $(PINNACE_HOST_ENTITLEMENTS)
 
 // Settings from a checkout that contains this directory, kept beside Host/ in Config/Signing.xcconfig.
 #include? "../../Config/Signing.xcconfig"
