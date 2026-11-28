@@ -10,7 +10,8 @@ public enum PinnaceRelay {
 
   /// How Pinnace Host advertises itself on the local network. Its TXT record carries `txtKey` and `txtHost`.
   public static let bonjourType = "_pinnace._tcp"
-  /// The host's key, as `DeviceIdentity.key`.
+  /// The host's key, as `DeviceIdentity.key`. Anyone on the network can advertise any key, so a phone takes it only as
+  /// a hint of which Mac is which, never as a reason to trust one: see `PinnacePairing`.
   public static let txtKey = "key"
   /// The host's local name, such as `studio.local`, to save as its address.
   public static let txtHost = "host"
@@ -18,7 +19,7 @@ public enum PinnaceRelay {
   /// TCP wrapped in TLS 1.3 where each end presents its device's key, so the screen and keystrokes cross the network
   /// encrypted, to a peer known by its key. `acceptsPeer` decides on the other end's key during the handshake. A host
   /// takes every phone there and decides once connected, so it can tell a phone it doesn't know why: see
-  /// `ControlResponse.authenticationRequired`.
+  /// `ControlResponse.pairingRequired(commitment:)`.
   public static func parameters(
     identity: DeviceIdentity,
     asHost: Bool = false,
@@ -208,9 +209,16 @@ public struct RelayFrameParser: Sendable {
 /// Client → host control messages carried on `RelayChannel.control`.
 /// Closing the relay connection ends the session.
 public enum ControlRequest: Codable, Hashable, Sendable {
-  /// Answers `authenticationRequired` with the Mac's login password, which the phone keeps to unlock the Mac with.
-  /// `deviceName` is what the Mac shows when it asks whether to let the phone in.
+  /// Answers `pairingRequired` with this phone's random value, step 2 of `PinnacePairing`. `deviceName` is what the
+  /// Mac shows when it asks whether to let the phone in.
+  case pair(nonce: Data, deviceName: String)
+  /// Gives the Mac's login password, which the phone keeps to unlock the Mac with, once the person at the phone
+  /// confirmed the pairing code; step 4 of `PinnacePairing`. Never sent to a Mac that hasn't paired in this connection.
   case authenticate(password: String, deviceName: String)
+  /// Asks a host that greeted with `hello` to pair anyway, before `beginSession`: the phone doesn't know the Mac's key
+  /// yet, as after the Mac's identity changed, so it can't tell the Mac from a device posing as it. Answered with
+  /// `pairingRequired`.
+  case requestPairing
   case beginSession(SessionOptions)
   /// Resizes the session's display, for example when the phone turns. Answered with `display`.
   case resizeDisplay(pixelWidth: Int, pixelHeight: Int)
@@ -270,18 +278,24 @@ public enum AuthenticationFailure: String, Codable, Hashable, Sendable {
   case wrongPassword
   /// The person at the Mac refused, or didn't answer in time.
   case denied
+  /// The host isn't taking pairings for now, after too many refused or failed ones, or while it is asking about
+  /// another phone. Nothing was shown at the Mac and no password was checked.
+  case tooManyAttempts
 }
 
 /// Host → client control messages carried on `RelayChannel.control`.
 public enum ControlResponse: Codable, Hashable, Sendable {
-  /// Sent when a client the host trusts connects, or once `authenticate` let it in. Nothing else comes before it.
+  /// Sent when a client the host trusts connects, or once pairing let it in. Nothing else comes before it but pairing.
   case hello(HostCapabilities)
   /// Sent instead of `hello` to a client whose key the host doesn't know, neither from the same iCloud account nor
-  /// from an earlier approval. The host ignores every request but `authenticate` until it sends `hello`.
-  case authenticationRequired
-  /// The password was right, and the host is asking the person at the Mac whether to let the client in.
+  /// from an earlier approval, and in answer to `requestPairing`: step 1 of `PinnacePairing`, with the SHA-256 of the
+  /// host's random value. The host ignores every request but the next step of pairing until it sends `hello`.
+  case pairingRequired(commitment: Data)
+  /// The host's random value, step 3 of `PinnacePairing`, after which both ends show the code.
+  case pairingNonce(Data)
+  /// The host is asking the person at the Mac whether to let the client in, showing the pairing code.
   case awaitingApproval
-  /// `authenticate` didn't let the client in; the connection closes after it.
+  /// Pairing didn't let the client in; the connection closes after it.
   case authenticationFailed(AuthenticationFailure)
   /// Sent once the session's display exists and its video is about to start.
   case sessionReady(appliedPrivacyScreen: Bool, display: DisplayGeometry)

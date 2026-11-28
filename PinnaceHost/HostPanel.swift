@@ -68,7 +68,7 @@ struct HostPanel: View {
       }
     }
     let phones = trust.accountDevices.filter { $0.role == .client }.count
-    Text(trust.accountFailure ?? "同一 iCloud 账户的 \(phones) 台设备可直接连接；其他设备需输入这台 Mac 的登录密码，并在这里允许")
+    Text(trust.accountFailure ?? "同一 iCloud 账户的 \(phones) 台设备可直接连接；其他设备要先在这里核对配对码并允许，再给出这台 Mac 的登录密码")
       .font(.caption)
       .foregroundStyle(trust.accountFailure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
       .fixedSize(horizontal: false, vertical: true)

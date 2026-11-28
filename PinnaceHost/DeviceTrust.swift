@@ -6,7 +6,7 @@ import Security
 import SystemConfiguration
 
 /// Which phones may connect: every device on this Mac's iCloud account, and each phone someone let in at the Mac after
-/// it gave the Mac's login password.
+/// pairing with it and giving the Mac's login password.
 @Observable
 final class DeviceTrust {
   struct Approved: Codable, Identifiable {
@@ -26,6 +26,9 @@ final class DeviceTrust {
   let identity: DeviceIdentity
   /// Nil in a build without the iCloud entitlement, as anyone's own build of the host is.
   private let directory: DeviceDirectory?
+  @ObservationIgnored private var limiter = PairingLimiter()
+  /// When iCloud was last looked at for a key it didn't know.
+  @ObservationIgnored private var lastAccountLook: ContinuousClock.Instant?
 
   init(identity: DeviceIdentity) {
     self.identity = identity
@@ -41,21 +44,46 @@ final class DeviceTrust {
   }
 
   /// Whether the phone with `key` may connect without asking. An unknown key looks at iCloud again first, for a
-  /// phone that joined the account since the last look.
+  /// phone that joined the account since the last look, at most every half minute, so a run of unknown connections
+  /// can't keep CloudKit busy.
   func trusts(_ key: String) async -> Bool {
     if isKnown(key) { return true }
+    if let last = lastAccountLook, ContinuousClock.now - last < .seconds(30) { return false }
+    lastAccountLook = .now
     await syncAccount()
     return isKnown(key)
   }
 
-  /// Lets in a phone that doesn't know it yet: its `password` has to be the Mac's login password, then the person at
-  /// the Mac decides, after `awaitingApproval`. Returns why not, or nil once it is let in for good.
-  func admit(
-    key: String, password: String, deviceName: String, awaitingApproval: () -> Void
+  /// Lets in a phone that paired with `code` (see `PinnacePairing`), from address `source`: the person at the Mac
+  /// decides first, then `password` gives what the phone sends once its own person confirmed the code, which has to be
+  /// the Mac's login password. `onAsking` comes just before the Mac asks. Returns why not, or nil once it is let in for
+  /// good.
+  ///
+  /// The login password is checked the way the login window checks it, so every wrong one counts toward locking the
+  /// account. So nothing is checked for a phone nobody let in, pairings are asked about one at a time, each refusal
+  /// makes its phone and its address wait twice as long as the last, and a few wrong passwords stop new pairings for
+  /// everyone for a while; see `PairingLimiter`.
+  func pair(
+    key: String, source: String, deviceName: String, code: String,
+    onAsking: () -> Void, password: () async -> String?
   ) async -> AuthenticationFailure? {
-    guard await Self.isLoginPassword(password) else { return .wrongPassword }
-    awaitingApproval()
-    guard await ApprovalPanel.ask(deviceName: deviceName) else { return .denied }
+    guard limiter.mayAsk(key: key, source: source) else { return .tooManyAttempts }
+    limiter.isAsking = true
+    defer { limiter.isAsking = false }
+    onAsking()
+    guard await ApprovalPanel.ask(deviceName: deviceName, source: source, code: code) else {
+      limiter.failed(key: key, source: source, wrongPassword: false)
+      return .denied
+    }
+    guard let password = await password(), limiter.mayCheckPassword() else {
+      limiter.failed(key: key, source: source, wrongPassword: false)
+      return .denied
+    }
+    guard await Self.isLoginPassword(password) else {
+      limiter.failed(key: key, source: source, wrongPassword: true)
+      return .wrongPassword
+    }
+    limiter.succeeded(key: key, source: source)
     approved.removeAll { $0.key == key }
     approved.append(Approved(key: key, name: deviceName))
     persist()
@@ -97,5 +125,61 @@ final class DeviceTrust {
     let node = try? ODNode(session: .default(), type: ODNodeType(kODNodeTypeAuthentication))
     let record = try? node?.record(withRecordType: kODRecordTypeUsers, name: NSUserName(), attributes: nil)
     return (try? record?.verifyPassword(password)) != nil
+  }
+}
+
+/// Keeps phones that aren't let in from wearing down this Mac's login password, or from keeping its person busy with
+/// requests. A wrong password from a phone the person let in is the only kind that reaches the system's check, and at
+/// most `maxWrongPasswords` of those, from all phones together, in each `passwordWindow`.
+struct PairingLimiter {
+  /// A pairing is being asked about at the Mac; others are turned away until it ends.
+  var isAsking = false
+  /// Refusals, timeouts, abandoned pairings and wrong passwords since the last success, by phone key, by address, and
+  /// for all phones together under `everyone`, with when the last one was.
+  private var strikes: [String: (count: Int, last: ContinuousClock.Instant)] = [:]
+  /// When the wrong passwords of the last `passwordWindow` were given.
+  private var wrongPasswords: [ContinuousClock.Instant] = []
+
+  static let maxWrongPasswords = 3
+  static let passwordWindow = Duration.seconds(15 * 60)
+  private static let everyone = "*"
+
+  /// Whether a phone with `key` at `source` may be asked about now.
+  func mayAsk(key: String, source: String, now: ContinuousClock.Instant = .now) -> Bool {
+    guard !isAsking, mayCheckPassword(now: now) else { return false }
+    let limits: [(id: String, wait: (Int) -> Duration)] = [
+      ("key:" + key, Self.wait), ("source:" + source, Self.wait), (Self.everyone, Self.everyoneWait),
+    ]
+    return limits.allSatisfy { limit in
+      guard let strike = strikes[limit.id] else { return true }
+      return now - strike.last >= limit.wait(strike.count)
+    }
+  }
+
+  /// Whether a password may go to the system's check now.
+  func mayCheckPassword(now: ContinuousClock.Instant = .now) -> Bool {
+    wrongPasswords.filter { now - $0 < Self.passwordWindow }.count < Self.maxWrongPasswords
+  }
+
+  mutating func failed(key: String, source: String, wrongPassword: Bool, now: ContinuousClock.Instant = .now) {
+    for id in ["key:" + key, "source:" + source, Self.everyone] {
+      strikes[id] = ((strikes[id]?.count ?? 0) + 1, now)
+    }
+    wrongPasswords.removeAll { now - $0 >= Self.passwordWindow }
+    if wrongPassword { wrongPasswords.append(now) }
+  }
+
+  mutating func succeeded(key: String, source: String) {
+    for id in ["key:" + key, "source:" + source, Self.everyone] { strikes[id] = nil }
+  }
+
+  /// For one phone or address: 10 seconds after the first strike, doubling each time up to an hour.
+  private static func wait(_ count: Int) -> Duration {
+    .seconds(min(10 << min(count - 1, 9), 3600))
+  }
+
+  /// For all phones together, so changing address or key doesn't escape it: 5 seconds doubling up to 5 minutes.
+  private static func everyoneWait(_ count: Int) -> Duration {
+    .seconds(min(5 << min(count - 1, 6), 300))
   }
 }
