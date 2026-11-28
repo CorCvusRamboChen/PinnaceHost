@@ -5,9 +5,10 @@ import PinnaceProtocol
 import Security
 import SystemConfiguration
 
-/// Which phones may connect: every device on this Mac's iCloud account, and each phone someone let in at the Mac after
-/// pairing with it and giving the Mac's login password. Any other phone is turned away before anything is asked, unless
-/// the person at the Mac opened the pairing window with 连接新设备: see `openPairingWindow()`.
+/// Which phones may connect: every device on this Mac's iCloud account, and each phone that paired with this Mac and
+/// gave its login password. Any other phone is turned away before anything is asked, unless the person at the Mac
+/// opened the pairing window with 连接新设备, and even then it has to show it can see the Mac's screen, by scanning
+/// the QR code the Mac shows or typing the code beside it: see `PinnacePairing` and `openPairingWindow()`.
 @Observable
 final class DeviceTrust {
   struct Approved: Codable, Identifiable {
@@ -18,10 +19,20 @@ final class DeviceTrust {
     var id: String { key }
   }
 
+  /// One opening of the pairing window, as `PairingPanel` shows it.
+  struct PairingWindow {
+    var end: Date
+    /// What the QR code carries.
+    let invitation: PinnacePairing.Invitation
+    /// The codes to type instead, which change every 30 seconds.
+    var codes: PinnacePairing.CodeSchedule
+    /// The phone that last asked to type a code instead of scanning; the panel shows the code once one has.
+    var typingDevice: String?
+  }
+
   private(set) var approved: [Approved]
-  /// Phones the person at the Mac allowed in this window whose password hasn't been checked yet. Only a phone listed
-  /// here has its password checked; it moves to `approved` once the password is right, and goes if it isn't. It
-  /// doesn't let a phone connect by itself, so a second connection from it meanwhile still has to pair.
+  /// Phones that paired in this window whose password is being checked. Listing one doesn't let it connect, so a
+  /// second connection from it meanwhile still has to pair.
   private(set) var awaitingPassword: [Approved] = []
   /// The devices on this Mac's iCloud account, this Mac among them.
   private(set) var accountDevices: [DeviceDirectory.Entry] = []
@@ -31,10 +42,10 @@ final class DeviceTrust {
   let identity: DeviceIdentity
   /// Nil in a build without the iCloud entitlement, as anyone's own build of the host is.
   private let directory: DeviceDirectory?
-  /// Until when phones this Mac doesn't know may pair; nil while the window is closed, as it is unless the person at
-  /// the Mac opens it.
-  private(set) var pairingWindowEnd: Date?
-  /// Told when the pairing window opens or closes, so the Mac is advertised on the network only while it is open.
+  /// Nil while the window is closed, as it is unless the person at the Mac opens it.
+  private(set) var pairingWindow: PairingWindow?
+  /// Told when the pairing window opens or closes, so the Mac is advertised on the network only while it is open, and
+  /// pairings still going when it closes end.
   @ObservationIgnored var onPairingWindowChange: ((Bool) -> Void)?
   @ObservationIgnored private var windowTimer: Task<Void, Never>?
   @ObservationIgnored private var limiter = PairingLimiter()
@@ -54,7 +65,7 @@ final class DeviceTrust {
     Task { await syncAccount() }
   }
 
-  /// Whether the phone with `key` may connect without asking. An unknown key looks at iCloud again first, for a
+  /// Whether the phone with `key` may connect without pairing. An unknown key looks at iCloud again first, for a
   /// phone that joined the account since the last look, at most every half minute, so a run of unknown connections
   /// can't keep CloudKit busy.
   func trusts(_ key: String) async -> Bool {
@@ -66,20 +77,29 @@ final class DeviceTrust {
   }
 
   /// How long the pairing window stays open.
-  static let pairingWindow = Duration.seconds(120)
+  static let pairingWindowLength = Duration.seconds(120)
 
   var isPairingOpen: Bool {
-    pairingWindowEnd.map { $0 > .now } ?? false
+    pairingWindow.map { $0.end > .now } ?? false
   }
 
-  /// Lets phones this Mac doesn't know pair for the next `pairingWindow`, and advertises the Mac on the network
-  /// meanwhile. It closes by itself, or once a phone is let in.
+  var pairingWindowEnd: Date? { pairingWindow?.end }
+
+  /// Lets phones this Mac doesn't know pair for the next `pairingWindowLength`, with a new QR code and new codes, and
+  /// advertises the Mac on the network meanwhile. It closes by itself, once a phone pairs, or after
+  /// `CodeSchedule.maxFailures` wrong codes.
   func openPairingWindow() {
-    pairingWindowEnd = .now + TimeInterval(Self.pairingWindow.components.seconds)
+    let now = Date.now
+    pairingWindow = PairingWindow(
+      end: now + TimeInterval(Self.pairingWindowLength.components.seconds),
+      invitation: PinnacePairing.Invitation(hostKey: identity.key, secret: PinnacePairing.random()),
+      codes: PinnacePairing.CodeSchedule(secret: PinnacePairing.random(), now: now)
+    )
     onPairingWindowChange?(true)
+    PairingPanel.show(trust: self)
     windowTimer?.cancel()
     windowTimer = Task { [weak self] in
-      try? await Task.sleep(for: Self.pairingWindow)
+      try? await Task.sleep(for: Self.pairingWindowLength)
       guard !Task.isCancelled else { return }
       self?.closePairingWindow()
     }
@@ -88,42 +108,100 @@ final class DeviceTrust {
   func closePairingWindow() {
     windowTimer?.cancel()
     windowTimer = nil
-    pairingWindowEnd = nil
-    onPairingWindowChange?(false)
+    let wasOpen = pairingWindow != nil
+    pairingWindow = nil
+    PairingPanel.close()
+    if wasOpen { onPairingWindowChange?(false) }
   }
 
-  /// Lets in a phone that paired with `code` (see `PinnacePairing`), from address `source`: the person at the Mac
-  /// decides first, then `password` gives what the phone sends once its own person confirmed the code, which has to be
-  /// the Mac's login password. `onAsking` comes just before the Mac asks. Returns why not, or nil once it is let in for
-  /// good.
-  ///
-  /// The login password is checked the way the login window checks it, so every wrong one counts toward locking the
-  /// account. So nothing happens at all outside the pairing window, a password is checked only for a phone the person
-  /// at the Mac allowed (see `awaitingPassword`), pairings are asked about one at a time, each refusal
-  /// makes its phone and its address wait twice as long as the last, and a few wrong passwords stop new pairings for
-  /// everyone for a while; see `PairingLimiter`.
-  func pair(
-    key: String, source: String, deviceName: String, code: String,
-    onAsking: () -> Void, password: () async -> String?
+  /// A phone that scanned the QR code, from address `source`: `proof` shows it did (see
+  /// `PinnacePairing.scanProof`), and `password` has to be the Mac's login password. Returns why not, or nil once the
+  /// phone is let in for good.
+  func pairScanned(
+    key: String, source: String, deviceName: String, proof: Data, password: String
+  ) async -> AuthenticationFailure? {
+    guard isPairingOpen, let pairingWindow else { return .pairingClosed }
+    guard limiter.mayAsk(key: key, source: source) else { return .tooManyAttempts }
+    guard PinnacePairing.isValidScanProof(
+      proof, secret: pairingWindow.invitation.secret, hostKey: identity.key, clientKey: key
+    ) else {
+      limiter.failed(key: key, source: source, wrongPassword: false)
+      return .denied
+    }
+    return await finish(key: key, source: source, deviceName: deviceName, password: password)
+  }
+
+  /// A phone that can't scan asks to type a code; the panel shows it from now on. Returns why not, or nil.
+  func requestCode(deviceName: String) -> AuthenticationFailure? {
+    guard isPairingOpen else { return .pairingClosed }
+    pairingWindow?.typingDevice = deviceName
+    return nil
+  }
+
+  nonisolated enum CodeAttempt: Sendable {
+    /// Check the phone against `code`, a bit at a time: see `PinnacePasskey`.
+    case check(code: String)
+    /// Another attempt is running, or one began less than a second ago.
+    case tooSoon
+    case closed
+    /// The window's attempts ran out; it is closed now.
+    case exhausted
+  }
+
+  /// Starts connection `connection`'s attempt at the code showing now. Every attempt that starts ends with
+  /// `codeAttemptFailed` or `codeAttemptPassed`, and uses its code up either way.
+  func beginCodeAttempt(connection: UUID) -> CodeAttempt {
+    guard isPairingOpen, pairingWindow != nil else { return .closed }
+    switch pairingWindow!.codes.begin(owner: connection.uuidString) {
+    case .check(let code):
+      return .check(code: code)
+    case .tooSoon:
+      return .tooSoon
+    case .exhausted:
+      closePairingWindow()
+      return .exhausted
+    }
+  }
+
+  /// Ends an attempt that didn't pass, or was given up on. Returns whether the window closed because no attempts are
+  /// left.
+  func codeAttemptFailed(connection: UUID) -> Bool {
+    guard pairingWindow != nil else { return false }
+    guard pairingWindow!.codes.fail(owner: connection.uuidString) else { return false }
+    closePairingWindow()
+    return true
+  }
+
+  /// Ends an attempt that passed every round. Returns false if it is no longer the attempt running, as after it ran
+  /// out of time, or the window closed; it doesn't count as passed then.
+  func codeAttemptPassed(connection: UUID) -> Bool {
+    guard isPairingOpen, pairingWindow?.codes.isRunning(owner: connection.uuidString) == true else { return false }
+    pairingWindow?.codes.succeed(owner: connection.uuidString)
+    return true
+  }
+
+  /// A phone whose typed code passed gives the password; returns why not, or nil once it is let in for good.
+  func finishCodePairing(
+    key: String, source: String, deviceName: String, password: String
   ) async -> AuthenticationFailure? {
     guard isPairingOpen else { return .pairingClosed }
     guard limiter.mayAsk(key: key, source: source) else { return .tooManyAttempts }
-    limiter.isAsking = true
-    defer { limiter.isAsking = false }
-    onAsking()
-    guard await ApprovalPanel.ask(deviceName: deviceName, source: source, code: code) else {
-      limiter.failed(key: key, source: source, wrongPassword: false)
-      return .denied
-    }
-    // Allowed, so listed; only a listed phone may have a password checked.
+    return await finish(key: key, source: source, deviceName: deviceName, password: password)
+  }
+
+  /// The login password is checked the way the login window checks it, so every wrong one counts toward locking the
+  /// account. So a password is checked only for a phone that showed it can see the Mac's screen, one at a time, each
+  /// wrong one makes its phone and its address wait twice as long as the last, and a few stop pairings for everyone
+  /// for a while; see `PairingLimiter`.
+  private func finish(key: String, source: String, deviceName: String, password: String) async -> AuthenticationFailure? {
+    // Another phone's password is being checked: wait for it, a few seconds at most.
+    for _ in 0..<50 where limiter.isChecking { try? await Task.sleep(for: .milliseconds(200)) }
+    guard !limiter.isChecking, limiter.mayCheckPassword() else { return .tooManyAttempts }
+    limiter.isChecking = true
+    defer { limiter.isChecking = false }
     awaitingPassword.removeAll { $0.key == key }
     awaitingPassword.append(Approved(key: key, name: deviceName))
     defer { awaitingPassword.removeAll { $0.key == key } }
-    guard let password = await password(), limiter.mayCheckPassword(), awaitingPassword.contains(where: { $0.key == key })
-    else {
-      limiter.failed(key: key, source: source, wrongPassword: false)
-      return .denied
-    }
     guard await Self.isLoginPassword(password) else {
       limiter.failed(key: key, source: source, wrongPassword: true)
       return .wrongPassword
@@ -135,8 +213,7 @@ final class DeviceTrust {
     return nil
   }
 
-  /// Takes back a phone's approval, or the person's yes to one waiting to give its password; it is asked for again the
-  /// next time the phone connects.
+  /// Takes back a phone's approval; it has to pair again the next time it connects.
   func remove(_ key: String) {
     approved.removeAll { $0.key == key }
     awaitingPassword.removeAll { $0.key == key }
@@ -181,14 +258,15 @@ final class DeviceTrust {
   }
 }
 
-/// Keeps phones that aren't let in from wearing down this Mac's login password, or from keeping its person busy with
-/// requests. A wrong password from a phone the person let in is the only kind that reaches the system's check, and at
-/// most `maxWrongPasswords` of those, from all phones together, in each `passwordWindow`.
+/// Keeps phones that aren't let in from wearing down this Mac's login password. A password from a phone that showed
+/// it can see the Mac's screen is the only kind that reaches the system's check, and at most `maxWrongPasswords`
+/// wrong ones, from all phones together, in each `passwordWindow`. Typed codes are limited apart from this, by
+/// `PinnacePairing.CodeSchedule`.
 struct PairingLimiter {
-  /// A pairing is being asked about at the Mac; others are turned away until it ends.
-  var isAsking = false
-  /// Refusals, timeouts, abandoned pairings and wrong passwords since the last success, by phone key, by address, and
-  /// for all phones together under `everyone`, with when the last one was.
+  /// A password is being checked; others are turned away until it is.
+  var isChecking = false
+  /// Scanned codes that didn't check and wrong passwords since the last success, by phone key, by address, and for all
+  /// phones together under `everyone`, with when the last one was.
   private var strikes: [String: (count: Int, last: ContinuousClock.Instant)] = [:]
   /// When the wrong passwords of the last `passwordWindow` were given.
   private var wrongPasswords: [ContinuousClock.Instant] = []
@@ -197,9 +275,9 @@ struct PairingLimiter {
   static let passwordWindow = Duration.seconds(15 * 60)
   private static let everyone = "*"
 
-  /// Whether a phone with `key` at `source` may be asked about now.
+  /// Whether a phone with `key` at `source` may try to pair now.
   func mayAsk(key: String, source: String, now: ContinuousClock.Instant = .now) -> Bool {
-    guard !isAsking, mayCheckPassword(now: now) else { return false }
+    guard mayCheckPassword(now: now) else { return false }
     let limits: [(id: String, wait: (Int) -> Duration)] = [
       ("key:" + key, Self.wait), ("source:" + source, Self.wait), (Self.everyone, Self.everyoneWait),
     ]
