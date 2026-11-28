@@ -173,8 +173,8 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     /// In round `round` of an attempt at `code` (see `PinnacePasskey`), with the phone's commitment and the Mac's
     /// random value once they exist.
     case passkey(code: String, round: Int, phoneCommitment: Data?, hostNonce: Data?)
-    /// The code passed; waiting for `authenticate`.
-    case codePassed
+    /// The phone proved it read the fleet, and the Mac answered, or the typed code passed; waiting for `authenticate`.
+    case paired
     /// The password is being checked.
     case finishing
     case admitted
@@ -290,7 +290,7 @@ private nonisolated final class RelaySession: @unchecked Sendable {
   func pairingWindowClosed() {
     queue.async { [self] in
       switch admission {
-      case .pairingOffered, .awaitingCode, .passkey, .codePassed:
+      case .pairingOffered, .awaitingCode, .passkey, .paired:
         // Nothing more is heard while the refusal goes out.
         admission = .checking
         sendControl(.authenticationFailed(.pairingClosed), closesAfter: true)
@@ -329,10 +329,8 @@ private nonisolated final class RelaySession: @unchecked Sendable {
       return
     case .pairingOffered:
       switch request {
-      case .pairScanned(let proof, let deviceName, let password):
-        return finishPairing(deviceName: deviceName) { [trust, source] key in
-          await trust.pairScanned(key: key, source: source, deviceName: deviceName, proof: proof, password: password)
-        }
+      case .pairScanned(let proof, let deviceName):
+        return checkScan(proof: proof, deviceName: deviceName)
       case .requestCode(let deviceName):
         return offerCode(deviceName: deviceName)
       default:
@@ -343,10 +341,10 @@ private nonisolated final class RelaySession: @unchecked Sendable {
       return beginCodeAttempt(phoneCommitment: commitment)
     case .passkey(let code, let round, let phoneCommitment, let hostNonce):
       return passkeyRound(request, code: code, round: round, phoneCommitment: phoneCommitment, hostNonce: hostNonce)
-    case .codePassed:
+    case .paired:
       guard case .authenticate(let password, let deviceName) = request else { return }
       return finishPairing(deviceName: deviceName) { [trust, source] key in
-        await trust.finishCodePairing(key: key, source: source, deviceName: deviceName, password: password)
+        await trust.finishPairing(key: key, source: source, deviceName: deviceName, password: password)
       }
     case .admitted:
       break
@@ -404,6 +402,26 @@ private nonisolated final class RelaySession: @unchecked Sendable {
   private func offerPairing() {
     admission = .pairingOffered
     sendControl(.pairingRequired)
+  }
+
+  /// The phone read the fleet: if its proof checks, the Mac proves the same back and waits for the password.
+  private func checkScan(proof: Data, deviceName: String) {
+    guard let key = peerKey else { return stop() }
+    admission = .checking
+    log.info("Client \(self.id.uuidString, privacy: .public) read the fleet as \(deviceName, privacy: .public) from \(self.source, privacy: .public)")
+    Task { [weak self, trust, source] in
+      let outcome = await trust.checkScan(key: key, source: source, proof: proof)
+      self?.queue.async { [weak self] in
+        guard let self, !stopped, case .checking = admission else { return }
+        switch outcome {
+        case .accepted(let hostProof):
+          admission = .paired
+          sendControl(.scanAccepted(proof: hostProof))
+        case .refused(let failure):
+          sendControl(.authenticationFailed(failure), closesAfter: true)
+        }
+      }
+    }
   }
 
   /// The phone can't scan: the Mac shows the code instead.
@@ -486,7 +504,7 @@ private nonisolated final class RelaySession: @unchecked Sendable {
         self?.queue.async { [weak self] in
           guard let self, !stopped, case .checking = admission else { return }
           guard passed else { return sendControl(.authenticationFailed(.denied), closesAfter: true) }
-          admission = .codePassed
+          admission = .paired
           sendControl(.passkeyReveal(round: round, nonce: hostNonce))
         }
       }

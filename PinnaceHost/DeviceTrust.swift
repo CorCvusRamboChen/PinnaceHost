@@ -8,7 +8,7 @@ import SystemConfiguration
 /// Which phones may connect: every device on this Mac's iCloud account, and each phone that paired with this Mac and
 /// gave its login password. Any other phone is turned away before anything is asked, unless the person at the Mac
 /// opened the pairing window with 连接新设备, and even then it has to show it can see the Mac's screen, by scanning
-/// the QR code the Mac shows or typing the code beside it: see `PinnacePairing` and `openPairingWindow()`.
+/// the fleet of boats the Mac shows or typing the code beside it: see `PinnacePairing` and `openPairingWindow()`.
 @Observable
 final class DeviceTrust {
   struct Approved: Codable, Identifiable {
@@ -22,7 +22,7 @@ final class DeviceTrust {
   /// One opening of the pairing window, as `PairingPanel` shows it.
   struct PairingWindow {
     var end: Date
-    /// What the QR code carries.
+    /// What the fleet of boats carries.
     let invitation: PinnacePairing.Invitation
     /// The codes to type instead, which change every 30 seconds.
     var codes: PinnacePairing.CodeSchedule
@@ -85,14 +85,14 @@ final class DeviceTrust {
 
   var pairingWindowEnd: Date? { pairingWindow?.end }
 
-  /// Lets phones this Mac doesn't know pair for the next `pairingWindowLength`, with a new QR code and new codes, and
+  /// Lets phones this Mac doesn't know pair for the next `pairingWindowLength`, with a new fleet and new codes, and
   /// advertises the Mac on the network meanwhile. It closes by itself, once a phone pairs, or after
   /// `CodeSchedule.maxFailures` wrong codes.
   func openPairingWindow() {
     let now = Date.now
     pairingWindow = PairingWindow(
       end: now + TimeInterval(Self.pairingWindowLength.components.seconds),
-      invitation: PinnacePairing.Invitation(hostKey: identity.key, secret: PinnacePairing.random()),
+      invitation: PinnacePairing.Invitation.random(hostKey: identity.key),
       codes: PinnacePairing.CodeSchedule(secret: PinnacePairing.random(), now: now)
     )
     onPairingWindowChange?(true)
@@ -114,21 +114,23 @@ final class DeviceTrust {
     if wasOpen { onPairingWindowChange?(false) }
   }
 
-  /// A phone that scanned the QR code, from address `source`: `proof` shows it did (see
-  /// `PinnacePairing.scanProof`), and `password` has to be the Mac's login password. Returns why not, or nil once the
-  /// phone is let in for good.
-  func pairScanned(
-    key: String, source: String, deviceName: String, proof: Data, password: String
-  ) async -> AuthenticationFailure? {
-    guard isPairingOpen, let pairingWindow else { return .pairingClosed }
-    guard limiter.mayAsk(key: key, source: source) else { return .tooManyAttempts }
-    guard PinnacePairing.isValidScanProof(
-      proof, secret: pairingWindow.invitation.secret, hostKey: identity.key, clientKey: key
-    ) else {
+  /// A phone that read the fleet, from address `source`: `proof` shows it did (see `PinnacePairing.scanProof`).
+  /// Returns the Mac's own proof, which the phone checks before it gives the password, or why not.
+  func checkScan(key: String, source: String, proof: Data) -> ScanCheck {
+    guard isPairingOpen, let pairingWindow else { return .refused(.pairingClosed) }
+    guard limiter.mayAsk(key: key, source: source) else { return .refused(.tooManyAttempts) }
+    let secret = pairingWindow.invitation.secret
+    guard PinnacePairing.isValidScanProof(proof, by: .phone, secret: secret, hostKey: identity.key, clientKey: key)
+    else {
       limiter.failed(key: key, source: source, wrongPassword: false)
-      return .denied
+      return .refused(.denied)
     }
-    return await finish(key: key, source: source, deviceName: deviceName, password: password)
+    return .accepted(hostProof: PinnacePairing.scanProof(by: .host, secret: secret, hostKey: identity.key, clientKey: key))
+  }
+
+  nonisolated enum ScanCheck: Sendable {
+    case accepted(hostProof: Data)
+    case refused(AuthenticationFailure)
   }
 
   /// A phone that can't scan asks to type a code; the panel shows it from now on. Returns why not, or nil.
@@ -180,8 +182,9 @@ final class DeviceTrust {
     return true
   }
 
-  /// A phone whose typed code passed gives the password; returns why not, or nil once it is let in for good.
-  func finishCodePairing(
+  /// A phone that paired, by the fleet or a typed code, gives the password; returns why not, or nil once it is let in
+  /// for good.
+  func finishPairing(
     key: String, source: String, deviceName: String, password: String
   ) async -> AuthenticationFailure? {
     guard isPairingOpen else { return .pairingClosed }

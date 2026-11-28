@@ -7,10 +7,11 @@ import Security
 /// while the person at the Mac has opened the pairing window, and either way it needs someone who can see the Mac's
 /// screen, so being on the same network, or knowing the Mac's address, is never enough.
 ///
-/// **Scanning**, the usual way. The Mac shows a QR code with its key and a random secret for this window
-/// (`Invitation`). The phone scans it, checks that the Mac it is connected to presented that key, and answers with
-/// `ControlRequest.pairScanned(proof:deviceName:password:)`: `scanProof(secret:hostKey:clientKey:)` proves to the Mac
-/// that it saw the code, and the password goes only to the key the code named.
+/// **Scanning**, the usual way. The Mac shows a fleet of sailboats whose sail colours carry a fingerprint of its key
+/// and a random secret for this window (`Invitation`, `PinnaceFleet`). The phone reads them, checks the fingerprint
+/// against the key the Mac it is connected to presented, and proves it holds the secret with
+/// `ControlRequest.pairScanned(proof:deviceName:)`; the Mac proves the same back with `ControlResponse.scanAccepted`,
+/// and only then does the phone give the password, with `ControlRequest.authenticate`.
 ///
 /// **Typing a code**, when the phone can't scan: no camera permission, or the person taps 无法扫描. The phone sends
 /// `ControlRequest.requestCode(deviceName:)` and the Mac shows a six-digit code that changes every 30 seconds
@@ -27,66 +28,74 @@ public enum PinnacePairing {
     return Data(bytes)
   }
 
-  /// What the Mac's QR code carries: its key, so the phone can tell it from a device posing as it, and the window's
-  /// secret, so the Mac can tell a phone that saw its screen from one that only reached it over the network. Written as
-  /// `pinnace-pair:1:<key>:<secret, base64url>`.
+  /// What the Mac's fleet of boats carries (see `PinnaceFleet`): a fingerprint of its key, so the phone can tell at
+  /// once that it scanned another Mac, and the window's secret, which each end proves it holds to the other before the
+  /// password goes anywhere.
+  ///
+  /// The fingerprint is short, 30 bits, so a device posing as the Mac could find a key that matches it. That gains it
+  /// nothing: the phone sends the password only once the Mac proved it knows the secret (`scanProof`), which is shown
+  /// only on the Mac's screen, and 72 bits can't be guessed from a proof within the window.
   public struct Invitation: Hashable, Sendable {
-    public var hostKey: String
+    public static let secretSize = 9
+
+    public var fingerprint: UInt32
     public var secret: Data
 
-    public static let scheme = "pinnace-pair"
-
     public init(hostKey: String, secret: Data) {
-      self.hostKey = hostKey
+      self.init(fingerprint: Self.fingerprint(of: hostKey), secret: secret)
+    }
+
+    /// As read off a fleet: see `PinnaceFleet.Reader`.
+    public init(fingerprint: UInt32, secret: Data) {
+      self.fingerprint = fingerprint & ((1 << 30) - 1)
       self.secret = secret
     }
 
-    /// Reads a scanned code; nil for anything that isn't a Pinnace invitation.
-    public init?(scanned text: String) {
-      let parts = text.split(separator: ":", omittingEmptySubsequences: false)
-      guard parts.count == 4, parts[0] == Self.scheme, parts[1] == "1",
-            parts[2].count == 64, parts[2].allSatisfy(\.isHexDigit),
-            let secret = Self.base64URLDecoded(String(parts[3])), secret.count == 32
-      else { return nil }
-      hostKey = parts[2].lowercased()
-      self.secret = secret
+    /// A new secret for the Mac with `hostKey`.
+    public static func random(hostKey: String) -> Invitation {
+      Invitation(hostKey: hostKey, secret: PinnacePairing.random(count: secretSize))
     }
 
-    public var text: String {
-      "\(Self.scheme):1:\(hostKey):\(Self.base64URLEncoded(secret))"
+    /// The first 30 bits of a hash of `hostKey`.
+    public static func fingerprint(of hostKey: String) -> UInt32 {
+      let digest = Array(SHA256.hash(data: PinnacePairing.framed("pinnace-fleet-host-v1", [Data(hostKey.utf8)])))
+      return digest.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) } >> 2
     }
 
-    private static func base64URLEncoded(_ data: Data) -> String {
-      data.base64EncodedString()
-        .replacingOccurrences(of: "+", with: "-")
-        .replacingOccurrences(of: "/", with: "_")
-        .replacingOccurrences(of: "=", with: "")
+    /// Whether this invitation came from the Mac with `hostKey`, as far as its fingerprint tells.
+    public func names(_ hostKey: String) -> Bool {
+      fingerprint == Self.fingerprint(of: hostKey)
     }
 
-    private static func base64URLDecoded(_ text: String) -> Data? {
-      var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-      base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
-      return Data(base64Encoded: base64)
+    /// The colours to show it in.
+    public var symbols: [UInt8] {
+      PinnaceFleet.symbols(fingerprint: fingerprint, secret: secret)
     }
   }
 
-  /// What a phone that scanned `secret` sends, tied to both keys as it sees them, so it can't be replayed from another
-  /// connection, nor used by a device in between, which sees other keys.
-  public static func scanProof(secret: Data, hostKey: String, clientKey: String) -> Data {
+  /// What `role`'s end sends to show it holds `secret`, tied to both keys as it sees them, so it can't be replayed from
+  /// another connection, nor used by a device in between, which sees other keys. The phone proves first, and the Mac
+  /// answers with its own only to a phone that did. A device posing as the Mac, with a key ground to match the short
+  /// fingerprint, does get the phone's proof, but it can't search the 72-bit secret out of it while the window is open,
+  /// so it can't answer with the Mac's proof, and the phone sends no password to it.
+  public static func scanProof(by role: PinnacePasskey.Role, secret: Data, hostKey: String, clientKey: String) -> Data {
     Data(HMAC<SHA256>.authenticationCode(
-      for: scanInput(hostKey: hostKey, clientKey: clientKey), using: SymmetricKey(data: secret)
+      for: scanInput(role: role, hostKey: hostKey, clientKey: clientKey), using: SymmetricKey(data: secret)
     ))
   }
 
   /// Checks `proof` in constant time.
-  public static func isValidScanProof(_ proof: Data, secret: Data, hostKey: String, clientKey: String) -> Bool {
+  public static func isValidScanProof(
+    _ proof: Data, by role: PinnacePasskey.Role, secret: Data, hostKey: String, clientKey: String
+  ) -> Bool {
     HMAC<SHA256>.isValidAuthenticationCode(
-      proof, authenticating: scanInput(hostKey: hostKey, clientKey: clientKey), using: SymmetricKey(data: secret)
+      proof, authenticating: scanInput(role: role, hostKey: hostKey, clientKey: clientKey),
+      using: SymmetricKey(data: secret)
     )
   }
 
-  private static func scanInput(hostKey: String, clientKey: String) -> Data {
-    framed("pinnace-scan-v1", [Data(hostKey.utf8), Data(clientKey.utf8)])
+  private static func scanInput(role: PinnacePasskey.Role, hostKey: String, clientKey: String) -> Data {
+    framed("pinnace-scan-v2", [Data([role.rawValue]), Data(hostKey.utf8), Data(clientKey.utf8)])
   }
 
   /// The code a window shows `index`-th, as six digits such as `042917`; see `CodeSchedule`.
