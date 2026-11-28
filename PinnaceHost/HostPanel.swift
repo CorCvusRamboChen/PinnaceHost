@@ -68,32 +68,15 @@ struct HostPanel: View {
       }
     }
     let phones = trust.accountDevices.filter { $0.role == .client }.count
-    Text(trust.accountFailure ?? "同一 iCloud 账户的 \(phones) 台设备可直接连接。其他设备要先点「连接新设备」，在两分钟内用 iPhone 扫描这台 Mac 上显示的船队（无法扫描时输入显示的数字），再输入这台 Mac 的登录密码")
+    Text(trust.accountFailure ?? "同一 iCloud 账户的 \(phones) 台设备第一次连接时输入这台 Mac 的登录密码即可。其他设备要先点「连接新设备」，在两分钟内在 iPhone 上输入这台 Mac 显示的数字，再输入登录密码")
       .font(.caption)
       .foregroundStyle(trust.accountFailure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
       .fixedSize(horizontal: false, vertical: true)
-    if trust.isPairingOpen, let end = trust.pairingWindowEnd {
-      HStack {
-        Image(systemName: "dot.radiowaves.left.and.right")
-        Button("等待新设备") { PairingPanel.show(trust: trust) }
-          .buttonStyle(.plain)
-        Text(timerInterval: Date.now...max(end, .now), countsDown: true)
-          .monospacedDigit()
-          .foregroundStyle(.secondary)
-        Spacer()
-        Button("停止") { trust.closePairingWindow() }
-      }
+    if trust.isPairingOpen, let window = trust.pairingWindow {
+      PairingView(trust: trust, window: window)
     } else {
-      // Until this is pressed, a phone the Mac doesn't know is turned away and the Mac isn't advertised.
+      // Until this is pressed, a phone the Mac doesn't know is turned away.
       Button("连接新设备") { trust.openPairingWindow() }
-    }
-    ForEach(trust.awaitingPassword) { device in
-      HStack {
-        Image(systemName: "iphone")
-        Text(device.name)
-        Spacer()
-        Text("正在验证密码").foregroundStyle(.secondary)
-      }
     }
     ForEach(trust.approved) { device in
       HStack {

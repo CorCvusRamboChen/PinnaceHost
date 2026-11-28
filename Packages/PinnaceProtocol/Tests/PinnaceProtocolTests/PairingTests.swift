@@ -5,34 +5,6 @@ import Testing
 private let hostKey = String(repeating: "ab", count: 32)
 private let phoneKey = String(repeating: "cd", count: 32)
 
-@Test func invitationNamesOnlyItsMac() {
-  let invitation = PinnacePairing.Invitation.random(hostKey: hostKey)
-  #expect(invitation.secret.count == PinnacePairing.Invitation.secretSize)
-  #expect(invitation.fingerprint < 1 << 30)
-  #expect(invitation.names(hostKey))
-  #expect(!invitation.names(phoneKey))
-}
-
-@Test func invitationRoundTripsThroughTheFleet() {
-  let invitation = PinnacePairing.Invitation.random(hostKey: hostKey)
-  let read = PinnaceFleet.payload(of: invitation.symbols.map { Optional($0) })
-  #expect(read.map { PinnacePairing.Invitation(fingerprint: $0.fingerprint, secret: $0.secret) } == invitation)
-}
-
-@Test func scanProofHoldsOnlyForTheSameSecretKeysAndEnd() {
-  let secret = PinnacePairing.random(count: PinnacePairing.Invitation.secretSize)
-  let proof = PinnacePairing.scanProof(by: .phone, secret: secret, hostKey: hostKey, clientKey: phoneKey)
-  #expect(PinnacePairing.isValidScanProof(proof, by: .phone, secret: secret, hostKey: hostKey, clientKey: phoneKey))
-  #expect(!PinnacePairing.isValidScanProof(
-    proof, by: .phone, secret: PinnacePairing.random(count: 9), hostKey: hostKey, clientKey: phoneKey
-  ))
-  // The Mac can't answer with the phone's own proof.
-  #expect(!PinnacePairing.isValidScanProof(proof, by: .host, secret: secret, hostKey: hostKey, clientKey: phoneKey))
-  // A device in between presents its own key to each end.
-  #expect(!PinnacePairing.isValidScanProof(proof, by: .phone, secret: secret, hostKey: hostKey, clientKey: "between"))
-  #expect(!PinnacePairing.isValidScanProof(proof, by: .phone, secret: secret, hostKey: "between", clientKey: phoneKey))
-}
-
 @Test func codesAreSixDigitsAndDifferByIndex() {
   let secret = PinnacePairing.random()
   let codes = (0..<50).map { PinnacePairing.code(secret: secret, index: UInt64($0)) }
@@ -160,17 +132,18 @@ private let phoneKey = String(repeating: "cd", count: 32)
 
 @Test func pairingMessagesRoundTrip() throws {
   let requests: [ControlRequest] = [
-    .pairScanned(proof: Data([1, 2, 3]), deviceName: "iPhone"), .requestCode(deviceName: "iPhone"),
+    .requestCode(deviceName: "iPhone"),
     .passkeyCommit(round: 2, commitment: Data([4])), .passkeyReveal(round: 2, nonce: Data([5])),
-    .authenticate(password: "pw", deviceName: "iPhone"), .requestPairing,
+    .authenticate(password: "pw", deviceName: "iPhone"), .requestPairing, .fetchPreview,
   ]
   for request in requests {
     #expect(try JSONDecoder().decode(ControlRequest.self, from: JSONEncoder().encode(request)) == request)
   }
   let responses: [ControlResponse] = [
-    .pairingRequired, .scanAccepted(proof: Data([8])), .enterCode, .passkeyCommit(round: 0, commitment: Data([6])),
+    .pairingRequired, .passwordRequired(MacUser(name: "Ann", picture: Data([8]), computerName: "苹果盒子")),
+    .passwordRequired(MacUser(name: "ann", picture: nil)), .enterCode, .passkeyCommit(round: 0, commitment: Data([6])),
     .passkeyReveal(round: 19, nonce: Data([7])), .codeRejected(.wrong), .codeRejected(.tooSoon),
-    .authenticationFailed(.tooManyAttempts), .authenticationFailed(.pairingClosed),
+    .authenticationFailed(.tooManyAttempts), .authenticationFailed(.pairingClosed), .preview(jpeg: Data([9])), .passwordRejected,
   ]
   for response in responses {
     #expect(try JSONDecoder().decode(ControlResponse.self, from: JSONEncoder().encode(response)) == response)

@@ -7,18 +7,13 @@ import Security
 /// while the person at the Mac has opened the pairing window, and either way it needs someone who can see the Mac's
 /// screen, so being on the same network, or knowing the Mac's address, is never enough.
 ///
-/// **Scanning**, the usual way. The Mac shows a fleet of sailboats whose sail colours carry a fingerprint of its key
-/// and a random secret for this window (`Invitation`, `PinnaceFleet`). The phone reads them, checks the fingerprint
-/// against the key the Mac it is connected to presented, and proves it holds the secret with
-/// `ControlRequest.pairScanned(proof:deviceName:)`; the Mac proves the same back with `ControlResponse.scanAccepted`,
-/// and only then does the phone give the password, with `ControlRequest.authenticate`.
-///
-/// **Typing a code**, when the phone can't scan: no camera permission, or the person taps 无法扫描. The phone sends
-/// `ControlRequest.requestCode(deviceName:)` and the Mac shows a six-digit code that changes every 30 seconds
-/// (`CodeSchedule`), which the person types on the phone. The code itself never crosses the network: the two ends
+/// The Mac shows a six-digit code that changes every 30 seconds (`CodeSchedule`), which the person types on the phone
+/// after it sends `ControlRequest.requestCode(deviceName:)`. The code itself never crosses the network: the two ends
 /// prove to each other that they hold the same one, a bit at a time, as Bluetooth's passkey entry does
 /// (`PinnacePasskey`), so a device in between has to guess every bit, one chance in a million, and is found out at the
-/// first wrong guess. Each code is checked once: after any attempt the Mac shows a new one.
+/// first wrong guess. Each code is checked once: after any attempt the Mac shows a new one. Once the code passed, the
+/// Mac asks for the password with `ControlResponse.passwordRequired`, and the phone gives it with
+/// `ControlRequest.authenticate`.
 public enum PinnacePairing {
   /// A fresh random value, 32 bytes unless said otherwise.
   public static func random(count: Int = 32) -> Data {
@@ -26,76 +21,6 @@ public enum PinnacePairing {
     let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
     precondition(status == errSecSuccess, "No random bytes for pairing")
     return Data(bytes)
-  }
-
-  /// What the Mac's fleet of boats carries (see `PinnaceFleet`): a fingerprint of its key, so the phone can tell at
-  /// once that it scanned another Mac, and the window's secret, which each end proves it holds to the other before the
-  /// password goes anywhere.
-  ///
-  /// The fingerprint is short, 30 bits, so a device posing as the Mac could find a key that matches it. That gains it
-  /// nothing: the phone sends the password only once the Mac proved it knows the secret (`scanProof`), which is shown
-  /// only on the Mac's screen, and 72 bits can't be guessed from a proof within the window.
-  public struct Invitation: Hashable, Sendable {
-    public static let secretSize = 9
-
-    public var fingerprint: UInt32
-    public var secret: Data
-
-    public init(hostKey: String, secret: Data) {
-      self.init(fingerprint: Self.fingerprint(of: hostKey), secret: secret)
-    }
-
-    /// As read off a fleet: see `PinnaceFleet.Reader`.
-    public init(fingerprint: UInt32, secret: Data) {
-      self.fingerprint = fingerprint & ((1 << 30) - 1)
-      self.secret = secret
-    }
-
-    /// A new secret for the Mac with `hostKey`.
-    public static func random(hostKey: String) -> Invitation {
-      Invitation(hostKey: hostKey, secret: PinnacePairing.random(count: secretSize))
-    }
-
-    /// The first 30 bits of a hash of `hostKey`.
-    public static func fingerprint(of hostKey: String) -> UInt32 {
-      let digest = Array(SHA256.hash(data: PinnacePairing.framed("pinnace-fleet-host-v1", [Data(hostKey.utf8)])))
-      return digest.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) } >> 2
-    }
-
-    /// Whether this invitation came from the Mac with `hostKey`, as far as its fingerprint tells.
-    public func names(_ hostKey: String) -> Bool {
-      fingerprint == Self.fingerprint(of: hostKey)
-    }
-
-    /// The colours to show it in.
-    public var symbols: [UInt8] {
-      PinnaceFleet.symbols(fingerprint: fingerprint, secret: secret)
-    }
-  }
-
-  /// What `role`'s end sends to show it holds `secret`, tied to both keys as it sees them, so it can't be replayed from
-  /// another connection, nor used by a device in between, which sees other keys. The phone proves first, and the Mac
-  /// answers with its own only to a phone that did. A device posing as the Mac, with a key ground to match the short
-  /// fingerprint, does get the phone's proof, but it can't search the 72-bit secret out of it while the window is open,
-  /// so it can't answer with the Mac's proof, and the phone sends no password to it.
-  public static func scanProof(by role: PinnacePasskey.Role, secret: Data, hostKey: String, clientKey: String) -> Data {
-    Data(HMAC<SHA256>.authenticationCode(
-      for: scanInput(role: role, hostKey: hostKey, clientKey: clientKey), using: SymmetricKey(data: secret)
-    ))
-  }
-
-  /// Checks `proof` in constant time.
-  public static func isValidScanProof(
-    _ proof: Data, by role: PinnacePasskey.Role, secret: Data, hostKey: String, clientKey: String
-  ) -> Bool {
-    HMAC<SHA256>.isValidAuthenticationCode(
-      proof, authenticating: scanInput(role: role, hostKey: hostKey, clientKey: clientKey),
-      using: SymmetricKey(data: secret)
-    )
-  }
-
-  private static func scanInput(role: PinnacePasskey.Role, hostKey: String, clientKey: String) -> Data {
-    framed("pinnace-scan-v2", [Data([role.rawValue]), Data(hostKey.utf8), Data(clientKey.utf8)])
   }
 
   /// The code a window shows `index`-th, as six digits such as `042917`; see `CodeSchedule`.
@@ -128,8 +53,8 @@ public enum PinnacePairing {
   /// Which code the Mac shows when, and which attempts may check one, for one pairing window. A code shows for
   /// `interval`, like an authenticator app's; an attempt that starts within `grace` of the change is checked against
   /// the code before, which the person was most likely typing. Attempts start at most once every `minimumGap`, one at
-  /// a time, and after `maxFailures` failed ones the window should close. Every attempt uses its code up, passed,
-  /// wrong or abandoned: the Mac moves to a new one at once, so no code is ever checked twice.
+  /// a time, and after `maxFailures` failed ones no code may be tried in this window. Every attempt uses its code up,
+  /// passed, wrong or abandoned: the Mac moves to a new one at once, so no code is ever checked twice.
   public struct CodeSchedule: Sendable {
     public static let interval: TimeInterval = 30
     public static let grace: TimeInterval = 3
@@ -143,7 +68,7 @@ public enum PinnacePairing {
       case check(code: String)
       /// Another attempt is running, or the last one began less than `minimumGap` ago. Nothing was used up.
       case tooSoon
-      /// `maxFailures` attempts failed: the window should close.
+      /// `maxFailures` attempts failed: no more codes in this window.
       case exhausted
     }
 

@@ -2,9 +2,13 @@
 public struct HostCapabilities: Codable, Hashable, Sendable {
   /// The Mac's owner allowed sessions that keep the physical displays on.
   public var canDisablePrivacyScreen: Bool
+  /// The Mac's name, as in its Sharing settings, such as "Ann's MacBook Pro"; what a phone calls it unless its person
+  /// named it. Nil from a host from before it was sent.
+  public var computerName: String?
 
-  public init(canDisablePrivacyScreen: Bool) {
+  public init(canDisablePrivacyScreen: Bool, computerName: String? = nil) {
     self.canDisablePrivacyScreen = canDisablePrivacyScreen
+    self.computerName = computerName
   }
 }
 

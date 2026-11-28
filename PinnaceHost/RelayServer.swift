@@ -53,12 +53,10 @@ final class RelayServer {
   }
 
   func start() {
-    // Advertised only while new phones may pair; see `DeviceTrust.openPairingWindow()`.
-    setAdvertised(trust.isPairingOpen)
-    trust.onPairingWindowChange = { [weak self] open in
-      guard let self else { return }
-      setAdvertised(open)
-      if !open { sessions.values.forEach { $0.pairingWindowClosed() } }
+    advertise(pairing: trust.isPairingOpen)
+    trust.onPairingWindowChanged = { [weak self] isOpen in
+      self?.advertise(pairing: isOpen)
+      if !isOpen { self?.sessions.values.forEach { $0.pairingWindowClosed() } }
     }
     listener.stateUpdateHandler = { [weak self] state in
       Task { @MainActor [weak self] in
@@ -85,7 +83,7 @@ final class RelayServer {
   }
 
   func stop() {
-    trust.onPairingWindowChange = nil
+    trust.onPairingWindowChanged = nil
     listener.stateUpdateHandler = nil
     listener.newConnectionHandler = nil
     listener.cancel()
@@ -93,10 +91,11 @@ final class RelayServer {
     sessions.removeAll()
   }
 
-  /// Starts or stops advertising this Mac over Bonjour, which a listener allows while it runs. The key tells Macs apart
-  /// in a phone's list, though a phone trusts it only once it paired; the name is what it saves as the address.
-  private func setAdvertised(_ advertised: Bool) {
-    guard advertised else {
+  /// Advertises this Mac over Bonjour while its pairing window is open, and stops when it closes: phones that saved it
+  /// connect by address, so only a phone about to pair lists it. The key tells Macs apart in a phone's list, though a
+  /// phone trusts it only once it paired; the name is what it saves as the address.
+  private func advertise(pairing: Bool) {
+    guard pairing else {
       listener.service = nil
       return
     }
@@ -166,15 +165,16 @@ private nonisolated final class RelaySession: @unchecked Sendable {
   /// `checking` hears nothing while the Mac decides what comes next.
   private enum Admission {
     case checking
-    /// `pairingRequired` went out; waiting for `pairScanned` or `requestCode`.
+    /// `pairingRequired` went out; waiting for `requestCode`.
     case pairingOffered
     /// `enterCode` or `codeRejected` went out; waiting for the first `passkeyCommit` of an attempt.
     case awaitingCode
     /// In round `round` of an attempt at `code` (see `PinnacePasskey`), with the phone's commitment and the Mac's
     /// random value once they exist.
     case passkey(code: String, round: Int, phoneCommitment: Data?, hostNonce: Data?)
-    /// The phone proved it read the fleet, and the Mac answered, or the typed code passed; waiting for `authenticate`.
-    case paired
+    /// `passwordRequired` went out, after the typed code passed when `paired`, else to a phone on the iCloud account;
+    /// waiting for `authenticate`.
+    case awaitingPassword(paired: Bool)
     /// The password is being checked.
     case finishing
     case admitted
@@ -257,9 +257,9 @@ private nonisolated final class RelaySession: @unchecked Sendable {
           peerKey = key
           receive()
           Task { [weak self, trust] in
-            let trusted = await trust.trusts(key)
+            let standing = await trust.standing(of: key)
             let mayPair = await trust.isPairingOpen
-            self?.queue.async { [weak self] in self?.greet(key: key, trusted: trusted, mayPair: mayPair) }
+            self?.queue.async { [weak self] in self?.greet(standing: standing, mayPair: mayPair) }
           }
         case .failed(let error):
           log.info("Client \(self.id.uuidString, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
@@ -286,15 +286,16 @@ private nonisolated final class RelaySession: @unchecked Sendable {
   }
 
   /// Ends a pairing still going in this connection, since its window closed: by itself, at the Mac, or because another
-  /// phone paired. A phone whose password is being checked already finishes.
+  /// phone paired. A phone whose password is being checked already finishes, and one on the iCloud account needs no
+  /// window.
   func pairingWindowClosed() {
     queue.async { [self] in
       switch admission {
-      case .pairingOffered, .awaitingCode, .passkey, .paired:
+      case .pairingOffered, .awaitingCode, .passkey, .awaitingPassword(paired: true):
         // Nothing more is heard while the refusal goes out.
         admission = .checking
         sendControl(.authenticationFailed(.pairingClosed), closesAfter: true)
-      case .checking, .finishing, .admitted:
+      case .checking, .awaitingPassword(paired: false), .finishing, .admitted:
         break
       }
     }
@@ -328,41 +329,34 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     case .checking, .finishing:
       return
     case .pairingOffered:
-      switch request {
-      case .pairScanned(let proof, let deviceName):
-        return checkScan(proof: proof, deviceName: deviceName)
-      case .requestCode(let deviceName):
-        return offerCode(deviceName: deviceName)
-      default:
-        return
-      }
+      guard case .requestCode(let deviceName) = request else { return }
+      return offerCode(deviceName: deviceName)
     case .awaitingCode:
       guard case .passkeyCommit(0, let commitment) = request else { return }
       return beginCodeAttempt(phoneCommitment: commitment)
     case .passkey(let code, let round, let phoneCommitment, let hostNonce):
       return passkeyRound(request, code: code, round: round, phoneCommitment: phoneCommitment, hostNonce: hostNonce)
-    case .paired:
-      guard case .authenticate(let password, let deviceName) = request else { return }
-      return finishPairing(deviceName: deviceName) { [trust, source] key in
-        await trust.finishPairing(key: key, source: source, deviceName: deviceName, password: password)
+    case .awaitingPassword(let paired):
+      switch request {
+      case .authenticate(let password, let deviceName):
+        return admit(password: password, deviceName: deviceName, paired: paired)
+      case .requestPairing where !paired:
+        return pairAnyway()
+      default:
+        return
       }
     case .admitted:
       break
     }
-    // A phone that doesn't know this Mac's key yet asks to pair though the Mac knows it, which needs the window too.
-    if case .requestPairing = request, !sessionStarted {
-      admission = .checking
-      Task { [weak self, trust] in
-        let open = await trust.isPairingOpen
-        self?.queue.async { [weak self] in
-          guard let self, !stopped else { return }
-          if open { return offerPairing() }
-          sendControl(.authenticationFailed(.pairingClosed), closesAfter: true)
-        }
+    if case .requestPairing = request, !sessionStarted { return pairAnyway() }
+    if case .beginSession(let options) = request { return beginSession(options) }
+    if case .fetchPreview = request {
+      Task { [weak self] in
+        let jpeg = await ScreenPreview.capture()
+        self?.queue.async { [weak self] in self?.sendControl(.preview(jpeg: jpeg)) }
       }
       return
     }
-    if case .beginSession(let options) = request { return beginSession(options) }
     guard sessionReady else { return }
     switch request {
     case .resizeDisplay(let pixelWidth, let pixelHeight):
@@ -388,15 +382,19 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  private func greet(key: String, trusted: Bool, mayPair: Bool) {
+  private func greet(standing: DeviceTrust.Standing, mayPair: Bool) {
     guard !stopped else { return }
-    guard trusted else {
+    switch standing {
+    case .approved:
+      admission = .admitted
+      sendControl(.hello(capabilities))
+    case .onAccount:
+      askPassword(paired: false)
+    case .unknown:
       // Turned away before pairing starts, so nothing shows at the Mac and no password is heard.
       guard mayPair else { return sendControl(.authenticationFailed(.pairingClosed), closesAfter: true) }
-      return offerPairing()
+      offerPairing()
     }
-    admission = .admitted
-    sendControl(.hello(capabilities))
   }
 
   private func offerPairing() {
@@ -404,27 +402,33 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     sendControl(.pairingRequired)
   }
 
-  /// The phone read the fleet: if its proof checks, the Mac proves the same back and waits for the password.
-  private func checkScan(proof: Data, deviceName: String) {
-    guard let key = peerKey else { return stop() }
+  /// A phone that doesn't know this Mac's key yet asks to pair though the Mac knows it, which needs the window too.
+  private func pairAnyway() {
     admission = .checking
-    log.info("Client \(self.id.uuidString, privacy: .public) read the fleet as \(deviceName, privacy: .public) from \(self.source, privacy: .public)")
-    Task { [weak self, trust, source] in
-      let outcome = await trust.checkScan(key: key, source: source, proof: proof)
+    Task { [weak self, trust] in
+      let open = await trust.isPairingOpen
       self?.queue.async { [weak self] in
-        guard let self, !stopped, case .checking = admission else { return }
-        switch outcome {
-        case .accepted(let hostProof):
-          admission = .paired
-          sendControl(.scanAccepted(proof: hostProof))
-        case .refused(let failure):
-          sendControl(.authenticationFailed(failure), closesAfter: true)
-        }
+        guard let self, !stopped else { return }
+        if open { return offerPairing() }
+        sendControl(.authenticationFailed(.pairingClosed), closesAfter: true)
       }
     }
   }
 
-  /// The phone can't scan: the Mac shows the code instead.
+  /// Asks for the login password, naming whose it is, so the phone can show the user's name and picture.
+  private func askPassword(paired: Bool) {
+    admission = .checking
+    Task { [weak self] in
+      let user = await DeviceTrust.currentUser()
+      self?.queue.async { [weak self] in
+        guard let self, !stopped, case .checking = admission else { return }
+        admission = .awaitingPassword(paired: paired)
+        sendControl(.passwordRequired(user))
+      }
+    }
+  }
+
+  /// The phone asked to pair: the Mac shows the code to type.
   private func offerCode(deviceName: String) {
     admission = .checking
     log.info("Client \(self.id.uuidString, privacy: .public) typing a code as \(deviceName, privacy: .public) from \(self.source, privacy: .public)")
@@ -504,8 +508,8 @@ private nonisolated final class RelaySession: @unchecked Sendable {
         self?.queue.async { [weak self] in
           guard let self, !stopped, case .checking = admission else { return }
           guard passed else { return sendControl(.authenticationFailed(.denied), closesAfter: true) }
-          admission = .paired
           sendControl(.passkeyReveal(round: round, nonce: hostNonce))
+          askPassword(paired: true)
         }
       }
     default:
@@ -527,21 +531,30 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  /// Checks the password the phone gave once it paired, with `check`, and lets it in or closes the connection.
-  private func finishPairing(
-    deviceName: String, check: @escaping @MainActor @Sendable (String) async -> AuthenticationFailure?
-  ) {
+  /// Checks the password the phone gave, and lets it in, asks again after a wrong one, or closes the connection.
+  private func admit(password: String, deviceName: String, paired: Bool) {
     guard let key = peerKey else { return stop() }
     admission = .finishing
-    log.info("Client \(self.id.uuidString, privacy: .public) pairing as \(deviceName, privacy: .public) from \(self.source, privacy: .public)")
-    pairingTask = Task { [weak self] in
-      let failure = await check(key)
+    log.info("Client \(self.id.uuidString, privacy: .public) gave the password as \(deviceName, privacy: .public) from \(self.source, privacy: .public)")
+    pairingTask = Task { [weak self, trust, source] in
+      let failure = await trust.admit(
+        key: key, source: source, deviceName: deviceName, password: password, paired: paired
+      )
       self?.queue.async { [weak self] in
         guard let self, !stopped else { return }
         pairingTask = nil
-        if let failure { return sendControl(.authenticationFailed(failure), closesAfter: true) }
-        admission = .admitted
-        sendControl(.hello(capabilities))
+        switch failure {
+        case nil:
+          admission = .admitted
+          sendControl(.hello(capabilities))
+        case .wrongPassword:
+          admission = .awaitingPassword(paired: paired)
+          sendControl(.passwordRejected)
+        case let failure?:
+          // The panel shows the codes again, for the next phone.
+          if paired { Task { [trust] in await trust.passwordAbandoned() } }
+          sendControl(.authenticationFailed(failure), closesAfter: true)
+        }
       }
     }
   }
@@ -627,6 +640,7 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     // An attempt at the code given up halfway uses its code up like a wrong one.
     if case .passkey = admission { Task { [trust, id] in _ = await trust.codeAttemptFailed(connection: id) } }
     if case .checking = admission { Task { [trust, id] in _ = await trust.codeAttemptFailed(connection: id) } }
+    if case .awaitingPassword(paired: true) = admission { Task { [trust] in await trust.passwordAbandoned() } }
     streamer?.stop()
     streamer = nil
     client.stateUpdateHandler = nil

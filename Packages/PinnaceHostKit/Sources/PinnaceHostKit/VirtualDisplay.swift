@@ -6,7 +6,7 @@ import PinnaceProtocol
 /// A HiDPI HDR display that exists only for the phone, made with CoreGraphics' private virtual display API.
 ///
 /// It goes away when this object does, except while the Mac's own displays sleep: WindowServer then puts off removing
-/// it until they wake. So the host keeps one for a while after a session ends, for the phone to come back to.
+/// it until they wake. So the host keeps them awake until it lets its last display go.
 @MainActor
 public final class VirtualDisplay {
   private let display: CGVirtualDisplay

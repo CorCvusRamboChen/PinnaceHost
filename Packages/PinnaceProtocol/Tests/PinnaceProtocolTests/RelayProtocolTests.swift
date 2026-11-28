@@ -93,6 +93,7 @@ import Testing
   ]
   let responses: [ControlResponse] = [
     .hello(HostCapabilities(canDisablePrivacyScreen: true)),
+    .hello(HostCapabilities(canDisablePrivacyScreen: false, computerName: "苹果盒子")),
     .sessionReady(appliedPrivacyScreen: false, display: DisplayGeometry(pixelWidth: 1200, pixelHeight: 2622)),
     .sessionFailed("需要录屏权限"),
     .display(DisplayGeometry(pixelWidth: 2622, pixelHeight: 1200)),

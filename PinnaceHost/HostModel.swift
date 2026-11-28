@@ -33,14 +33,15 @@ final class HostModel {
   private var glide: Task<Void, Never>?
   private var target: NSRunningApplication?
   private var activeSessions: [UUID: (options: SessionOptions, display: VirtualDisplay)] = [:]
-  /// The display of the last session to end, kept a while for the phone to come back to. Taking a display away is put
-  /// off while the Mac's own displays sleep, so a new one for every connection would pile up.
+  /// The display of the last session to end, kept `spareTime` for the phone to come back to, as after a dropped
+  /// connection.
   private var spareDisplay: VirtualDisplay?
   private var spareRelease: Task<Void, Never>?
   /// Where the window each session last put on its display came from.
   private var placements: [UUID: WindowPlacement] = [:]
-  /// Keeps the Mac's displays awake while any phone is connected: a sleeping Mac draws nothing to capture. The privacy
-  /// screen keeps them black meanwhile.
+  /// Keeps the Mac's displays awake while any phone is connected, a sleeping Mac drawing nothing to capture, and until
+  /// the spare display is gone, since WindowServer puts off taking a display away while they sleep: one let go then
+  /// would stay until someone woke the Mac. The privacy screen keeps them black meanwhile.
   private var displayAwake: IOPMAssertionID = 0
   /// Keeps the pointer hidden while any phone is connected: touch needs none, and the Mac draws it into the video.
   private var pointerHiding: Task<Void, Never>?
@@ -73,7 +74,7 @@ final class HostModel {
   @ObservationIgnored private var openMenu: AXUIElement?
 
   var capabilities: HostCapabilities {
-    HostCapabilities(canDisablePrivacyScreen: allowsVisibleScreen)
+    HostCapabilities(canDisablePrivacyScreen: allowsVisibleScreen, computerName: DeviceTrust.computerName)
   }
 
   init() {
@@ -179,27 +180,32 @@ final class HostModel {
     return display.geometry
   }
 
-  /// Puts back the window the session showed and keeps its display a while for the phone to come back to.
+  /// Puts back the window the session showed and keeps its display `spareTime` for the phone to come back to.
   func endSession(id: UUID) async {
     guard let session = activeSessions.removeValue(forKey: id) else { return }
     activeSessionCount = activeSessions.count
     if let placement = placements.removeValue(forKey: id) { await launcher.restore(placement) }
     windowsAtPlacement[id] = nil
+    // A spare from an earlier session goes now, while the displays are still kept awake.
     spareDisplay = session.display
+    spareRelease?.cancel()
     spareRelease = Task {
-      try? await Task.sleep(for: .seconds(300))
+      try? await Task.sleep(for: Self.spareTime)
       guard !Task.isCancelled else { return }
       spareDisplay = nil
-    }
-    if activeSessions.isEmpty {
+      guard activeSessions.isEmpty else { return }
       IOPMAssertionRelease(displayAwake)
       displayAwake = 0
+    }
+    if activeSessions.isEmpty {
       pointerHiding?.cancel()
       pointerHiding = nil
       pointer.show()
     }
     applyPrivacyScreen()
   }
+
+  private static let spareTime = Duration.seconds(15)
 
   /// Covers the Mac's own displays while any session runs, unless every session asked to keep them visible and the
   /// Mac's owner allows that. Returns whether they are covered.

@@ -8,16 +8,15 @@ public enum PinnaceRelay {
   /// A 4:4:4 keyframe of a large display at a LAN bitrate runs to a few megabytes.
   public static let maxFrameSize = 16 << 20
 
-  /// How Pinnace Host advertises itself on the local network. Its TXT record carries `txtKey` and `txtHost`.
+  /// How Pinnace Host advertises itself on the local network, only while its pairing window is open: a phone that
+  /// saved it connects by address, so only one about to pair needs to find it. Its TXT record carries `txtKey` and
+  /// `txtHost`.
   public static let bonjourType = "_pinnace._tcp"
   /// The host's key, as `DeviceIdentity.key`. Anyone on the network can advertise any key, so a phone takes it only as
   /// a hint of which Mac is which, never as a reason to trust one: only the Mac's own screen tells it the key, through
   /// `PinnacePairing`.
   public static let txtKey = "key"
   /// The host's local name, such as `studio.local`, to save as its address.
-  ///
-  /// A host advertises itself only while its pairing window is open, since only then may a phone it doesn't know
-  /// pair; phones it knows reach it at the address they saved.
   public static let txtHost = "host"
 
   /// TCP wrapped in TLS 1.3 where each end presents its device's key, so the screen and keystrokes cross the network
@@ -213,27 +212,26 @@ public struct RelayFrameParser: Sendable {
 /// Client → host control messages carried on `RelayChannel.control`.
 /// Closing the relay connection ends the session.
 public enum ControlRequest: Codable, Hashable, Sendable {
-  /// Answers `pairingRequired` once the phone read the Mac's fleet and found its fingerprint matches the key the Mac
-  /// presented: `proof` is `PinnacePairing.scanProof(by: .phone, ...)`. `deviceName` is what the Mac lists the phone
-  /// as. Answered with `scanAccepted`, after which the phone gives the password with `authenticate`, or with
-  /// `authenticationFailed`.
-  case pairScanned(proof: Data, deviceName: String)
-  /// Answers `pairingRequired` when the phone can't scan: the Mac shows a code to type instead, and answers
-  /// `enterCode`. See `PinnacePairing`.
+  /// Answers `pairingRequired`: the Mac shows a code to type, and answers `enterCode`. `deviceName` is what the Mac
+  /// shows and lists the phone as. See `PinnacePairing`.
   case requestCode(deviceName: String)
   /// The phone's commitment to bit `round` of the code its person typed, after `enterCode` or `codeRejected`; round 0
   /// starts an attempt. See `PinnacePasskey`.
   case passkeyCommit(round: Int, commitment: Data)
   /// Opens the phone's commitment for `round`, once the Mac committed to its own.
   case passkeyReveal(round: Int, nonce: Data)
-  /// Gives the Mac's login password, which the phone keeps to unlock the Mac with, once the Mac showed it is the one
-  /// whose screen the person sees: its `scanAccepted` proof checked, or its commitments opened to the code typed on the
-  /// phone for every round. Never sent to a Mac that hasn't paired in this connection.
+  /// Answers `passwordRequired` with the Mac's login password, which the phone keeps to unlock the Mac with. Sent only
+  /// to a Mac the phone knows, by the key it saved for it or from its iCloud account, or one whose commitments opened
+  /// to the code typed on the phone for every round in this connection. Answered with `hello`, or with
+  /// `authenticationFailed`.
   case authenticate(password: String, deviceName: String)
-  /// Asks a host that greeted with `hello` to pair anyway, before `beginSession`: the phone doesn't know the Mac's key
-  /// yet, as after the Mac's identity changed, so it can't tell the Mac from a device posing as it. Answered with
-  /// `pairingRequired`.
+  /// Asks a host that greeted with `hello` or `passwordRequired` to pair anyway, before `beginSession`: the phone
+  /// doesn't know the Mac's key yet, as after the Mac's identity changed, so it can't tell the Mac from a device posing
+  /// as it. Answered with `pairingRequired`, or `authenticationFailed(.pairingClosed)`.
   case requestPairing
+  /// Asks for a small picture of the Mac's screen as it is now, answered with `preview`. Heard once the phone is let
+  /// in, with or without a session, so a phone can show its Macs' screens in its list.
+  case fetchPreview
   case beginSession(SessionOptions)
   /// Resizes the session's display, for example when the phone turns. Answered with `display`.
   case resizeDisplay(pixelWidth: Int, pixelHeight: Int)
@@ -291,14 +289,32 @@ public enum ScrollGesturePhase: String, Codable, Hashable, Sendable {
 
 public enum AuthenticationFailure: String, Codable, Hashable, Sendable {
   case wrongPassword
-  /// The scanned code's proof didn't check, as a code from an earlier window, or the pairing didn't finish in time.
+  /// The code passed too late, after the window or its attempt ended, or the phone is no longer on the Mac's iCloud
+  /// account.
   case denied
-  /// The host isn't taking pairings for now, after too many failed ones, or the window's codes ran out
-  /// (`PinnacePairing.CodeSchedule.maxFailures`); the window is closed then. No password was checked.
+  /// The host isn't taking pairings or passwords for now, after too many wrong ones, the last of which may be the one
+  /// just given, or the window's codes ran out (`PinnacePairing.CodeSchedule.maxFailures`); the window is closed then.
   case tooManyAttempts
   /// The host doesn't know the client and its pairing window is closed: someone has to open it at the Mac first.
   /// Sent instead of `pairingRequired`, before anything else; nothing was shown at the Mac and no password checked.
   case pairingClosed
+}
+
+/// Whose login password `ControlResponse.passwordRequired` asks for, as the phone shows it.
+public struct MacUser: Codable, Hashable, Sendable {
+  /// The full name, else the account name.
+  public var name: String
+  /// The account picture as a small JPEG, if it has one.
+  public var picture: Data?
+  /// The Mac's name, as `HostCapabilities.computerName`, so the phone can say whose password it asks for before
+  /// `hello`.
+  public var computerName: String?
+
+  public init(name: String, picture: Data?, computerName: String? = nil) {
+    self.name = name
+    self.picture = picture
+    self.computerName = computerName
+  }
 }
 
 /// Why the Mac didn't take a typed code; the phone may try again with the code the Mac shows now.
@@ -311,17 +327,22 @@ public enum CodeRejection: String, Codable, Hashable, Sendable {
 
 /// Host → client control messages carried on `RelayChannel.control`.
 public enum ControlResponse: Codable, Hashable, Sendable {
-  /// Sent when a client the host trusts connects, or once pairing let it in. Nothing else comes before it but pairing.
+  /// Sent when a client the host approved connects, or once its password let it in. Nothing else comes before it but
+  /// pairing and the password.
   case hello(HostCapabilities)
   /// Sent instead of `hello` to a client whose key the host doesn't know, neither from the same iCloud account nor
   /// from an earlier pairing, and in answer to `requestPairing`, while the host's pairing window is open; answered
-  /// with `pairScanned` or `requestCode` (see `PinnacePairing`). With the window closed the host sends
+  /// with `requestCode` (see `PinnacePairing`). With the window closed the host sends
   /// `authenticationFailed(.pairingClosed)` instead and closes the connection, as it does if the window closes before
   /// the pairing ends. The host ignores every request but the next step of pairing until it sends `hello`.
   case pairingRequired
-  /// The Mac checked the phone's `pairScanned` proof, and proves in turn that it holds the same secret:
-  /// `PinnacePairing.scanProof(by: .host, ...)`. A phone that finds it right answers with `authenticate`.
-  case scanAccepted(proof: Data)
+  /// Asks for the login password of `user`, the Mac's: sent instead of `hello` to a phone on the Mac's iCloud account
+  /// that hasn't given it yet, and after the last `passkeyReveal` of a code that passed. Answered with `authenticate`;
+  /// a phone that can't tell this Mac from a device posing as it answers `requestPairing` instead.
+  case passwordRequired(MacUser)
+  /// The password `authenticate` gave was wrong; the Mac waits for another, as the login window does, and makes a
+  /// phone that keeps getting it wrong wait longer before checking the next.
+  case passwordRejected
   /// The Mac shows a code for the phone's person to type; answered with `passkeyCommit` for round 0.
   case enterCode
   /// The Mac's commitment to bit `round` of the code it shows. See `PinnacePasskey`.
@@ -332,6 +353,9 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   case codeRejected(CodeRejection)
   /// Pairing didn't let the client in; the connection closes after it.
   case authenticationFailed(AuthenticationFailure)
+  /// The Mac's main display as a JPEG at most 640 pixels wide, answering `fetchPreview`; empty when it can't be
+  /// captured, as without the Screen Recording permission.
+  case preview(jpeg: Data)
   /// Sent once the session's display exists and its video is about to start.
   case sessionReady(appliedPrivacyScreen: Bool, display: DisplayGeometry)
   /// Sent if the host cannot start the session, for example without the Screen Recording permission.
