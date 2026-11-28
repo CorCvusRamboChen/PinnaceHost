@@ -14,6 +14,9 @@ public enum PinnaceRelay {
   /// a hint of which Mac is which, never as a reason to trust one: see `PinnacePairing`.
   public static let txtKey = "key"
   /// The host's local name, such as `studio.local`, to save as its address.
+  ///
+  /// A host advertises itself only while its pairing window is open, since only then may a phone it doesn't know
+  /// pair; phones it knows reach it at the address they saved.
   public static let txtHost = "host"
 
   /// TCP wrapped in TLS 1.3 where each end presents its device's key, so the screen and keystrokes cross the network
@@ -281,6 +284,9 @@ public enum AuthenticationFailure: String, Codable, Hashable, Sendable {
   /// The host isn't taking pairings for now, after too many refused or failed ones, or while it is asking about
   /// another phone. Nothing was shown at the Mac and no password was checked.
   case tooManyAttempts
+  /// The host doesn't know the client and its pairing window is closed: someone has to open it at the Mac first.
+  /// Sent instead of `pairingRequired`, before anything else; nothing was shown at the Mac and no password checked.
+  case pairingClosed
 }
 
 /// Host → client control messages carried on `RelayChannel.control`.
@@ -288,8 +294,9 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   /// Sent when a client the host trusts connects, or once pairing let it in. Nothing else comes before it but pairing.
   case hello(HostCapabilities)
   /// Sent instead of `hello` to a client whose key the host doesn't know, neither from the same iCloud account nor
-  /// from an earlier approval, and in answer to `requestPairing`: step 1 of `PinnacePairing`, with the SHA-256 of the
-  /// host's random value. The host ignores every request but the next step of pairing until it sends `hello`.
+  /// from an earlier approval, and in answer to `requestPairing`, while the host's pairing window is open: step 1 of
+  /// `PinnacePairing`, with the SHA-256 of the host's random value. With the window closed the host sends
+  /// `authenticationFailed(.pairingClosed)` instead and closes the connection. The host ignores every request but the next step of pairing until it sends `hello`.
   case pairingRequired(commitment: Data)
   /// The host's random value, step 3 of `PinnacePairing`, after which both ends show the code.
   case pairingNonce(Data)

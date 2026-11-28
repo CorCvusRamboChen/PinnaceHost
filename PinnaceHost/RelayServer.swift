@@ -43,13 +43,6 @@ final class RelayServer {
       using: PinnaceRelay.parameters(identity: trust.identity, asHost: true),
       on: NWEndpoint.Port(rawValue: PinnaceRelay.defaultPort)!
     )
-    // The key tells Macs apart in a phone's list, though a phone trusts it only once it paired; the name is what it
-    // saves as the address.
-    let localName = (SCDynamicStoreCopyLocalHostName(nil) as String?).map { $0 + ".local" }
-    listener.service = NWListener.Service(
-      type: PinnaceRelay.bonjourType,
-      txtRecord: NWTXTRecord([PinnaceRelay.txtKey: trust.identity.key, PinnaceRelay.txtHost: localName].compactMapValues { $0 })
-    )
     self.trust = trust
     self.capabilities = capabilities
     self.onBeginSession = onBeginSession
@@ -60,6 +53,9 @@ final class RelayServer {
   }
 
   func start() {
+    // Advertised only while new phones may pair; see `DeviceTrust.openPairingWindow()`.
+    setAdvertised(trust.isPairingOpen)
+    trust.onPairingWindowChange = { [weak self] open in self?.setAdvertised(open) }
     listener.stateUpdateHandler = { [weak self] state in
       Task { @MainActor [weak self] in
         guard let self else { return }
@@ -85,11 +81,28 @@ final class RelayServer {
   }
 
   func stop() {
+    trust.onPairingWindowChange = nil
     listener.stateUpdateHandler = nil
     listener.newConnectionHandler = nil
     listener.cancel()
     sessions.values.forEach { $0.cancel() }
     sessions.removeAll()
+  }
+
+  /// Starts or stops advertising this Mac over Bonjour, which a listener allows while it runs. The key tells Macs apart
+  /// in a phone's list, though a phone trusts it only once it paired; the name is what it saves as the address.
+  private func setAdvertised(_ advertised: Bool) {
+    guard advertised else {
+      listener.service = nil
+      return
+    }
+    let localName = (SCDynamicStoreCopyLocalHostName(nil) as String?).map { $0 + ".local" }
+    listener.service = NWListener.Service(
+      type: PinnaceRelay.bonjourType,
+      txtRecord: NWTXTRecord(
+        [PinnaceRelay.txtKey: trust.identity.key, PinnaceRelay.txtHost: localName].compactMapValues { $0 }
+      )
+    )
   }
 
   /// Sends a control message to every client whose session is ready.
@@ -115,6 +128,7 @@ final class RelayServer {
       hostKey: trust.identity.key,
       capabilities: capabilities(),
       trusts: { [trust] key in await trust.trusts(key) },
+      pairingOpen: { [trust] in trust.isPairingOpen },
       pair: { [trust] key, source, deviceName, code, onAsking, password in
         await trust.pair(
           key: key, source: source, deviceName: deviceName, code: code, onAsking: onAsking, password: password
@@ -172,6 +186,8 @@ private nonisolated final class RelaySession: @unchecked Sendable {
   private let hostKey: String
   private let capabilities: HostCapabilities
   private let trusts: @MainActor @Sendable (String) async -> Bool
+  /// Whether the person at the Mac opened the pairing window; a phone the Mac doesn't know is turned away otherwise.
+  private let pairingOpen: @MainActor @Sendable () -> Bool
   private let pair: Pair
   private let onBeginSession: @MainActor @Sendable (SessionOptions) async throws -> RelayServer.SessionStart
   private let onResize: @MainActor @Sendable (DisplayGeometry) async -> DisplayGeometry
@@ -210,6 +226,7 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     hostKey: String,
     capabilities: HostCapabilities,
     trusts: @escaping @MainActor @Sendable (String) async -> Bool,
+    pairingOpen: @escaping @MainActor @Sendable () -> Bool,
     pair: @escaping Pair,
     onBeginSession: @escaping @MainActor @Sendable (SessionOptions) async throws -> RelayServer.SessionStart,
     onResize: @escaping @MainActor @Sendable (DisplayGeometry) async -> DisplayGeometry,
@@ -223,6 +240,7 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     self.hostKey = hostKey
     self.capabilities = capabilities
     self.trusts = trusts
+    self.pairingOpen = pairingOpen
     self.pair = pair
     self.onBeginSession = onBeginSession
     self.onResize = onResize
@@ -247,9 +265,10 @@ private nonisolated final class RelaySession: @unchecked Sendable {
           guard let key = PinnaceRelay.peerKey(of: client) else { return stop() }
           peerKey = key
           receive()
-          Task { [weak self, trusts] in
+          Task { [weak self, trusts, pairingOpen] in
             let trusted = await trusts(key)
-            self?.queue.async { [weak self] in self?.greet(key: key, trusted: trusted) }
+            let mayPair = await pairingOpen()
+            self?.queue.async { [weak self] in self?.greet(key: key, trusted: trusted, mayPair: mayPair) }
           }
         case .failed(let error):
           log.info("Client \(self.id.uuidString, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
@@ -311,8 +330,19 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     case .admitted:
       break
     }
-    // A phone that doesn't know this Mac's key yet asks to pair though the Mac knows it.
-    if case .requestPairing = request, !sessionStarted { return offerPairing() }
+    // A phone that doesn't know this Mac's key yet asks to pair though the Mac knows it, which needs the window too.
+    if case .requestPairing = request, !sessionStarted {
+      admission = .checking
+      Task { [weak self, pairingOpen] in
+        let open = await pairingOpen()
+        self?.queue.async { [weak self] in
+          guard let self, !stopped else { return }
+          if open { return offerPairing() }
+          sendControl(.authenticationFailed(.pairingClosed), closesAfter: true)
+        }
+      }
+      return
+    }
     if case .beginSession(let options) = request { return beginSession(options) }
     guard sessionReady else { return }
     switch request {
@@ -339,9 +369,13 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  private func greet(key: String, trusted: Bool) {
+  private func greet(key: String, trusted: Bool, mayPair: Bool) {
     guard !stopped else { return }
-    guard trusted else { return offerPairing() }
+    guard trusted else {
+      // Turned away before pairing starts, so nothing shows at the Mac and no password is heard.
+      guard mayPair else { return sendControl(.authenticationFailed(.pairingClosed), closesAfter: true) }
+      return offerPairing()
+    }
     admission = .admitted
     sendControl(.hello(capabilities))
   }

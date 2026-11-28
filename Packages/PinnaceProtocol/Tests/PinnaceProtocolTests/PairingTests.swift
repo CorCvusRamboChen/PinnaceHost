@@ -37,6 +37,7 @@ import Testing
   }
   let responses: [ControlResponse] = [
     .pairingRequired(commitment: Data([4, 5])), .pairingNonce(Data([6])), .authenticationFailed(.tooManyAttempts),
+    .authenticationFailed(.pairingClosed),
   ]
   for response in responses {
     #expect(try JSONDecoder().decode(ControlResponse.self, from: JSONEncoder().encode(response)) == response)

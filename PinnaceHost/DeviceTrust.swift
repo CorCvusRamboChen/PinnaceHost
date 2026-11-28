@@ -6,7 +6,8 @@ import Security
 import SystemConfiguration
 
 /// Which phones may connect: every device on this Mac's iCloud account, and each phone someone let in at the Mac after
-/// pairing with it and giving the Mac's login password.
+/// pairing with it and giving the Mac's login password. Any other phone is turned away before anything is asked, unless
+/// the person at the Mac opened the pairing window with 连接新设备: see `openPairingWindow()`.
 @Observable
 final class DeviceTrust {
   struct Approved: Codable, Identifiable {
@@ -18,6 +19,10 @@ final class DeviceTrust {
   }
 
   private(set) var approved: [Approved]
+  /// Phones the person at the Mac allowed in this window whose password hasn't been checked yet. Only a phone listed
+  /// here has its password checked; it moves to `approved` once the password is right, and goes if it isn't. It
+  /// doesn't let a phone connect by itself, so a second connection from it meanwhile still has to pair.
+  private(set) var awaitingPassword: [Approved] = []
   /// The devices on this Mac's iCloud account, this Mac among them.
   private(set) var accountDevices: [DeviceDirectory.Entry] = []
   /// Why the iCloud account's devices can't be read; nil once they have been.
@@ -26,6 +31,12 @@ final class DeviceTrust {
   let identity: DeviceIdentity
   /// Nil in a build without the iCloud entitlement, as anyone's own build of the host is.
   private let directory: DeviceDirectory?
+  /// Until when phones this Mac doesn't know may pair; nil while the window is closed, as it is unless the person at
+  /// the Mac opens it.
+  private(set) var pairingWindowEnd: Date?
+  /// Told when the pairing window opens or closes, so the Mac is advertised on the network only while it is open.
+  @ObservationIgnored var onPairingWindowChange: ((Bool) -> Void)?
+  @ObservationIgnored private var windowTimer: Task<Void, Never>?
   @ObservationIgnored private var limiter = PairingLimiter()
   /// When iCloud was last looked at for a key it didn't know.
   @ObservationIgnored private var lastAccountLook: ContinuousClock.Instant?
@@ -54,19 +65,48 @@ final class DeviceTrust {
     return isKnown(key)
   }
 
+  /// How long the pairing window stays open.
+  static let pairingWindow = Duration.seconds(120)
+
+  var isPairingOpen: Bool {
+    pairingWindowEnd.map { $0 > .now } ?? false
+  }
+
+  /// Lets phones this Mac doesn't know pair for the next `pairingWindow`, and advertises the Mac on the network
+  /// meanwhile. It closes by itself, or once a phone is let in.
+  func openPairingWindow() {
+    pairingWindowEnd = .now + TimeInterval(Self.pairingWindow.components.seconds)
+    onPairingWindowChange?(true)
+    windowTimer?.cancel()
+    windowTimer = Task { [weak self] in
+      try? await Task.sleep(for: Self.pairingWindow)
+      guard !Task.isCancelled else { return }
+      self?.closePairingWindow()
+    }
+  }
+
+  func closePairingWindow() {
+    windowTimer?.cancel()
+    windowTimer = nil
+    pairingWindowEnd = nil
+    onPairingWindowChange?(false)
+  }
+
   /// Lets in a phone that paired with `code` (see `PinnacePairing`), from address `source`: the person at the Mac
   /// decides first, then `password` gives what the phone sends once its own person confirmed the code, which has to be
   /// the Mac's login password. `onAsking` comes just before the Mac asks. Returns why not, or nil once it is let in for
   /// good.
   ///
   /// The login password is checked the way the login window checks it, so every wrong one counts toward locking the
-  /// account. So nothing is checked for a phone nobody let in, pairings are asked about one at a time, each refusal
+  /// account. So nothing happens at all outside the pairing window, a password is checked only for a phone the person
+  /// at the Mac allowed (see `awaitingPassword`), pairings are asked about one at a time, each refusal
   /// makes its phone and its address wait twice as long as the last, and a few wrong passwords stop new pairings for
   /// everyone for a while; see `PairingLimiter`.
   func pair(
     key: String, source: String, deviceName: String, code: String,
     onAsking: () -> Void, password: () async -> String?
   ) async -> AuthenticationFailure? {
+    guard isPairingOpen else { return .pairingClosed }
     guard limiter.mayAsk(key: key, source: source) else { return .tooManyAttempts }
     limiter.isAsking = true
     defer { limiter.isAsking = false }
@@ -75,7 +115,12 @@ final class DeviceTrust {
       limiter.failed(key: key, source: source, wrongPassword: false)
       return .denied
     }
-    guard let password = await password(), limiter.mayCheckPassword() else {
+    // Allowed, so listed; only a listed phone may have a password checked.
+    awaitingPassword.removeAll { $0.key == key }
+    awaitingPassword.append(Approved(key: key, name: deviceName))
+    defer { awaitingPassword.removeAll { $0.key == key } }
+    guard let password = await password(), limiter.mayCheckPassword(), awaitingPassword.contains(where: { $0.key == key })
+    else {
       limiter.failed(key: key, source: source, wrongPassword: false)
       return .denied
     }
@@ -84,19 +129,27 @@ final class DeviceTrust {
       return .wrongPassword
     }
     limiter.succeeded(key: key, source: source)
-    approved.removeAll { $0.key == key }
-    approved.append(Approved(key: key, name: deviceName))
-    persist()
+    approve(key: key, name: deviceName)
+    // One phone per window: the next one needs the person at the Mac to open it again.
+    closePairingWindow()
     return nil
   }
 
-  /// Takes back a phone's approval; it is asked for again the next time the phone connects.
+  /// Takes back a phone's approval, or the person's yes to one waiting to give its password; it is asked for again the
+  /// next time the phone connects.
   func remove(_ key: String) {
     approved.removeAll { $0.key == key }
+    awaitingPassword.removeAll { $0.key == key }
     persist()
   }
 
   private static let defaultsKey = "approvedDevices.v1"
+
+  private func approve(key: String, name: String) {
+    approved.removeAll { $0.key == key }
+    approved.append(Approved(key: key, name: name))
+    persist()
+  }
 
   private func isKnown(_ key: String) -> Bool {
     approved.contains { $0.key == key } || accountDevices.contains { $0.key == key }
