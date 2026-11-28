@@ -1,0 +1,2 @@
+# Per-developer signing settings; see Config/PinnaceHost.xcconfig.
+Config/Local.xcconfig

@@ -11,3 +11,12 @@ Packages/PinnaceHostKit/    virtual display, screen capture and encoding, input 
 ```
 
 Everything here builds on its own: open `PinnaceHost.xcodeproj`, or run `swift test` in `Packages/PinnaceProtocol`.
+
+To sign with your own Apple team, create `Config/Local.xcconfig` (it is gitignored):
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+PINNACE_BUNDLE_ID_PREFIX = com.yourname
+```
+
+Pinnace Host is licensed under the Apache License 2.0; see [LICENSE](LICENSE).

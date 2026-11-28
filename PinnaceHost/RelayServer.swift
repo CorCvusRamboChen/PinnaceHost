@@ -6,7 +6,7 @@ import os
 import PinnaceHostKit
 import PinnaceProtocol
 
-private nonisolated let log = Logger(subsystem: "com.example.pinnace.host", category: "RelayServer")
+private nonisolated let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PinnaceHost", category: "RelayServer")
 
 /// Listens on TCP 5988, behind TLS keyed by the pairing code, and runs one session per connected phone: control
 /// messages both ways, and the session display's video and the Mac's sound out.
@@ -18,7 +18,7 @@ final class RelayServer {
   }
 
   private let listener: NWListener
-  private let queue = DispatchQueue(label: "com.example.pinnace.host.relay.listener")
+  private let queue = DispatchQueue(label: "PinnaceHost.relay.listener")
   private let capabilities: () -> HostCapabilities
   private let onBeginSession: @MainActor (UUID, SessionOptions) async throws -> SessionStart
   private let onResize: @MainActor (UUID, DisplayGeometry) async -> DisplayGeometry
@@ -161,7 +161,7 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     onFinished: @escaping @Sendable (Bool) -> Void
   ) {
     self.id = id
-    queue = DispatchQueue(label: "com.example.pinnace.host.relay.\(id.uuidString.prefix(8))", qos: .userInteractive)
+    queue = DispatchQueue(label: "PinnaceHost.relay.\(id.uuidString.prefix(8))", qos: .userInteractive)
     self.client = client
     self.capabilities = capabilities
     self.onBeginSession = onBeginSession

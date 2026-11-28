@@ -6,7 +6,7 @@ import PinnaceProtocol
 @preconcurrency import ScreenCaptureKit
 import VideoToolbox
 
-private let log = Logger(subsystem: "com.example.pinnace.host", category: "ScreenStreamer")
+private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PinnaceHost", category: "ScreenStreamer")
 
 /// Streams one display to a phone: captures it with ScreenCaptureKit, without the pointer, encodes it as low-latency
 /// HEVC, and follows the network with the bitrate.

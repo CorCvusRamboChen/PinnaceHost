@@ -1,0 +1,16 @@
+// Signing and identity for PinnaceHost. The values here are placeholders so anyone can build the host with their own
+// Apple team; real values come from the optional files included at the end, which are never committed in Host/.
+//
+// To sign with your own team, create Config/Local.xcconfig next to this file (it is gitignored), for example:
+//
+//   DEVELOPMENT_TEAM = ABCDE12345
+//   PINNACE_BUNDLE_ID_PREFIX = com.yourname
+
+DEVELOPMENT_TEAM =
+PINNACE_BUNDLE_ID_PREFIX = com.example
+PRODUCT_BUNDLE_IDENTIFIER = $(PINNACE_BUNDLE_ID_PREFIX).pinnace.host
+
+// Settings from a checkout that contains this directory, kept beside Host/ in Config/Signing.xcconfig.
+#include? "../../Config/Signing.xcconfig"
+// Your own settings; included last, so they win.
+#include? "Local.xcconfig"
