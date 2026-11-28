@@ -1,0 +1,22 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let swiftSettings: [SwiftSetting] = [
+  .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+  .enableUpcomingFeature("InferIsolatedConformances"),
+  .enableUpcomingFeature("MemberImportVisibility"),
+]
+
+// The wire format shared by the iOS client and the Mac host. It is part of the open-source host, so it must not
+// depend on anything outside Host/.
+let package = Package(
+  name: "PinnaceProtocol",
+  platforms: [.iOS(.v26), .macOS(.v26)],
+  products: [
+    .library(name: "PinnaceProtocol", targets: ["PinnaceProtocol"]),
+  ],
+  targets: [
+    .target(name: "PinnaceProtocol", swiftSettings: swiftSettings),
+    .testTarget(name: "PinnaceProtocolTests", dependencies: ["PinnaceProtocol"], swiftSettings: swiftSettings),
+  ]
+)

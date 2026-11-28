@@ -1,0 +1,149 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.09000,0.10000,0.12000,1.00000",
+          "display-p3:0.05000,0.05000,0.07000,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.3,
+            "y": 0.0
+          },
+          "stop": {
+            "x": 0.7,
+            "y": 1.0
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.05000,0.06000,0.07000,1.00000",
+          "display-p3:0.02000,0.03000,0.04000,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.3,
+            "y": 0.0
+          },
+          "stop": {
+            "x": 0.7,
+            "y": 1.0
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Pinnace Crystal Sail",
+      "blur-material": 0.05,
+      "lighting": "individual",
+      "refractivity": {
+        "enabled": true,
+        "strength": 0.25,
+        "depth": 0.2
+      },
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.48
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.88
+      },
+      "layers": [
+        {
+          "name": "Crystal Fore-Sail",
+          "image-name": "front_crystal_sail.svg",
+          "glass": true,
+          "fill": {
+            "linear-gradient": [
+              "display-p3:1.00000,1.00000,1.00000,0.08000",
+              "display-p3:0.45000,0.77000,1.00000,0.25000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.15,
+                "y": 0.1
+              },
+              "stop": {
+                "x": 0.9,
+                "y": 0.9
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Mac Porcelain Sail",
+      "blur-material": 0.0,
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.48
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.0
+      },
+      "layers": [
+        {
+          "name": "Porcelain Mainsail",
+          "image-name": "back_porcelain_sail.svg",
+          "glass": true,
+          "fill": {
+            "linear-gradient": [
+              "display-p3:0.99000,0.99000,1.00000,1.00000",
+              "display-p3:0.90000,0.91000,0.95000,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.3,
+                "y": 0.0
+              },
+              "stop": {
+                "x": 0.7,
+                "y": 1.0
+              }
+            }
+          }
+        },
+        {
+          "name": "Prism Dispersion",
+          "image-name": "sail_ember.svg",
+          "glass": false,
+          "fill": {
+            "linear-gradient": [
+              "display-p3:0.26000,0.86000,1.00000,1.00000",
+              "display-p3:1.00000,0.54000,0.14000,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0.22
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 0.98
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}
