@@ -32,7 +32,8 @@ final class RelayServer {
   /// Resizes the display; `displayResized(to:)` tells every session.
   private let onResize: @MainActor (UUID, DisplayGeometry) async -> Void
   private let onEndSession: @MainActor (UUID) async -> Void
-  private let onControl: @MainActor (UUID, ControlRequest, @escaping @Sendable (ControlResponse) -> Void) async -> Void
+  private let onInput: @MainActor (UUID, RelayInput) async -> Void
+  private let onControl: @MainActor (UUID, ControlRequest, Reply) async -> Void
   private let onStateChange: (UInt16?, String?) -> Void
   private var sessions: [UUID: RelaySession] = [:]
 
@@ -42,7 +43,8 @@ final class RelayServer {
     onBeginSession: @escaping @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart,
     onResize: @escaping @MainActor (UUID, DisplayGeometry) async -> Void,
     onEndSession: @escaping @MainActor (UUID) async -> Void,
-    onControl: @escaping @MainActor (UUID, ControlRequest, @escaping @Sendable (ControlResponse) -> Void) async -> Void,
+    onInput: @escaping @MainActor (UUID, RelayInput) async -> Void,
+    onControl: @escaping @MainActor (UUID, ControlRequest, Reply) async -> Void,
     onStateChange: @escaping (UInt16?, String?) -> Void
   ) throws {
     listener = try NWListener(
@@ -54,6 +56,7 @@ final class RelayServer {
     self.onBeginSession = onBeginSession
     self.onResize = onResize
     self.onEndSession = onEndSession
+    self.onInput = onInput
     self.onControl = onControl
     self.onStateChange = onStateChange
   }
@@ -118,6 +121,11 @@ final class RelayServer {
     sessions.values.forEach { $0.send(response) }
   }
 
+  /// Sends a picture to every client whose session is ready.
+  func broadcast(_ blob: Blob) {
+    sessions.values.forEach { $0.send(blob) }
+  }
+
   /// Sends a control message to session `id`'s client, if it is still connected.
   func send(_ response: ControlResponse, to id: UUID) {
     sessions[id]?.send(response)
@@ -151,6 +159,7 @@ final class RelayServer {
         return try await self.onBeginSession(id, options, role, key)
       },
       onResize: { [weak self] geometry in await self?.onResize(id, geometry) },
+      onInput: { [weak self] input in await self?.onInput(id, input) },
       onControl: { [weak self] request, reply in await self?.onControl(id, request, reply) },
       onFinished: { [weak self] started in
         Task { @MainActor [weak self] in

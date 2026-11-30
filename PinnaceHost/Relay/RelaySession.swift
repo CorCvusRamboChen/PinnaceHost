@@ -8,6 +8,20 @@ import PinnaceProtocol
 
 private nonisolated let log = Logger.host("RelayServer")
 
+/// What the phone sends the Mac as input, in the order it was sent.
+nonisolated enum RelayInput: Sendable {
+  case event(InputEvent)
+  case text(String)
+}
+
+/// How an answer to a request reaches the phone: as a control message, or as a blob, which carries a picture.
+nonisolated struct Reply: Sendable {
+  let control: @Sendable (ControlResponse) -> Void
+  let blob: @Sendable (Blob) -> Void
+
+  func callAsFunction(_ response: ControlResponse) { control(response) }
+}
+
 /// Queue-confined relay for one connected client.
 nonisolated final class RelaySession: @unchecked Sendable {
   private enum Kind: Int, Comparable {
@@ -49,11 +63,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private let onResize: @MainActor @Sendable (DisplayGeometry) async -> Void
   /// Handles a request after the session is ready; replies may come any number of times, and are dropped once the
   /// client has gone.
-  private let onControl: @MainActor @Sendable (ControlRequest, @escaping @Sendable (ControlResponse) -> Void) async -> Void
+  private let onControl: @MainActor @Sendable (ControlRequest, Reply) async -> Void
   private let onFinished: @Sendable (Bool) -> Void
-  /// Pointer, scroll, key and text requests are handled one after another by a single task, so a press never overtakes
-  /// the move before it, nor an edit the one before it, and a slow request like the launcher's never holds them up.
-  private let input: AsyncStream<ControlRequest>.Continuation
+  /// Input is handed on by a single task, in the order it came, so a press never overtakes the move before it, nor an
+  /// edit the one before it; a slow request like the launcher's never holds it up.
+  private let input: AsyncStream<RelayInput>.Continuation
 
   private var parser = RelayFrameParser()
   private var stopped = false
@@ -81,7 +95,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
     capabilities: @escaping @MainActor @Sendable (String) -> HostCapabilities,
     onBeginSession: @escaping @MainActor @Sendable (SessionOptions, SessionRole, String) async throws -> RelayServer.SessionStart,
     onResize: @escaping @MainActor @Sendable (DisplayGeometry) async -> Void,
-    onControl: @escaping @MainActor @Sendable (ControlRequest, @escaping @Sendable (ControlResponse) -> Void) async -> Void,
+    onInput: @escaping @MainActor @Sendable (RelayInput) async -> Void,
+    onControl: @escaping @MainActor @Sendable (ControlRequest, Reply) async -> Void,
     onFinished: @escaping @Sendable (Bool) -> Void
   ) {
     self.id = id
@@ -95,12 +110,10 @@ nonisolated final class RelaySession: @unchecked Sendable {
     self.onResize = onResize
     self.onControl = onControl
     self.onFinished = onFinished
-    let (requests, input) = AsyncStream.makeStream(of: ControlRequest.self)
+    let (inputs, input) = AsyncStream.makeStream(of: RelayInput.self)
     self.input = input
-    Task { [weak self] in
-      for await request in requests {
-        await onControl(request) { [weak self] in self?.send($0) }
-      }
+    Task {
+      for await item in inputs { await onInput(item) }
     }
   }
 
@@ -140,6 +153,14 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
+  /// Sends a picture, once the phone may hear from the session.
+  func send(_ blob: Blob) {
+    queue.async { [self] in
+      guard sessionReady else { return }
+      sendBlob(blob)
+    }
+  }
+
   func cancel() {
     queue.async { [self] in stop() }
   }
@@ -152,7 +173,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     queue.async { [self] in
       guard sessionReady else { return }
       streamer?.displayResized(to: geometry)
-      sendControl(.display(geometry))
+      sendControl(.display(display: geometry))
     }
   }
 
@@ -165,7 +186,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       case .pairingOffered, .awaitingCode, .passkey, .awaitingPassword(paired: true):
         // Nothing more is heard while the refusal goes out.
         admission = .checking
-        sendControl(.authenticationFailed(.pairingClosed), closesAfter: true)
+        sendControl(.authenticationFailed(reason: .pairingClosed), closesAfter: true)
       case .checking, .awaitingPassword(paired: false), .finishing, .admitted:
         break
       }
@@ -193,11 +214,32 @@ nonisolated final class RelaySession: @unchecked Sendable {
   }
 
   private func handle(_ frame: RelayFrame) {
-    guard frame.channel == .control, let request = try? JSONDecoder().decode(ControlRequest.self, from: frame.payload)
-    else {
-      log.error("Unreadable frame from \(self.id.uuidString, privacy: .public) (\(frame.payload.count) bytes)")
-      return stop()
+    switch frame.channel {
+    case .control:
+      guard let request = try? JSONDecoder().decode(ControlRequest.self, from: frame.payload) else {
+        return unreadable(frame)
+      }
+      return handleControl(request)
+    case .input:
+      guard let event = try? InputEvent(frame.payload) else { return unreadable(frame) }
+      // Input before the session is ready has no screen to act on.
+      guard sessionReady else { return }
+      input.yield(.event(event))
+    case .ping:
+      return enqueue(RelayFrame(channel: .pong, payload: frame.payload).encode(), kind: .control)
+    case .pong, .bottle:
+      return
+    case .video, .audio, .blob:
+      return unreadable(frame)
     }
+  }
+
+  private func unreadable(_ frame: RelayFrame) {
+    log.error("Unexpected or unreadable frame from \(self.id.uuidString, privacy: .public) (\(frame.payload.count) bytes)")
+    stop()
+  }
+
+  private func handleControl(_ request: ControlRequest) {
     switch admission {
     case .checking, .finishing:
       return
@@ -226,7 +268,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     if case .fetchPreview = request {
       Task { [weak self] in
         let jpeg = await ScreenPreview.capture()
-        self?.queue.async { [weak self] in self?.sendControl(.preview(jpeg: jpeg)) }
+        self?.queue.async { [weak self] in self?.sendBlob(.preview(jpeg: jpeg)) }
       }
       return
     }
@@ -242,12 +284,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
       streamer?.setMaxBitrate(bitrate)
     case .setFitsContent(let fits):
       streamer?.setFitsContent(fits)
-    case .pointer, .scroll, .magnify, .key, .text:
-      input.yield(request)
+    case .text(let text):
+      input.yield(.text(text))
     default:
-      Task { [weak self, onControl] in
-        await onControl(request) { [weak self] in self?.send($0) }
-      }
+      let reply = Reply(control: { [weak self] in self?.send($0) }, blob: { [weak self] in self?.send($0) })
+      Task { [onControl] in await onControl(request, reply) }
     }
   }
 
@@ -256,12 +297,12 @@ nonisolated final class RelaySession: @unchecked Sendable {
     switch standing {
     case .approved:
       admission = .admitted
-      sendControl(.hello(capabilities))
+      sendControl(.hello(capabilities: capabilities))
     case .onAccount:
       askPassword(paired: false)
     case .unknown:
       // Turned away before pairing starts, so nothing shows at the Mac and no password is heard.
-      guard mayPair else { return sendControl(.authenticationFailed(.pairingClosed), closesAfter: true) }
+      guard mayPair else { return sendControl(.authenticationFailed(reason: .pairingClosed), closesAfter: true) }
       offerPairing()
     }
   }
@@ -279,7 +320,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       self?.queue.async { [weak self] in
         guard let self, !stopped else { return }
         if open { return offerPairing() }
-        sendControl(.authenticationFailed(.pairingClosed), closesAfter: true)
+        sendControl(.authenticationFailed(reason: .pairingClosed), closesAfter: true)
       }
     }
   }
@@ -292,7 +333,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       self?.queue.async { [weak self] in
         guard let self, !stopped, case .checking = admission else { return }
         admission = .awaitingPassword(paired: paired)
-        sendControl(.passwordRequired(user))
+        sendControl(.passwordRequired(user: user))
       }
     }
   }
@@ -305,7 +346,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       let failure = await trust.requestCode(deviceName: deviceName)
       self?.queue.async { [weak self] in
         guard let self, !stopped, case .checking = admission else { return }
-        if let failure { return sendControl(.authenticationFailed(failure), closesAfter: true) }
+        if let failure { return sendControl(.authenticationFailed(reason: failure), closesAfter: true) }
         admission = .awaitingCode
         sendControl(.enterCode)
       }
@@ -330,11 +371,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
           commit(code: code, round: 0, phoneCommitment: phoneCommitment)
         case .tooSoon:
           admission = .awaitingCode
-          sendControl(.codeRejected(.tooSoon))
+          sendControl(.codeRejected(reason: .tooSoon))
         case .closed:
-          sendControl(.authenticationFailed(.pairingClosed), closesAfter: true)
+          sendControl(.authenticationFailed(reason: .pairingClosed), closesAfter: true)
         case .exhausted:
-          sendControl(.authenticationFailed(.tooManyAttempts), closesAfter: true)
+          sendControl(.authenticationFailed(reason: .tooManyAttempts), closesAfter: true)
         }
       }
     }
@@ -376,7 +417,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
         let passed = await trust.codeAttemptPassed(connection: id)
         self?.queue.async { [weak self] in
           guard let self, !stopped, case .checking = admission else { return }
-          guard passed else { return sendControl(.authenticationFailed(.denied), closesAfter: true) }
+          guard passed else { return sendControl(.authenticationFailed(reason: .denied), closesAfter: true) }
           sendControl(.passkeyReveal(round: round, nonce: hostNonce))
           askPassword(paired: true)
         }
@@ -393,9 +434,9 @@ nonisolated final class RelaySession: @unchecked Sendable {
       let exhausted = await trust.codeAttemptFailed(connection: id)
       self?.queue.async { [weak self] in
         guard let self, !stopped, case .checking = admission else { return }
-        if exhausted { return sendControl(.authenticationFailed(.tooManyAttempts), closesAfter: true) }
+        if exhausted { return sendControl(.authenticationFailed(reason: .tooManyAttempts), closesAfter: true) }
         admission = .awaitingCode
-        sendControl(.codeRejected(.wrong))
+        sendControl(.codeRejected(reason: .wrong))
       }
     }
   }
@@ -416,14 +457,14 @@ nonisolated final class RelaySession: @unchecked Sendable {
         switch failure {
         case nil:
           admission = .admitted
-          sendControl(.hello(told))
+          sendControl(.hello(capabilities: told))
         case .wrongPassword:
           admission = .awaitingPassword(paired: paired)
           sendControl(.passwordRejected)
         case let failure?:
           // The panel shows the codes again, for the next phone.
           if paired { Task { [trust] in await trust.passwordAbandoned() } }
-          sendControl(.authenticationFailed(failure), closesAfter: true)
+          sendControl(.authenticationFailed(reason: failure), closesAfter: true)
         }
       }
     }
@@ -432,13 +473,17 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private func beginSession(_ options: SessionOptions, role: SessionRole) {
     guard !sessionStarted, let key = peerKey else { return }
     sessionStarted = true
+    // What the decoders here play: HEVC video and AAC-ELD sound, the only codecs this Mac encodes.
+    guard options.videoCodecs.contains(.hevc), options.audioCodecs.contains(.aacELD) else {
+      return sendControl(.sessionFailed(message: "这台设备不能解码 HEVC 视频和 AAC-ELD 声音"), closesAfter: true)
+    }
     log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.pixelWidth)x\(options.display.pixelHeight) max \(options.maxBitrate) bps, \(options.maxFrameRate ?? 60) fps, 4:4:4 \(options.decodesFullChroma), HDR \(options.highDynamicRange), fits content \(options.fitsContent), \(role.rawValue, privacy: .public)")
     Task { [weak self, onBeginSession] in
       do {
         let start = try await onBeginSession(options, role, key)
         self?.queue.async { [weak self] in self?.startStreaming(start, options: options) }
       } catch {
-        self?.queue.async { [weak self] in self?.sendControl(.sessionFailed("\(error)"), closesAfter: true) }
+        self?.queue.async { [weak self] in self?.sendControl(.sessionFailed(message: "\(error)"), closesAfter: true) }
       }
     }
   }
@@ -446,13 +491,13 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private func startStreaming(_ start: RelayServer.SessionStart, options: SessionOptions) {
     guard !stopped else { return }
     sessionReady = true
-    sendControl(.sessionReady(display: start.display))
-    sendControl(.controller(start.controller, showsWindow: start.showsWindow))
+    sendControl(.sessionReady(display: start.display, videoCodec: .hevc, audioCodec: .aacELD))
+    sendControl(.controller(controller: start.controller, showsWindow: start.showsWindow))
     if ScreenLock.isLocked {
       Task { [weak self] in
         let user = await LocalMac.user()
         // Unlocked meanwhile, its `screenUnlocked` may be out already.
-        self?.queue.async { [weak self] in if ScreenLock.isLocked { self?.sendControl(.screenLocked(user)) } }
+        self?.queue.async { [weak self] in if ScreenLock.isLocked { self?.sendControl(.screenLocked(user: user)) } }
       }
     }
     let streamer = ScreenStreamer(
@@ -468,7 +513,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       send: { [weak self] channel, data in
         self?.enqueue(RelayFrame(channel: channel, payload: data).encode(), kind: channel == .video ? .video : .audio)
       },
-      onQuality: { [weak self] in self?.sendControl(.quality($0)) },
+      onQuality: { [weak self] in self?.sendControl(.quality(quality: $0)) },
       backlog: { [weak self] in self?.pendingVideoBytes ?? 0 }
     )
     self.streamer = streamer
@@ -477,7 +522,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
         try await streamer.start()
       } catch {
         log.error("Capture failed: \(error, privacy: .public)")
-        self?.queue.async { [weak self] in self?.sendControl(.sessionFailed("\(error)"), closesAfter: true) }
+        self?.queue.async { [weak self] in self?.sendControl(.sessionFailed(message: "\(error)"), closesAfter: true) }
       }
     }
   }
@@ -485,6 +530,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private func sendControl(_ response: ControlResponse, closesAfter: Bool = false) {
     guard let encoded = try? RelayFrame.control(response) else { return }
     enqueue(encoded, kind: .control, closesAfter: closesAfter)
+  }
+
+  /// Blobs ride the control lane, so a picture never waits behind the video backlog.
+  private func sendBlob(_ blob: Blob) {
+    enqueue(RelayFrame(channel: .blob, payload: blob.encode()).encode(), kind: .control)
   }
 
   private func enqueue(_ data: Data, kind: Kind, closesAfter: Bool = false) {

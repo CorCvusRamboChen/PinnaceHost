@@ -15,7 +15,7 @@ final class FrontAppFeed {
   private let stageArea: () -> CGRect?
   private let hasSessions: () -> Bool
   /// Sends to every session.
-  private let broadcast: (ControlResponse) -> Void
+  private let broadcast: Reply
   /// Sends to the session operating the Mac.
   private let tellController: (ControlResponse) -> Void
 
@@ -39,7 +39,7 @@ final class FrontAppFeed {
 
   init(
     stageArea: @escaping () -> CGRect?, hasSessions: @escaping () -> Bool,
-    broadcast: @escaping (ControlResponse) -> Void, tellController: @escaping (ControlResponse) -> Void
+    broadcast: Reply, tellController: @escaping (ControlResponse) -> Void
   ) {
     self.stageArea = stageArea
     self.hasSessions = hasSessions
@@ -48,31 +48,33 @@ final class FrontAppFeed {
   }
 
   /// Answers `fetchTouchBar` with the frontmost app's Touch Bar and every tab preview kept for it.
-  func fetchTouchBar(reply: (ControlResponse) -> Void) async {
+  func fetchTouchBar(reply: Reply) async {
     guard let app = target ?? NSWorkspace.shared.frontmostApplication else { return }
-    let responses = await touchBar(of: app, withEveryPreview: true)
-    responses.forEach(reply)
+    let (bar, previews) = await touchBar(of: app, withEveryPreview: true)
+    reply(bar)
+    previews.forEach(reply.blob)
   }
 
   /// Presses the Touch Bar item at `path`, and replies with the bar as it is afterwards, or `touchBarFailed`.
-  func pressTouchBarItem(at path: [Int], in processIdentifier: pid_t, reply: (ControlResponse) -> Void) async {
+  func pressTouchBarItem(at path: [Int], in processIdentifier: pid_t, reply: Reply) async {
     guard let touchBarReader, let app = NSRunningApplication(processIdentifier: processIdentifier) else { return }
     do throws(TouchBarReadError) {
       try await touchBarReader.press(path, in: processIdentifier)
     } catch {
       switch error {
       case .notTrusted:
-        return reply(.touchBarFailed("需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能"))
+        return reply(.touchBarFailed(message: "需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能"))
       case .itemNotFound:
-        reply(.touchBarFailed("Touch Bar 已变化，请重试"))
+        reply(.touchBarFailed(message: "Touch Bar 已变化，请重试"))
       case .accessibility(let code):
-        reply(.touchBarFailed("\(app.localizedName ?? "App")没有响应这个按钮（\(code.rawValue)）"))
+        reply(.touchBarFailed(message: "\(app.localizedName ?? "App")没有响应这个按钮（\(code.rawValue)）"))
       }
     }
     // A press often changes the bar, such as play turning into pause, and the app redraws it a moment later.
     try? await Task.sleep(for: .milliseconds(250))
-    let responses = await touchBar(of: app, withEveryPreview: false)
-    responses.forEach(reply)
+    let (bar, previews) = await touchBar(of: app, withEveryPreview: false)
+    reply(bar)
+    previews.forEach(reply.blob)
   }
 
   /// Takes keyboard focus out of the text input it is in, as the phone puts its keyboard away.
@@ -91,7 +93,7 @@ final class FrontAppFeed {
       switch request {
       case .fetchMenuBar:
         guard let app = target ?? NSWorkspace.shared.frontmostApplication else { return nil }
-        return .menuBar(try await menuBar(of: app))
+        return .menuBar(menuBar: try await menuBar(of: app))
       case .fetchMenu(let processIdentifier, let index):
         let items = try await menuReader.items(ofMenu: index, in: processIdentifier)
         return .menu(processIdentifier: processIdentifier, index: index, items: items)
@@ -102,7 +104,7 @@ final class FrontAppFeed {
         return nil
       }
     } catch {
-      return .menuFailed(error.description)
+      return .menuFailed(message: error.description)
     }
   }
 
@@ -111,12 +113,13 @@ final class FrontAppFeed {
     target = app
     // Apps build their Touch Bar after they become active, not at the activation notification.
     try? await Task.sleep(for: .milliseconds(500))
-    let responses = await touchBar(of: app, withEveryPreview: true)
-    responses.forEach { broadcast($0) }
+    let (bar, previews) = await touchBar(of: app, withEveryPreview: true)
+    broadcast(bar)
+    previews.forEach(broadcast.blob)
     // An app without a readable menu bar still replaces the old one, so the phone never presses into the previous app.
     let menuBar = (try? await menuBar(of: app))
       ?? MenuBar(processIdentifier: app.processIdentifier, appName: app.localizedName, titles: [])
-    broadcast(.menuBar(menuBar))
+    broadcast(.menuBar(menuBar: menuBar))
   }
 
   /// Sends the phone the Touch Bar again, with a fresh preview, once the frontmost app's titles stop changing: a browser
@@ -127,16 +130,17 @@ final class FrontAppFeed {
     titleFollow = Task {
       try? await Task.sleep(for: .milliseconds(400))
       guard !Task.isCancelled, let app = NSWorkspace.shared.frontmostApplication, app != .current else { return }
-      let responses = await touchBar(of: app, withEveryPreview: false)
-      guard responses.count > 1 || responses.first != titleFollowSent else { return }
-      titleFollowSent = responses.first
-      responses.forEach { broadcast($0) }
+      let (bar, previews) = await touchBar(of: app, withEveryPreview: false)
+      guard !previews.isEmpty || bar != titleFollowSent else { return }
+      titleFollowSent = bar
+      broadcast(bar)
+      previews.forEach(broadcast.blob)
     }
   }
 
   /// `app`'s Touch Bar for the phone, empty when it can't be read, so the phone never presses into the app before; then
   /// the preview of its selected tab, freshly captured, or of every tab it has.
-  private func touchBar(of app: NSRunningApplication, withEveryPreview: Bool) async -> [ControlResponse] {
+  private func touchBar(of app: NSRunningApplication, withEveryPreview: Bool) async -> (bar: ControlResponse, previews: [Blob]) {
     let snapshot = await readTouchBar(of: app)
     let captured = await touchBarReader?.selectedTabPreview(of: app.processIdentifier, in: snapshot)
     let titles = snapshot.elements.scrubberItemTitles
@@ -146,8 +150,10 @@ final class FrontAppFeed {
     let previews = withEveryPreview
       ? titles.compactMap { title in tabPreviews[title].map { (title, $0) } }
       : [captured].compactMap { $0 }
-    return [.touchBar(processIdentifier: app.processIdentifier, snapshot: snapshot)]
-      + previews.map { .touchBarPreview(title: $0.0, jpeg: $0.1) }
+    return (
+      .touchBar(processIdentifier: app.processIdentifier, snapshot: snapshot),
+      previews.map { Blob.touchBarPreview(title: $0.0, jpeg: $0.1) }
+    )
   }
 
   /// Reads `app`'s Touch Bar for the phone, empty when it can't be read.
@@ -183,7 +189,7 @@ final class FrontAppFeed {
       focusedTextLocation = await text?.locate()
       // A newer look has taken over if this one was cancelled while Accessibility answered.
       guard !Task.isCancelled else { return }
-      tellController(.textInputFocus(focusedTextLocation.flatMap(state(of:))))
+      tellController(.textInputFocus(state: focusedTextLocation.flatMap(state(of:))))
     }
   }
 
@@ -196,7 +202,7 @@ final class FrontAppFeed {
       guard location != focusedTextLocation else { return }
       focusedTextLocation = location
       guard let state = state(of: location) else { return }
-      tellController(.textInputMoved(state))
+      tellController(.textInputMoved(state: state))
     }
   }
 

@@ -7,3 +7,6 @@ xcuserdata/
 DerivedData/
 .build/
 .swiftpm/
+
+# Rust build output
+Core/target/

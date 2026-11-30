@@ -140,10 +140,11 @@ private let phoneKey = String(repeating: "cd", count: 32)
     #expect(try JSONDecoder().decode(ControlRequest.self, from: JSONEncoder().encode(request)) == request)
   }
   let responses: [ControlResponse] = [
-    .pairingRequired, .passwordRequired(MacUser(name: "Ann", picture: Data([8]), computerName: "苹果盒子")),
-    .passwordRequired(MacUser(name: "ann", picture: nil, computerName: "Mac")), .enterCode, .passkeyCommit(round: 0, commitment: Data([6])),
-    .passkeyReveal(round: 19, nonce: Data([7])), .codeRejected(.wrong), .codeRejected(.tooSoon),
-    .authenticationFailed(.tooManyAttempts), .authenticationFailed(.pairingClosed), .preview(jpeg: Data([9])), .passwordRejected,
+    .pairingRequired, .passwordRequired(user: MacUser(name: "Ann", picture: Data([8]), computerName: "苹果盒子")),
+    .passwordRequired(user: MacUser(name: "ann", picture: nil, computerName: "Mac")), .enterCode,
+    .passkeyCommit(round: 0, commitment: Data([6])), .passkeyReveal(round: 19, nonce: Data([7])),
+    .codeRejected(reason: .wrong), .codeRejected(reason: .tooSoon),
+    .authenticationFailed(reason: .tooManyAttempts), .authenticationFailed(reason: .pairingClosed), .passwordRejected,
   ]
   for response in responses {
     #expect(try JSONDecoder().decode(ControlResponse.self, from: JSONEncoder().encode(response)) == response)

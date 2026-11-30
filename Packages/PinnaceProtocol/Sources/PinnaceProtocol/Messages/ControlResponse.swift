@@ -1,10 +1,11 @@
 import Foundation
 
-/// Host → client control messages carried on `RelayChannel.control`.
+/// Host → client control messages, the JSON on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
+/// the Mac, such as the preview and app icons, arrive as `Blob`s instead.
 public enum ControlResponse: Codable, Hashable, Sendable {
   /// Sent when a client the host approved connects, or once its password let it in. Nothing else comes before it but
   /// pairing and the password.
-  case hello(HostCapabilities)
+  case hello(capabilities: HostCapabilities)
   /// Sent instead of `hello` to a client whose key the host doesn't know, neither from the same iCloud account nor
   /// from an earlier pairing, and in answer to `requestPairing`, while the host's pairing window is open; answered
   /// with `requestCode` (see `Pairing`). With the window closed the host sends
@@ -14,7 +15,7 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   /// Asks for the login password of `user`, the Mac's: sent instead of `hello` to a phone on the Mac's iCloud account
   /// that hasn't given it yet, and after the last `passkeyReveal` of a code that passed. Answered with `authenticate`;
   /// a phone that can't tell this Mac from a device posing as it answers `requestPairing` instead.
-  case passwordRequired(MacUser)
+  case passwordRequired(user: MacUser)
   /// The password `authenticate` gave was wrong; the Mac waits for another, as the login window does, and makes a
   /// phone that keeps getting it wrong wait longer before checking the next.
   case passwordRejected
@@ -25,67 +26,57 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   /// Opens the Mac's commitment for `round`, once the phone's opened to the Mac's bit.
   case passkeyReveal(round: Int, nonce: Data)
   /// The attempt that began with `passkeyCommit` for round 0 didn't pass; the phone may start another.
-  case codeRejected(CodeRejection)
+  case codeRejected(reason: CodeRejection)
   /// Pairing didn't let the client in; the connection closes after it.
-  case authenticationFailed(AuthenticationFailure)
-  /// The Mac's main display as a JPEG at most 640 pixels wide, answering `fetchPreview`; empty when it can't be
-  /// captured, as without the Screen Recording permission.
-  case preview(jpeg: Data)
-  /// Sent once the session's display exists and its video is about to start.
-  case sessionReady(display: DisplayGeometry)
+  case authenticationFailed(reason: AuthenticationFailure)
+  /// Sent once the session's display exists and its media is about to start, with the codecs the host chose.
+  case sessionReady(display: DisplayGeometry, videoCodec: VideoCodec, audioCodec: AudioCodec)
   /// Which session operates the Mac: sent right after `sessionReady`, and to every session whenever it changes.
   /// `showsWindow` says whether the display shows a window, for a session that just came to operate the Mac.
-  case controller(Controller, showsWindow: Bool)
+  case controller(controller: Controller, showsWindow: Bool)
   /// Sent if the host cannot start the session, for example without the Screen Recording permission.
-  case sessionFailed(String)
+  case sessionFailed(message: String)
   /// The display after the operating session's `resizeDisplay`, sent to every session.
-  case display(DisplayGeometry)
+  case display(display: DisplayGeometry)
   /// What the video is sent as now; it changes as the bitrate follows the network.
-  case quality(StreamQuality)
+  case quality(quality: StreamQuality)
   /// The frontmost app's menu bar, sent on `fetchMenuBar` and whenever the frontmost app changes.
-  case menuBar(MenuBar)
+  case menuBar(menuBar: MenuBar)
   /// The items of one top-level menu, answering `fetchMenu`.
   case menu(processIdentifier: Int32, index: Int, items: [MenuItem])
   /// A menu request could not be served, for example without the Accessibility permission.
-  case menuFailed(String)
+  case menuFailed(message: String)
   /// The launcher's windows and apps, answering `fetchLauncher`.
-  case launcher(LauncherContents)
-  /// An app's icon as PNG, keyed by its bundle path.
-  case appIcon(path: String, png: Data)
-  /// A window's current contents as JPEG.
-  case windowThumbnail(id: UInt32, jpeg: Data)
+  case launcher(contents: LauncherContents)
   /// The window `openApp` or `showWindow` asked for is full screen on the phone's display, its animation over.
   case launched
   /// `openApp` or `showWindow` could not be done.
-  case launchFailed(String)
-  /// `appName` took focus from the window on the phone's display, and the window it opens is coming there in its place,
-  /// answered like `showWindow` with `launched` or `launchFailed`, or with `noWindowOpened` when none comes in time.
+  case launchFailed(message: String)
+  /// The app will open a window to take the phone's display, answered like `showWindow` with `launched` or
+  /// `launchFailed`, or with `noWindowOpened` when none comes in time.
   case awaitingWindow(appName: String)
   /// The app `awaitingWindow` announced opened no new window in time, or focus went back to the phone's window.
   case noWindowOpened
   /// The window on the phone's display closed, or its app quit, and the display shows nothing.
   case windowClosed
   /// `closeWindow` could not be done, or the window is still open, as when its app asks whether to save it.
-  case closeFailed(String)
-  /// App `processIdentifier`'s Touch Bar, empty when it has none or it can't be read.
+  case closeFailed(message: String)
+  /// App `processIdentifier`'s Touch Bar, empty when it has none or it can't be read. Its tab previews arrive as blobs.
   case touchBar(processIdentifier: Int32, snapshot: TouchBarSnapshot)
-  /// A JPEG preview of the tab titled `title` in a tab scrubber, such as Safari's, sent apart from `touchBar` so many tabs
-  /// never outgrow one frame.
-  case touchBarPreview(title: String, jpeg: Data)
   /// A Touch Bar press could not be done.
-  case touchBarFailed(String)
-  /// Focus moved into a text input on the phone's display, or out of one with nil; also sent when another app comes
-  /// forward.
-  case textInputFocus(TextInputState?)
+  case touchBarFailed(message: String)
+  /// Focus moved into a text input on the phone's display, or out of one with no state; also sent when another app
+  /// comes forward.
+  case textInputFocus(state: TextInputState?)
   /// The insertion point of the focused input moved, as typing or a click moves it.
-  case textInputMoved(TextInputState)
+  case textInputMoved(state: TextInputState)
   /// The Mac's screen is locked, and `user`'s password unlocks it: sent right after `sessionReady` if it is, and
   /// whenever it locks.
-  case screenLocked(MacUser)
+  case screenLocked(user: MacUser)
   /// The Mac's screen unlocked, at the Mac or answering `unlock`.
   case screenUnlocked
   /// `unlock` didn't unlock the screen.
-  case unlockFailed(UnlockFailure)
+  case unlockFailed(reason: UnlockFailure)
 }
 
 public enum AuthenticationFailure: String, Codable, Hashable, Sendable {

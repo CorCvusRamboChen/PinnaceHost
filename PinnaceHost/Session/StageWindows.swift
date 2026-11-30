@@ -149,7 +149,7 @@ final class StageWindows {
       // An input focused before the window came over is now on the phone's display, though focus never moved.
       onPlaced()
     } catch {
-      reply(.launchFailed(error.description))
+      reply(.launchFailed(message: error.description))
       step("failed: \(error.description)")
     }
   }

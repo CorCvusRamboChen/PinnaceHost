@@ -4,9 +4,21 @@ import Security
 
 public enum Relay {
   public static let defaultPort: UInt16 = 5988
-  public static let headerSize = 5
+  /// The version this package speaks, as `Host/Protocol/v1.md` section 3 numbers it.
+  public static let protocolVersion: UInt8 = 1
+  /// The ALPN every TLS connection offers.
+  public static let alpn = "pinnace/1"
+  /// The first four bytes each end sends on a connection: "BN", the version, and no flags.
+  public static let preamble = Data([0x42, 0x4E, protocolVersion, 0])
+  /// The bottle a host sends after its preamble; see `RelayChannel.bottle`.
+  public static let bottleText = "BN · fair winds — Bitnil"
+  /// Liveness: a ping after this long without a frame sent, and a connection taken for dead after `deadAfter` without
+  /// one received.
+  public static let pingAfter: TimeInterval = 15
+  public static let deadAfter: TimeInterval = 45
   /// A 4:4:4 keyframe of a large display at a LAN bitrate runs to a few megabytes.
   public static let maxFrameSize = 16 << 20
+  public static let headerSize = 5
 
   /// How Pinnace Host advertises itself on the local network, only while its pairing window is open: a phone that
   /// saved it connects by address, so only one about to pair needs to find it. Its TXT record carries `txtKey` and
@@ -32,6 +44,7 @@ public enum Relay {
     let options = tls.securityProtocolOptions
     sec_protocol_options_set_local_identity(options, sec_identity_create(identity.identity)!)
     sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
+    sec_protocol_options_add_tls_application_protocol(options, alpn)
     if asHost { sec_protocol_options_set_peer_authentication_required(options, true) }
     // Self-signed, so the system's own evaluation would refuse every peer.
     sec_protocol_options_set_verify_block(options, { _, trust, complete in

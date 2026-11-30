@@ -23,6 +23,10 @@ Packages/PinnaceProtocol/     the wire format between phone and Mac, with its te
   Pairing/                    the code shown at the Mac and the passkey rounds that check it
   Identity/                   device keys, and the iCloud directory of an account's devices
   Models/                     what the messages carry: session options, launcher, menus, Touch Bar, text input
+Protocol/                     the wire protocol, v1: the spec (v1.md) and the shared test vectors every
+                              implementation checks itself against
+Core/                         pinnace-core, the protocol in Rust for every platform: frames, messages, keys, pairing,
+                              and both carriers (TLS over TCP or a tunnel's stream, and QUIC); see Core/README.md
 Packages/PinnaceHostKit/      what the host does on the Mac, without any UI
   Display/                    the virtual display, the privacy screen, the lock screen
   Capture/                    ScreenCaptureKit capture, HEVC and AAC-ELD encoding, previews
@@ -45,7 +49,12 @@ Everything here builds on its own. Open `PinnaceHost.xcodeproj`, or:
 ```
 scripts/install.sh                               # build, install to /Applications and open
 (cd Packages/PinnaceProtocol && swift test)      # the protocol's tests
+(cd Core && cargo test)                          # the Rust core's tests, against the same vectors
 ```
+
+`Protocol/v1.md` is authoritative. `Protocol/vectors/v1.json` is written by the Swift encoders
+(`PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheSwiftEncodersWrite`), and both the Swift package and
+the Rust core read it back, so the two can't drift apart unnoticed.
 
 To sign with your own Apple team, create `Config/Local.xcconfig` (it is gitignored):
 

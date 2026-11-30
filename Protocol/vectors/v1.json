@@ -1,0 +1,158 @@
+{
+  "blobs" : [
+    {
+      "payload" : "01001e2f53797374656d2f4170706c69636174696f6e732f4e6f7465732e61707089504e47"
+    },
+    {
+      "payload" : "02000434323432ffd8"
+    },
+    {
+      "payload" : "030000"
+    },
+    {
+      "payload" : "04000ce696b0e6a087e7adbee9a1b5ff"
+    }
+  ],
+  "frames" : [
+    {
+      "channel" : "control",
+      "frame" : "01000000697b2268656c6c6f223a7b226361706162696c6974696573223a7b22636f6d70757465724e616d65223a2253747564696f222c226665617475726573223a5b226c61756e63686572222c226d656e75426172225d2c22706c6174666f726d223a226d61636f73227d7d7d"
+    },
+    {
+      "channel" : "video",
+      "frame" : "02000000180101020304050607080000000340010c000000042601af09"
+    },
+    {
+      "channel" : "audio",
+      "frame" : "030000000c7a7a7a7a7a7a7a7a7a7a7a7a"
+    },
+    {
+      "channel" : "input",
+      "frame" : "0400000006040000ffeb01"
+    },
+    {
+      "channel" : "blob",
+      "frame" : "0500000006030000ffd8ff"
+    },
+    {
+      "channel" : "ping",
+      "frame" : "06000000080000000000000001"
+    },
+    {
+      "channel" : "pong",
+      "frame" : "07000000080000000000000001"
+    },
+    {
+      "channel" : "bottle",
+      "frame" : "420000001b424e20c2b720666169722077696e647320e28094204269746e696c"
+    }
+  ],
+  "identities" : [
+    {
+      "key" : "4269889431e3131966fcaf6a457141943ed2c35b5b917ae62cb339546f523551",
+      "point" : "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354"
+    }
+  ],
+  "inputs" : [
+    {
+      "payload" : "013e8000003f80000001"
+    },
+    {
+      "payload" : "023f0000003f00000000000000be00000001"
+    },
+    {
+      "payload" : "023f0000003f000000000000003f00000003"
+    },
+    {
+      "payload" : "033f0000003f000000bf00000002"
+    },
+    {
+      "payload" : "040000ff0d00"
+    }
+  ],
+  "messages" : [
+    {
+      "direction" : "request",
+      "json" : "{\"takeControl\":{}}"
+    },
+    {
+      "direction" : "request",
+      "json" : "{\"beginSession\":{\"options\":{\"audioCodecs\":[\"aac-eld\",\"opus\"],\"decodesFullChroma\":true,\"display\":{\"pixelHeight\":2556,\"pixelWidth\":1180},\"fitsContent\":true,\"highDynamicRange\":false,\"maxBitrate\":20000000,\"videoCodecs\":[\"hevc\",\"h264\"]},\"role\":\"control\"}}"
+    },
+    {
+      "direction" : "request",
+      "json" : "{\"passkeyCommit\":{\"commitment\":\"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=\",\"round\":0}}"
+    },
+    {
+      "direction" : "request",
+      "json" : "{\"unlock\":{\"password\":\"pw\"}}"
+    },
+    {
+      "direction" : "response",
+      "json" : "{\"sessionReady\":{\"audioCodec\":\"aac-eld\",\"display\":{\"pixelHeight\":2556,\"pixelWidth\":1180},\"videoCodec\":\"hevc\"}}"
+    },
+    {
+      "direction" : "response",
+      "json" : "{\"textInputFocus\":{}}"
+    },
+    {
+      "direction" : "response",
+      "json" : "{\"controller\":{\"controller\":{\"other\":{\"name\":\"iPad\"}},\"showsWindow\":false}}"
+    },
+    {
+      "direction" : "response",
+      "json" : "{\"screenLocked\":{\"user\":{\"computerName\":\"Studio\",\"name\":\"Ann\"}}}"
+    },
+    {
+      "direction" : "response",
+      "json" : "{\"unlockFailed\":{\"reason\":\"wrongPassword\"}}"
+    }
+  ],
+  "pairing" : {
+    "codes" : [
+      {
+        "code" : "007823",
+        "index" : 0
+      },
+      {
+        "code" : "101798",
+        "index" : 1
+      },
+      {
+        "code" : "379182",
+        "index" : 1000000
+      }
+    ],
+    "commitments" : [
+      {
+        "bit" : 1,
+        "commitment" : "34cba546c6ecf88363c0716c46e9ff5e4cd7a2ae1f4e8c4695f17416c29457d1",
+        "nonce" : "11111111111111111111111111111111",
+        "ownKey" : "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "peerKey" : "abababababababababababababababababababababababababababababababab",
+        "role" : 1,
+        "round" : 0
+      },
+      {
+        "bit" : 0,
+        "commitment" : "41576f949a51b46a08b8cf6cf526d3f3ab932b6eb1a57233e4308579acfede5c",
+        "nonce" : "11111111111111111111111111111111",
+        "ownKey" : "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "peerKey" : "abababababababababababababababababababababababababababababababab",
+        "role" : 1,
+        "round" : 19
+      }
+    ],
+    "secret" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  },
+  "preamble" : "424e0100",
+  "version" : 1,
+  "videoPackets" : [
+    {
+      "payload" : "0101020304050607080000000340010c000000042601af09"
+    },
+    {
+      "payload" : "00000000000000002a000000030201d0"
+    }
+  ]
+}

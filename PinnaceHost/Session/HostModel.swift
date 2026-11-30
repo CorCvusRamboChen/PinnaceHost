@@ -71,7 +71,11 @@ final class HostModel {
     frontApp = FrontAppFeed(
       stageArea: { [weak self] in self?.stage?.area },
       hasSessions: { [weak self] in self?.viewers.isEmpty == false },
-      broadcast: { [weak self] in self?.relayServer?.broadcast($0) },
+      // Every caller of these replies runs on the main actor, so the sends stay in the order they were made.
+      broadcast: Reply(
+        control: { [weak self] response in MainActor.assumeIsolated { self?.relayServer?.broadcast(response) } },
+        blob: { [weak self] blob in MainActor.assumeIsolated { self?.relayServer?.broadcast(blob) } }
+      ),
       tellController: { [weak self] in self?.tellController($0) }
     )
     // Accessibility and Screen Recording are asked for in the setup window, not here.
@@ -94,7 +98,7 @@ final class HostModel {
     }
     Task {
       for await _ in DistributedNotificationCenter.default().notifications(named: ScreenLock.didLock) {
-        relayServer?.broadcast(.screenLocked(await LocalMac.user()))
+        relayServer?.broadcast(.screenLocked(user: await LocalMac.user()))
       }
     }
     Task {
@@ -193,7 +197,7 @@ final class HostModel {
 
   private func announceController() {
     viewers.keys.forEach { id in
-      relayServer?.send(.controller(controller(seenBy: id), showsWindow: windows.showsWindow), to: id)
+      relayServer?.send(.controller(controller: controller(seenBy: id), showsWindow: windows.showsWindow), to: id)
     }
   }
 
@@ -281,10 +285,9 @@ final class HostModel {
   }
 
   /// Answers the phone's requests once its session is ready.
-  func handleControl(_ request: ControlRequest, from id: UUID, reply: @escaping @Sendable (ControlResponse) -> Void) async {
+  func handleControl(_ request: ControlRequest, from id: UUID, reply: Reply) async {
     switch request {
-    case .pointer, .scroll, .magnify, .key, .text, .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem,
-      .unlock:
+    case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .unlock:
       guard id == controller else { return }
     case .takeControl:
       return takeControl(for: id)
@@ -292,52 +295,39 @@ final class HostModel {
       break
     }
     switch request {
-    case .pointer(let x, let y, let buttons):
-      guard let area = stage?.area else { return }
-      pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons)
-    case .scroll(let x, let y, let dx, let dy, let phase):
-      guard let area = stage?.area else { return }
-      pointer.scroll(x: x, y: y, dx: dx, dy: dy, phase: phase, in: area)
-    case .magnify(let x, let y, let amount, let phase):
-      guard let area = stage?.area else { return }
-      pointer.magnify(x: x, y: y, amount: amount, phase: phase, in: area)
     case .fetchLauncher(let cachedIcons):
       let start = ContinuousClock.now
       let contents = await launcher.contents()
-      reply(.launcher(contents))
+      reply(.launcher(contents: contents))
       log.notice("Launcher listed \(contents.windows.count) windows, \(contents.apps.count) apps in \(ContinuousClock.now - start, privacy: .public)")
       // The icons, in the launcher's order from the top: the windows' apps, the Dock, the grid. The window previews,
       // slower to capture and larger, come after, and each window shows its app's icon until its own arrives.
       var seen = Set(cachedIcons)
       let paths = contents.windows.compactMap(\.appPath) + (contents.dock + contents.apps).map(\.path)
       let missing = paths.filter { seen.insert($0).inserted }
-      await launcher.icons(missing) { reply(.appIcon(path: $0, png: $1)) }
+      await launcher.icons(missing) { reply.blob(.appIcon(path: $0, png: $1)) }
       log.notice("Launcher sent \(missing.count) icons by \(ContinuousClock.now - start, privacy: .public)")
-      await launcher.thumbnails(contents.windows.map(\.id)) { reply(.windowThumbnail(id: $0, jpeg: $1)) }
+      await launcher.thumbnails(contents.windows.map(\.id)) { reply.blob(.windowThumbnail(id: $0, jpeg: $1)) }
       log.notice("Launcher sent window previews by \(ContinuousClock.now - start, privacy: .public)")
-    case .key(let keysym, let down):
-      keys.key(keysym, down: down)
-    case .text(let text):
-      keys.type(text)
     case .leaveTextInput:
       await frontApp.leaveTextInput()
     case .openApp(let path):
-      await windows.open(appAt: path, reply: reply)
+      await windows.open(appAt: path, reply: reply.control)
     case .showWindow(let windowID, let processIdentifier):
-      await windows.show(window: windowID, of: processIdentifier, reply: reply)
+      await windows.show(window: windowID, of: processIdentifier, reply: reply.control)
     case .closeWindow(let windowID, let processIdentifier):
       do throws(LaunchError) {
         guard try await launcher.close(window: windowID, of: processIdentifier) else {
-          return reply(.closeFailed("App 没有关闭这个窗口，可能在等你确认是否存储"))
+          return reply(.closeFailed(message: "App 没有关闭这个窗口，可能在等你确认是否存储"))
         }
-        reply(.launcher(await launcher.contents()))
+        reply(.launcher(contents: await launcher.contents()))
       } catch {
-        reply(.closeFailed(error.description))
+        reply(.closeFailed(message: error.description))
       }
     case .unlock(let password):
       // Checked first, so a wrong password is never typed and the lock screen doesn't shake at the Mac.
-      guard await LocalMac.isLoginPassword(password) else { return reply(.unlockFailed(.wrongPassword)) }
-      guard await ScreenLock.unlock(typing: password) else { return reply(.unlockFailed(.stillLocked)) }
+      guard await LocalMac.isLoginPassword(password) else { return reply(.unlockFailed(reason: .wrongPassword)) }
+      guard await ScreenLock.unlock(typing: password) else { return reply(.unlockFailed(reason: .stillLocked)) }
       // Also when it wasn't locked any more, which no notification would tell.
       reply(.screenUnlocked)
     case .fetchTouchBar:
@@ -350,6 +340,26 @@ final class HostModel {
     }
   }
 
+  /// Applies the phone's input to the Mac, from the phone operating it only.
+  func handleInput(_ input: RelayInput, from id: UUID) {
+    guard id == controller else { return }
+    switch input {
+    case .event(.pointer(let x, let y, let buttons)):
+      guard let area = stage?.area else { return }
+      pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons)
+    case .event(.scroll(let x, let y, let dx, let dy, let phase)):
+      guard let area = stage?.area else { return }
+      pointer.scroll(x: x, y: y, dx: dx, dy: dy, phase: phase, in: area)
+    case .event(.magnify(let x, let y, let amount, let phase)):
+      guard let area = stage?.area else { return }
+      pointer.magnify(x: x, y: y, amount: amount, phase: phase, in: area)
+    case .event(.key(let keysym, let down)):
+      keys.key(keysym, down: down)
+    case .text(let text):
+      keys.type(text)
+    }
+  }
+
   private func startRelay(trust: DeviceTrust) {
     do {
       let server = try RelayServer(
@@ -358,7 +368,9 @@ final class HostModel {
           // A device coming back, as after a dropped connection, takes over from itself without being asked.
           let operating = self?.controller.flatMap { self?.viewers[$0] }
           return HostCapabilities(
-            computerName: LocalMac.name, controller: operating?.key == key ? nil : operating?.name
+            computerName: LocalMac.name, platform: .macos,
+            features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio],
+            controller: operating?.key == key ? nil : operating?.name
           )
         },
         onBeginSession: { [weak self] id, options, role, key in
@@ -367,6 +379,7 @@ final class HostModel {
         },
         onResize: { [weak self] id, geometry in await self?.resize(session: id, to: geometry) },
         onEndSession: { [weak self] id in await self?.endSession(id: id) },
+        onInput: { [weak self] id, input in self?.handleInput(input, from: id) },
         onControl: { [weak self] id, request, reply in await self?.handleControl(request, from: id, reply: reply) },
         onStateChange: { [weak self] port, failure in
           self?.relayPort = port
