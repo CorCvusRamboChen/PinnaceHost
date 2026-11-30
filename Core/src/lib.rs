@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod blob;
+pub mod cbor;
 pub mod identity;
 pub mod input;
 pub mod messages;

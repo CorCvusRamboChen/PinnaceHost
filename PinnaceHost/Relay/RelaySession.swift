@@ -25,7 +25,7 @@ nonisolated struct Reply: Sendable {
 /// Queue-confined relay for one connected client.
 nonisolated final class RelaySession: @unchecked Sendable {
   private enum Kind: Int, Comparable {
-    case control, audio, video
+    case pong, control, audio, video
 
     static func < (lhs: Kind, rhs: Kind) -> Bool { lhs.rawValue < rhs.rawValue }
   }
@@ -34,7 +34,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private let queue: DispatchQueue
   private let client: NWConnection
   /// How far the phone is in being let in. Nothing but the next step of pairing is heard before `admitted`, and
-  /// `checking` hears nothing while the Mac decides what comes next.
+  /// `checking` hears nothing while the Mac decides what comes next: a request then is a violation.
   private enum Admission {
     case checking
     /// `pairingRequired` went out; waiting for `requestCode`.
@@ -56,20 +56,22 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private let source: String
   /// This Mac's key, which goes into the pairing commitments.
   private let hostKey: String
-  private let capabilities: @MainActor @Sendable (String) -> HostCapabilities
+  private let capabilities: @MainActor @Sendable (String) async -> HostInfo
   /// Which phones may connect, and pairing with the ones that may not yet.
   private let trust: DeviceTrust
   private let onBeginSession: @MainActor @Sendable (SessionOptions, SessionRole, String) async throws -> RelayServer.SessionStart
-  private let onResize: @MainActor @Sendable (DisplayGeometry) async -> Void
+  private let onResize: @MainActor @Sendable (DisplaySize) async -> Void
   /// Handles a request after the session is ready; replies may come any number of times, and are dropped once the
   /// client has gone.
   private let onControl: @MainActor @Sendable (ControlRequest, Reply) async -> Void
+  /// Called once the phone is let in, when it stops counting toward `Relay.maxUnadmitted`.
+  private let onAdmitted: @Sendable () -> Void
   private let onFinished: @Sendable (Bool) -> Void
   /// Input is handed on by a single task, in the order it came, so a press never overtakes the move before it, nor an
   /// edit the one before it; a slow request like the launcher's never holds it up.
   private let input: AsyncStream<RelayInput>.Continuation
 
-  private var parser = RelayFrameParser()
+  private var parser = RelayFrameParser(from: .client)
   private var stopped = false
   private var admission = Admission.checking
   /// The key the client presented, once connected.
@@ -78,6 +80,9 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private var sessionStarted = false
   /// Set once `sessionReady` is sent: the client reads the handshake strictly in order, so nothing else may come first.
   private var sessionReady = false
+  /// When a refusal that closes the connection was queued: what the phone sends after it is ignored, and the
+  /// connection closes `Relay.closingTimeout` later even if the phone never takes the refusal.
+  private var closingSince: ContinuousClock.Instant?
   private var streamer: ScreenStreamer?
 
   /// Outbound frames waiting for the connection. One is handed over at a time, control before sound before video, so
@@ -86,6 +91,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private var outboxBusy = false
   private var pendingVideoBytes = 0
 
+  /// When the connection came in, which its handshake and its being let in are timed from.
+  private let began = ContinuousClock.now
   /// When a frame last came in, and when one was last queued to go out, for the liveness pings (`Relay.pingAfter`).
   private var lastHeard = ContinuousClock.now
   private var lastSent = ContinuousClock.now
@@ -97,11 +104,12 @@ nonisolated final class RelaySession: @unchecked Sendable {
     source: String,
     hostKey: String,
     trust: DeviceTrust,
-    capabilities: @escaping @MainActor @Sendable (String) -> HostCapabilities,
+    capabilities: @escaping @MainActor @Sendable (String) async -> HostInfo,
     onBeginSession: @escaping @MainActor @Sendable (SessionOptions, SessionRole, String) async throws -> RelayServer.SessionStart,
-    onResize: @escaping @MainActor @Sendable (DisplayGeometry) async -> Void,
+    onResize: @escaping @MainActor @Sendable (DisplaySize) async -> Void,
     onInput: @escaping @MainActor @Sendable (RelayInput) async -> Void,
     onControl: @escaping @MainActor @Sendable (ControlRequest, Reply) async -> Void,
+    onAdmitted: @escaping @Sendable () -> Void,
     onFinished: @escaping @Sendable (Bool) -> Void
   ) {
     self.id = id
@@ -114,6 +122,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     self.onBeginSession = onBeginSession
     self.onResize = onResize
     self.onControl = onControl
+    self.onAdmitted = onAdmitted
     self.onFinished = onFinished
     let (inputs, input) = AsyncStream.makeStream(of: RelayInput.self)
     self.input = input
@@ -136,7 +145,6 @@ nonisolated final class RelaySession: @unchecked Sendable {
             Relay.preamble + RelayFrame(channel: .bottle, payload: Data(Relay.bottleText.utf8)).encode(), kind: .control
           )
           receive()
-          startHeartbeat()
           Task { [weak self, trust, capabilities] in
             let standing = await trust.standing(of: key)
             let mayPair = await trust.isPairingOpen
@@ -153,6 +161,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
         }
       }
       client.start(queue: queue)
+      // From the start, so a connection that never finishes its handshake is timed too.
+      startHeartbeat()
     }
   }
 
@@ -179,11 +189,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
     queue.async { [self] in streamer?.displayChanged() }
   }
 
-  func displayResized(to geometry: DisplayGeometry) {
+  func displayResized(to geometry: DisplaySize) {
     queue.async { [self] in
       guard sessionReady else { return }
       streamer?.displayResized(to: geometry)
-      sendControl(.display(display: geometry))
+      sendControl(.display(geometry))
     }
   }
 
@@ -210,7 +220,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
       if let data {
         parser.append(data)
         do throws(RelayFrameError) {
-          while let frame = try parser.next() {
+          // Nothing more is handled once a frame ended the connection, though it came in the same read.
+          while !stopped, let frame = try parser.next() {
             handle(frame)
           }
         } catch {
@@ -232,21 +243,28 @@ nonisolated final class RelaySession: @unchecked Sendable {
       }
       return handleControl(request)
     case .input:
-      guard let event = try? InputEvent(frame.payload) else { return unreadable(frame) }
-      // Input before the session is ready has no screen to act on.
-      guard sessionReady else { return }
+      // Before `sessionReady` there is no screen to act on, so it is a protocol error (`Host/Protocol/v1.md`, section 4).
+      guard sessionReady, let event = try? InputEvent(frame.payload) else { return unreadable(frame) }
       input.yield(.event(event))
+    case .report:
+      guard sessionReady, let report = try? ReceiverReport(frame.payload) else { return unreadable(frame) }
+      streamer?.report(report)
     case .ping:
-      return enqueue(RelayFrame(channel: .pong, payload: frame.payload).encode(), kind: .control)
+      // One pong waits at most, so a phone that pings without reading can't pile them up.
+      let pong = RelayFrame(channel: .pong, payload: frame.payload).encode()
+      guard let waiting = outbox.firstIndex(where: { $0.kind == .pong }) else { return enqueue(pong, kind: .pong) }
+      outbox[waiting].data = pong
     case .pong, .bottle:
       return
-    case .video, .audio, .blob:
+    case .video, .videoPart, .audio, .blob:
+      // The parser refuses these from a phone.
       return unreadable(frame)
     }
   }
 
   /// Pings the phone when nothing has gone out for `Relay.pingAfter`, and closes the connection when nothing has come in
-  /// for `Relay.deadAfter`: the phone answers each ping with a pong, so a silent phone is gone.
+  /// for `Relay.deadAfter`: the phone answers each ping with a pong, so a silent phone is gone. Both are shorter once
+  /// the session is ready. It also ends a connection that outstays a limit (`Host/Protocol/v1.md`, section 6).
   private func startHeartbeat() {
     let timer = DispatchSource.makeTimerSource(queue: queue)
     timer.schedule(deadline: .now() + 1, repeating: 1)
@@ -257,11 +275,22 @@ nonisolated final class RelaySession: @unchecked Sendable {
 
   private func heartbeatTick() {
     let now = ContinuousClock.now
-    if lastHeard.duration(to: now) >= .seconds(Relay.deadAfter) {
-      log.info("Client \(self.id.uuidString, privacy: .public) silent for \(Relay.deadAfter) s; closing")
+    guard peerKey != nil else {
+      guard began.duration(to: now) >= .seconds(Relay.handshakeTimeout) else { return }
+      log.info("Client \(self.id.uuidString, privacy: .public) didn't finish its handshake; closing")
       return stop()
     }
-    if lastSent.duration(to: now) >= .seconds(Relay.pingAfter) {
+    if let closingSince, closingSince.duration(to: now) >= .seconds(Relay.closingTimeout) { return stop() }
+    if phase == .admission, began.duration(to: now) >= .seconds(Relay.admissionTimeout) {
+      log.info("Client \(self.id.uuidString, privacy: .public) wasn't let in in time; closing")
+      return stop()
+    }
+    let deadAfter = sessionReady ? Relay.sessionDeadAfter : Relay.deadAfter
+    if lastHeard.duration(to: now) >= .seconds(deadAfter) {
+      log.info("Client \(self.id.uuidString, privacy: .public) silent for \(deadAfter) s; closing")
+      return stop()
+    }
+    if lastSent.duration(to: now) >= .seconds(sessionReady ? Relay.sessionPingAfter : Relay.pingAfter) {
       enqueue(RelayFrame(channel: .ping, payload: Pairing.random(count: 8)).encode(), kind: .control)
     }
   }
@@ -271,31 +300,54 @@ nonisolated final class RelaySession: @unchecked Sendable {
     stop()
   }
 
+  /// The phase the connection is in (`Host/Protocol/v1.md`, section 6).
+  private var phase: RelayPhase {
+    switch admission {
+    case .admitted where sessionReady: .session
+    case .admitted where sessionStarted: .starting
+    case .admitted: .admitted
+    case .checking, .pairingOffered, .awaitingCode, .passkey, .awaitingPassword, .finishing: .admission
+    }
+  }
+
+  /// A request the phase or the order of the exchange doesn't allow: the connection ends. Only the case's name is
+  /// logged, since an `authenticate` carries a password.
+  private func violation(_ request: ControlRequest) {
+    let name = String(describing: request).prefix { $0 != "(" }
+    log.error("Protocol violation from \(self.id.uuidString, privacy: .public): \(String(name), privacy: .public) in \(String(describing: self.phase), privacy: .public)")
+    stop()
+  }
+
   private func handleControl(_ request: ControlRequest) {
+    // Heard after a refusal went out: ignored, so a request already on its way doesn't cut the refusal off.
+    guard closingSince == nil else { return }
+    guard request.phases.contains(phase) else { return violation(request) }
     switch admission {
     case .checking, .finishing:
-      return
+      return violation(request)
     case .pairingOffered:
-      guard case .requestCode(let deviceName) = request else { return }
+      guard case .requestCode(let deviceName) = request, Pairing.deviceName(deviceName) == deviceName else {
+        return violation(request)
+      }
       return offerCode(deviceName: deviceName)
     case .awaitingCode:
-      guard case .passkeyCommit(0, let commitment) = request else { return }
+      guard case .passkeyCommit(0, let commitment) = request else { return violation(request) }
       return beginCodeAttempt(phoneCommitment: commitment)
     case .passkey(let code, let round, let phoneCommitment, let hostNonce):
       return passkeyRound(request, code: code, round: round, phoneCommitment: phoneCommitment, hostNonce: hostNonce)
     case .awaitingPassword(let paired):
       switch request {
-      case .authenticate(let password, let deviceName):
+      case .authenticate(let password, let deviceName) where Pairing.deviceName(deviceName) == deviceName:
         return admit(password: password, deviceName: deviceName, paired: paired)
       case .requestPairing where !paired:
         return pairAnyway()
       default:
-        return
+        return violation(request)
       }
     case .admitted:
       break
     }
-    if case .requestPairing = request, !sessionStarted { return pairAnyway() }
+    if case .requestPairing = request { return pairAnyway() }
     if case .beginSession(let options, let role) = request { return beginSession(options, role: role) }
     if case .fetchPreview = request {
       Task { [weak self] in
@@ -304,18 +356,17 @@ nonisolated final class RelaySession: @unchecked Sendable {
       }
       return
     }
-    guard sessionReady else { return }
     switch request {
     case .resizeDisplay(let pixelWidth, let pixelHeight):
-      Task { [onResize] in await onResize(DisplayGeometry(pixelWidth: pixelWidth, pixelHeight: pixelHeight)) }
+      Task { [onResize] in await onResize(DisplaySize(width: pixelWidth, height: pixelHeight)) }
     case .requestKeyframe:
       streamer?.requestKeyframe()
-    case .receiverReport(let report):
-      streamer?.report(report)
     case .setMaxBitrate(let bitrate):
       streamer?.setMaxBitrate(bitrate)
     case .setFitsContent(let fits):
       streamer?.setFitsContent(fits)
+    case .setAudio(let on):
+      streamer?.setAudio(on)
     case .text(let text):
       input.yield(.text(text))
     default:
@@ -324,12 +375,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  private func greet(standing: DeviceTrust.Standing, mayPair: Bool, capabilities: HostCapabilities) {
+  private func greet(standing: DeviceTrust.Standing, mayPair: Bool, capabilities: HostInfo) {
     guard !stopped else { return }
     switch standing {
     case .approved:
-      admission = .admitted
-      sendControl(.hello(capabilities: capabilities))
+      letIn(capabilities)
     case .onAccount:
       askPassword(paired: false)
     case .unknown:
@@ -337,6 +387,15 @@ nonisolated final class RelaySession: @unchecked Sendable {
       guard mayPair else { return sendControl(.authenticationFailed(reason: .pairingClosed), closesAfter: true) }
       offerPairing()
     }
+  }
+
+  /// Says `hello`: from here on the phone may send the longer requests of a session, and no longer counts as a
+  /// connection the Mac hasn't let in.
+  private func letIn(_ capabilities: HostInfo) {
+    admission = .admitted
+    parser.controlLimit = Relay.clientControlLimit
+    onAdmitted()
+    sendControl(.hello(host: capabilities))
   }
 
   private func offerPairing() {
@@ -414,8 +473,10 @@ nonisolated final class RelaySession: @unchecked Sendable {
   }
 
   private func commit(code: String, round: Int, phoneCommitment: Data) {
-    guard let key = peerKey, let bit = Passkey.bit(round, of: code) else { return failCodeAttempt() }
-    let nonce = Pairing.random(count: 16)
+    guard let key = peerKey, let bit = Passkey.bit(round, of: code) else {
+      return failCodeAttempt("no key or bit for round \(round)")
+    }
+    let nonce = Pairing.random(count: Passkey.nonceLength)
     admission = .passkey(code: code, round: round, phoneCommitment: phoneCommitment, hostNonce: nonce)
     sendControl(.passkeyCommit(
       round: round,
@@ -424,19 +485,19 @@ nonisolated final class RelaySession: @unchecked Sendable {
   }
 
   /// One step of `Passkey`: the phone's commitment for `round`, or its reveal, which the Mac checks before it
-  /// reveals its own. Anything else gives the attempt up.
+  /// reveals its own. A reveal that doesn't open its commitment is a wrong code; anything out of order is a violation.
   private func passkeyRound(
     _ request: ControlRequest, code: String, round: Int, phoneCommitment: Data?, hostNonce: Data?
   ) {
     switch request {
     case .passkeyCommit(round, let commitment) where phoneCommitment == nil:
       commit(code: code, round: round, phoneCommitment: commitment)
-    case .passkeyReveal(round, let nonce):
+    case .passkeyReveal(round, let nonce) where phoneCommitment != nil:
       guard let phoneCommitment, let hostNonce, let key = peerKey, let bit = Passkey.bit(round, of: code),
             Passkey.opens(
               phoneCommitment, by: .phone, ownKey: hostKey, peerKey: key, round: round, nonce: nonce, bit: bit
             )
-      else { return failCodeAttempt() }
+      else { return failCodeAttempt("the phone's commitment for round \(round) didn't open") }
       guard round + 1 == Passkey.rounds else {
         sendControl(.passkeyReveal(round: round, nonce: hostNonce))
         admission = .passkey(code: code, round: round + 1, phoneCommitment: nil, hostNonce: nil)
@@ -455,12 +516,13 @@ nonisolated final class RelaySession: @unchecked Sendable {
         }
       }
     default:
-      failCodeAttempt()
+      violation(request)
     }
   }
 
   /// The attempt didn't pass: its code is used up, and the phone may try the next one, unless that was the last.
-  private func failCodeAttempt() {
+  private func failCodeAttempt(_ why: String) {
+    log.notice("Client \(self.id.uuidString, privacy: .public) failed its code attempt: \(why, privacy: .public)")
     admission = .checking
     Task { [weak self, trust, id] in
       let exhausted = await trust.codeAttemptFailed(connection: id)
@@ -488,8 +550,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
         pairingTask = nil
         switch failure {
         case nil:
-          admission = .admitted
-          sendControl(.hello(capabilities: told))
+          letIn(told)
         case .wrongPassword:
           admission = .awaitingPassword(paired: paired)
           sendControl(.passwordRejected)
@@ -503,13 +564,13 @@ nonisolated final class RelaySession: @unchecked Sendable {
   }
 
   private func beginSession(_ options: SessionOptions, role: SessionRole) {
-    guard !sessionStarted, let key = peerKey else { return }
+    guard let key = peerKey else { return }
     sessionStarted = true
     // What the decoders here play: HEVC video and AAC-ELD sound, the only codecs this Mac encodes.
     guard options.videoCodecs.contains(.hevc), options.audioCodecs.contains(.aacELD) else {
       return sendControl(.sessionFailed(message: "这台设备不能解码 HEVC 视频和 AAC-ELD 声音"), closesAfter: true)
     }
-    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.pixelWidth)x\(options.display.pixelHeight) max \(options.maxBitrate) bps, \(options.maxFrameRate ?? 60) fps, 4:4:4 \(options.decodesFullChroma), HDR \(options.highDynamicRange), fits content \(options.fitsContent), \(role.rawValue, privacy: .public)")
+    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFPS ?? 60) fps, 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
     Task { [weak self, onBeginSession] in
       do {
         let start = try await onBeginSession(options, role, key)
@@ -524,28 +585,35 @@ nonisolated final class RelaySession: @unchecked Sendable {
     guard !stopped else { return }
     sessionReady = true
     sendControl(.sessionReady(display: start.display, videoCodec: .hevc, audioCodec: .aacELD))
-    sendControl(.controller(controller: start.controller, showsWindow: start.showsWindow))
+    sendControl(.controller(start.controller, showsWindow: start.showsWindow))
+    // `hello` said whether the screen was locked; a change since then wasn't sent (`Host/Protocol/v1.md`, 5.2).
     if ScreenLock.isLocked {
       Task { [weak self] in
         let user = await LocalMac.user()
         // Unlocked meanwhile, its `screenUnlocked` may be out already.
         self?.queue.async { [weak self] in if ScreenLock.isLocked { self?.sendControl(.screenLocked(user: user)) } }
       }
+    } else {
+      sendControl(.screenUnlocked)
     }
     let streamer = ScreenStreamer(
       displayID: start.displayID,
       menuBarHeight: start.menuBarHeight,
       geometry: start.display,
       maxBitrate: options.maxBitrate,
-      maxFrameRate: options.maxFrameRate ?? 60,
+      maxFrameRate: options.maxFPS ?? 60,
       fitsContent: options.fitsContent,
-      fullChromaAllowed: options.decodesFullChroma,
-      highDynamicRange: options.highDynamicRange && start.highDynamicRange,
+      fullChromaAllowed: options.fullChroma,
+      highDynamicRange: options.hdr && start.highDynamicRange,
+      audio: options.audio,
       queue: queue,
       send: { [weak self] channel, data in
-        self?.enqueue(RelayFrame(channel: channel, payload: data).encode(), kind: channel == .video ? .video : .audio)
+        guard let self else { return }
+        // A picture goes out in parts, so sound and replies go between them rather than after a whole keyframe.
+        guard channel == .video else { return enqueue(RelayFrame(channel: channel, payload: data).encode(), kind: .audio) }
+        RelayFrame.video(data).forEach { enqueue($0, kind: .video) }
       },
-      onQuality: { [weak self] in self?.sendControl(.quality(quality: $0)) },
+      onQuality: { [weak self] in self?.sendControl(.quality($0)) },
       backlog: { [weak self] in self?.pendingVideoBytes ?? 0 }
     )
     self.streamer = streamer
@@ -561,6 +629,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
 
   private func sendControl(_ response: ControlResponse, closesAfter: Bool = false) {
     guard let encoded = try? RelayFrame.control(response) else { return }
+    if closesAfter, closingSince == nil { closingSince = .now }
     enqueue(encoded, kind: .control, closesAfter: closesAfter)
   }
 
@@ -602,6 +671,9 @@ nonisolated final class RelaySession: @unchecked Sendable {
     input.finish()
     pairingTask = nil
     // An attempt at the code given up halfway uses its code up like a wrong one.
+    if case .passkey(_, let round, _, _) = admission {
+      log.notice("Client \(self.id.uuidString, privacy: .public) went away in round \(round) of its code attempt")
+    }
     if case .passkey = admission { Task { [trust, id] in _ = await trust.codeAttemptFailed(connection: id) } }
     if case .checking = admission { Task { [trust, id] in _ = await trust.codeAttemptFailed(connection: id) } }
     if case .awaitingPassword(paired: true) = admission { Task { [trust] in await trust.passwordAbandoned() } }

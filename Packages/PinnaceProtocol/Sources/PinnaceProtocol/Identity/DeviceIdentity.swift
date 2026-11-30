@@ -18,7 +18,9 @@ public struct DeviceIdentity: @unchecked Sendable {
     guard let privateKey = SecKeyCreateRandomKey([
       kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
       kSecAttrKeySizeInBits: 256,
-      kSecPrivateKeyAttrs: [kSecAttrIsPermanent: true, kSecAttrApplicationTag: tagData, kSecAttrLabel: tag],
+      kSecPrivateKeyAttrs: [
+        kSecAttrIsPermanent: true, kSecAttrApplicationTag: tagData, kSecAttrLabel: tag,
+      ].merging(protection) { $1 },
     ] as CFDictionary, nil),
       let publicKey = SecKeyCopyPublicKey(privateKey).flatMap({ SecKeyCopyExternalRepresentation($0, nil) }) as Data?,
       let certificate = selfSignedCertificate(publicKey: publicKey, signedBy: privateKey)
@@ -27,11 +29,24 @@ public struct DeviceIdentity: @unchecked Sendable {
     return storedIdentity(tag: tagData)
   }
 
-  /// The key in `certificate`: the SHA-256 of its public key, in hex.
+  /// The key in `certificate`: the SHA-256 of its public key, in hex. Nil unless that is a P-256 key, whose form is
+  /// the 65-byte uncompressed point, so every device is known by one kind of key.
   public static func key(of certificate: SecCertificate) -> String? {
-    guard let publicKey = SecCertificateCopyKey(certificate).flatMap({ SecKeyCopyExternalRepresentation($0, nil) }) as Data?
+    guard let publicKey = SecCertificateCopyKey(certificate).flatMap({ SecKeyCopyExternalRepresentation($0, nil) }) as Data?,
+          publicKey.count == 65, publicKey.first == 0x04
     else { return nil }
     return SHA256.hash(data: publicKey).map { String(format: "%02x", $0) }.joined()
+  }
+
+  /// What keeps a new private key on this device. A phone's stays out of backups and transfers to another phone, and
+  /// is there once the phone was unlocked since it started, as a session running in the background needs. A Mac's
+  /// login keychain has no such classes: it gives the key to this app alone, and asks the person for any other.
+  private static var protection: [CFString: Any] {
+    #if os(macOS)
+      [:]
+    #else
+      [kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+    #endif
   }
 
   /// The Keychain pairs each certificate with the private key it holds for the same public key, as an identity. An

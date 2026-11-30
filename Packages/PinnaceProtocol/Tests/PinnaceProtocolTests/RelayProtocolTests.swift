@@ -1,18 +1,18 @@
 import CoreGraphics
 import Foundation
-import PinnaceProtocol
+@testable import PinnaceProtocol
 import Testing
 
 @Test func relayFrameRoundTripAndBatching() throws {
   var bytes = Relay.preamble
-  RelayFrame.append(channel: .control, payload: Data("{}".utf8), to: &bytes)
+  RelayFrame.append(channel: .control, payload: Data([0xA1, 0x07, 0xA0]), to: &bytes)
   RelayFrame.append(channel: .video, payload: Data([0x80, 0x60, 0x00, 0x01]), to: &bytes)
   RelayFrame.append(channel: .ping, payload: Data(repeating: 1, count: 8), to: &bytes)
 
-  var parser = RelayFrameParser()
+  var parser = RelayFrameParser(from: .host)
   parser.append(bytes)
 
-  #expect(try parser.next() == RelayFrame(channel: .control, payload: Data("{}".utf8)))
+  #expect(try parser.next() == RelayFrame(channel: .control, payload: Data([0xA1, 0x07, 0xA0])))
   #expect(try parser.next() == RelayFrame(channel: .video, payload: Data([0x80, 0x60, 0x00, 0x01])))
   #expect(try parser.next() == RelayFrame(channel: .ping, payload: Data(repeating: 1, count: 8)))
   #expect(try parser.next() == nil)
@@ -20,14 +20,14 @@ import Testing
 }
 
 @Test func relayFrameParserHandlesFragmentedInput() throws {
-  let hello = ControlResponse.hello(capabilities: HostCapabilities(
-    computerName: "Mac", platform: .macos, features: [.launcher, .menuBar], controller: nil
+  let hello = ControlResponse.hello(host: HostInfo(
+    computerName: "Mac", platform: .macos, features: [.launcher, .menuBar], controller: nil, locked: nil
   ))
   let encoded = try Relay.preamble
     + RelayFrame.control(hello)
     + RelayFrame(channel: .video, payload: Data(repeating: 0xAB, count: 1200)).encode()
 
-  var parser = RelayFrameParser()
+  var parser = RelayFrameParser(from: .host)
   var frames: [RelayFrame] = []
   var index = encoded.startIndex
   while index < encoded.endIndex {
@@ -41,28 +41,28 @@ import Testing
 
   #expect(frames.count == 2)
   #expect(frames[0].channel == .control)
-  #expect(try JSONDecoder().decode(ControlResponse.self, from: frames[0].payload) == hello)
+  #expect(try ControlResponse.decode(frames[0].payload) == hello)
   #expect(frames[1] == RelayFrame(channel: .video, payload: Data(repeating: 0xAB, count: 1200)))
 }
 
 @Test func relayParserWaitsForThePreambleAndChecksIt() throws {
-  var partial = RelayFrameParser()
+  var partial = RelayFrameParser(from: .host)
   partial.append(Data([0x42, 0x4E]))
   #expect(try partial.next() == nil)
 
-  var unsupported = RelayFrameParser()
+  var unsupported = RelayFrameParser(from: .host)
   unsupported.append(Data([0x42, 0x4E, 0x02, 0]))
   #expect(throws: RelayFrameError.unsupportedVersion(2)) {
     _ = try unsupported.next()
   }
 
-  var flagged = RelayFrameParser()
+  var flagged = RelayFrameParser(from: .host)
   flagged.append(Data([0x42, 0x4E, 0x01, 0x80]))
   #expect(throws: RelayFrameError.badPreamble) {
     _ = try flagged.next()
   }
 
-  var notPinnace = RelayFrameParser()
+  var notPinnace = RelayFrameParser(from: .host)
   notPinnace.append(Data("HTTP".utf8))
   #expect(throws: RelayFrameError.badPreamble) {
     _ = try notPinnace.next()
@@ -70,13 +70,13 @@ import Testing
 }
 
 @Test func relayFrameParserRejectsInvalidHeaders() {
-  var unknown = RelayFrameParser()
+  var unknown = RelayFrameParser(from: .host)
   unknown.append(Relay.preamble + Data([99, 0, 0, 0, 0]))
   #expect(throws: RelayFrameError.unknownChannel(99)) {
     _ = try unknown.next()
   }
 
-  var oversized = RelayFrameParser()
+  var oversized = RelayFrameParser(from: .host)
   let tooBig = UInt32(Relay.maxFrameSize + 1)
   var header = Relay.preamble + Data([RelayChannel.video.rawValue])
   withUnsafeBytes(of: tooBig.bigEndian) { header.append(contentsOf: $0) }
@@ -87,34 +87,34 @@ import Testing
 }
 
 @Test func controlMessageCodableRoundTrip() throws {
-  let encoder = JSONEncoder()
-  let decoder = JSONDecoder()
+  let encoder = CBOREncoder()
+  let decoder = CBORDecoder()
 
   let options = SessionOptions(
-    display: DisplayGeometry(pixelWidth: 1200, pixelHeight: 2622), maxBitrate: 20_000_000,
-    decodesFullChroma: true, highDynamicRange: true, maxFrameRate: 30, fitsContent: true,
-    videoCodecs: [.hevc, .h264], audioCodecs: [.aacELD, .opus]
+    display: DisplaySize(width: 1200, height: 2622), maxBitrate: 20_000_000,
+    fullChroma: true, hdr: true, maxFPS: 30, fitsContent: true,
+    videoCodecs: [.hevc, .h264], audioCodecs: [.aacELD, .opus], audio: true
   )
   let requests: [ControlRequest] = [
     .beginSession(options: options, role: .observe),
     .takeControl,
-    .resizeDisplay(pixelWidth: 2622, pixelHeight: 1200),
+    .resizeDisplay(width: 2622, height: 1200),
     .requestKeyframe,
-    .receiverReport(report: ReceiverReport(receivedBytes: 120_000, milliseconds: 250, queueDelay: 4, capacity: 180_000_000)),
     .setMaxBitrate(bitrate: 3_000_000),
     .setFitsContent(fits: true),
-    .text(text: "你好"),
+    .text("你好"),
     .leaveTextInput,
     .fetchMenuBar,
-    .fetchMenu(processIdentifier: 501, index: 2),
-    .pressMenuItem(processIdentifier: 501, path: [2, 4, 0]),
+    .fetchMenu(pid: 501, index: 2),
+    .pressMenuItem(pid: 501, path: [2, 4, 0]),
     .fetchTouchBar,
-    .pressTouchBarItem(processIdentifier: 501, path: [1, 0]),
+    .pressTouchBarItem(pid: 501, path: [1, 0]),
     .fetchLauncher(cachedIcons: ["/System/Applications/Notes.app"]),
     .openApp(path: "/System/Applications/Notes.app"),
-    .showWindow(id: 4242, processIdentifier: 501),
-    .closeWindow(id: 4242, processIdentifier: 501),
+    .showWindow(id: 4242, pid: 501),
+    .closeWindow(id: 4242, pid: 501),
     .unlock(password: "pw"),
+    .setAudio(on: true),
   ]
   for request in requests {
     #expect(try decoder.decode(ControlRequest.self, from: encoder.encode(request)) == request)
@@ -127,22 +127,23 @@ import Testing
     MenuItem(title: "显示边栏", mark: "✓", shortcut: "⌃⌘S"),
   ]
   let responses: [ControlResponse] = [
-    .hello(capabilities: HostCapabilities(computerName: "Mac", platform: .macos, features: [.launcher], controller: nil)),
-    .hello(capabilities: HostCapabilities(
-      computerName: "苹果盒子", platform: .windows, features: [.touchBar, .textInput, .unlock, .audio], controller: "Ann 的 iPhone"
+    .hello(host: HostInfo(computerName: "Mac", platform: .macos, features: [.launcher], controller: nil, locked: nil)),
+    .hello(host: HostInfo(
+      computerName: "苹果盒子", platform: .windows, features: [.touchBar, .textInput, .unlock, .audio], controller: "Ann 的 iPhone",
+      locked: MacUser(name: "Ann", picture: Data([0xFF, 0xD8]), computerName: "苹果盒子")
     )),
-    .sessionReady(display: DisplayGeometry(pixelWidth: 1200, pixelHeight: 2622), videoCodec: .hevc, audioCodec: .aacELD),
-    .controller(controller: .you, showsWindow: true),
-    .controller(controller: .other(name: "Ann 的 iPhone"), showsWindow: false),
-    .controller(controller: .nobody, showsWindow: false),
+    .sessionReady(display: DisplaySize(width: 1200, height: 2622), videoCodec: .hevc, audioCodec: .aacELD),
+    .controller(.you, showsWindow: true),
+    .controller(.other(name: "Ann 的 iPhone"), showsWindow: false),
+    .controller(.nobody, showsWindow: false),
     .sessionFailed(message: "需要录屏权限"),
-    .display(display: DisplayGeometry(pixelWidth: 2622, pixelHeight: 1200)),
-    .quality(quality: StreamQuality(bitrate: 16_000_000, framesPerSecond: 60, fullChroma: true, scale: 1, highDynamicRange: true)),
-    .menuBar(menuBar: MenuBar(processIdentifier: 501, appName: "访达", titles: ["Apple", "访达", "文件"])),
-    .menu(processIdentifier: 501, index: 2, items: items),
+    .display(DisplaySize(width: 2622, height: 1200)),
+    .quality(StreamQuality(bitrate: 16_000_000, fps: 60, fullChroma: true, scale: 1, hdr: true)),
+    .menuBar(MenuBar(pid: 501, appName: "访达", titles: ["Apple", "访达", "文件"])),
+    .menu(pid: 501, index: 2, items: items),
     .menuFailed(message: "需要辅助功能权限"),
     .launcher(contents: LauncherContents(
-      windows: [LauncherWindow(id: 4242, processIdentifier: 501, title: "下载", appName: "访达", appPath: "/System/Library/CoreServices/Finder.app", width: 920, height: 436)],
+      windows: [LauncherWindow(id: 4242, pid: 501, title: "下载", appName: "访达", appPath: "/System/Library/CoreServices/Finder.app", width: 920, height: 436)],
       dock: [LauncherApp(path: "/System/Applications/Mail.app", name: "邮件", fileName: "Mail", isRunning: true, badge: "447")],
       apps: [LauncherApp(path: "/System/Applications/Notes.app", name: "备忘录", fileName: "Notes", isRunning: false)],
       notice: "需要屏幕录制权限才能显示窗口"
@@ -153,7 +154,7 @@ import Testing
     .noWindowOpened,
     .windowClosed,
     .closeFailed(message: "App 没有关闭这个窗口"),
-    .touchBar(processIdentifier: 501, snapshot: TouchBarSnapshot(bundleIdentifier: "com.apple.Safari", elements: [
+    .touchBar(pid: 501, snapshot: TouchBarSnapshot(bundleID: "com.apple.Safari", elements: [
       TouchBarElement(role: "AXButton", title: "上一个", label: "上一个", symbol: "backward.end.fill", isPressable: true,
         isEnabled: false, frame: CGRect(x: 79, y: -1, width: 66, height: 32)),
     ])),
@@ -172,40 +173,44 @@ import Testing
 }
 
 @Test func controlWireShapesFollowTheSpec() throws {
-  let encoder = JSONEncoder()
-  encoder.outputFormatting = .sortedKeys
-  func json(_ value: some Encodable) throws -> String {
-    String(decoding: try encoder.encode(value), as: UTF8.self)
-  }
+  func cbor(_ value: some Encodable) throws -> [UInt8] { Array(try CBOREncoder().encode(value)) }
 
-  #expect(try json(ControlRequest.takeControl) == #"{"takeControl":{}}"#)
-  #expect(try json(ControlResponse.screenUnlocked) == #"{"screenUnlocked":{}}"#)
-  #expect(try json(ControlResponse.controller(controller: .nobody, showsWindow: false))
-    == #"{"controller":{"controller":"nobody","showsWindow":false}}"#)
-  #expect(try json(ControlResponse.controller(controller: .other(name: "iPad"), showsWindow: true))
-    == #"{"controller":{"controller":{"other":{"name":"iPad"}},"showsWindow":true}}"#)
-  #expect(try json(ControlResponse.textInputFocus(state: nil)) == #"{"textInputFocus":{}}"#)
-  #expect(try json(ControlRequest.resizeDisplay(pixelWidth: 1180, pixelHeight: 2556))
-    == #"{"resizeDisplay":{"pixelHeight":2556,"pixelWidth":1180}}"#)
+  #expect(try cbor(ControlRequest.takeControl) == [0xA1, 0x07, 0xA0])
+  #expect(try cbor(ControlResponse.screenUnlocked) == [0xA1, 0x18, 0x1D, 0xA0])
+  #expect(try cbor(ControlResponse.controller(.nobody, showsWindow: false))
+    == [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x02, 0xA0, 0x01, 0xF4])
+  #expect(try cbor(ControlResponse.controller(.other(name: "iPad"), showsWindow: true))
+    == [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x64, 0x69, 0x50, 0x61, 0x64, 0x01, 0xF5])
+  #expect(try cbor(ControlResponse.textInputFocus(state: nil)) == [0xA1, 0x18, 0x1A, 0xA0])
+  #expect(try cbor(ControlRequest.resizeDisplay(width: 1180, height: 2556))
+    == [0xA1, 0x08, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC])
+  #expect(try cbor(ControlRequest.passkeyCommit(round: 1, commitment: Data([0xFB, 0xFF])))
+    == [0xA1, 0x01, 0xA2, 0x00, 0x01, 0x01, 0x42, 0xFB, 0xFF])
 
-  let capabilities = HostCapabilities(computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil)
-  #expect(try json(ControlResponse.hello(capabilities: capabilities))
-    == #"{"hello":{"capabilities":{"computerName":"Studio","features":["launcher","menuBar"],"platform":"macos"}}}"#)
+  let capabilities = HostInfo(computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil, locked: nil)
+  #expect(try cbor(ControlResponse.hello(host: capabilities))
+    == [0xA1, 0x00, 0xA1, 0x00, 0xA3, 0x00, 0x66, 0x53, 0x74, 0x75, 0x64, 0x69, 0x6F, 0x01, 0x00, 0x02, 0x82, 0x00, 0x01])
 
-  let rect = try json(ControlResponse.textInputMoved(state: TextInputState(
+  // Floats are single precision when that is exact, double otherwise.
+  #expect(try cbor(ControlResponse.textInputMoved(state: TextInputState(
     frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.1), caret: nil
-  )))
-  #expect(rect == #"{"textInputMoved":{"state":{"frame":{"height":0.1,"width":1,"x":0,"y":0.5}}}}"#)
+  ))) == [
+    0xA1, 0x18, 0x1B, 0xA1, 0x00, 0xA1, 0x00, 0xA4,
+    0x00, 0xFA, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0xFA, 0x3F, 0x00, 0x00, 0x00,
+    0x02, 0xFA, 0x3F, 0x80, 0x00, 0x00,
+    0x03, 0xFB, 0x3F, 0xB9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9A,
+  ])
 
+  // maxFPS (key 4) is absent; codecs are their indices.
   let options = SessionOptions(
-    display: DisplayGeometry(pixelWidth: 1, pixelHeight: 2), maxBitrate: 3, decodesFullChroma: false,
-    highDynamicRange: false, maxFrameRate: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus]
+    display: DisplaySize(width: 1, height: 2), maxBitrate: 3, fullChroma: false,
+    hdr: false, maxFPS: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
   )
-  let optionsJSON = try json(options)
-  #expect(!optionsJSON.contains("maxFrameRate"))
-  #expect(optionsJSON.contains(#""videoCodecs":["h264"]"#))
-  #expect(optionsJSON.contains(#""audioCodecs":["opus"]"#))
-  #expect(try json(AudioCodec.aacELD) == #""aac-eld""#)
+  #expect(try cbor(options) == [
+    0xA8, 0x00, 0xA2, 0x00, 0x01, 0x01, 0x02, 0x01, 0x03, 0x02, 0xF4, 0x03, 0xF4, 0x05, 0xF4,
+    0x06, 0x81, 0x01, 0x07, 0x81, 0x01, 0x08, 0xF4,
+  ])
 }
 
 @Test func inputEventsRoundTripAndHaveTheirBytes() throws {
@@ -231,6 +236,9 @@ import Testing
   #expect(throws: WireError.malformed(.input)) {
     _ = try InputEvent(Data([2, 0, 0, 0, 0]))
   }
+  #expect(throws: WireError.malformed(.input)) {
+    _ = try InputEvent(Data([1, 0, 0, 0, 0, 0, 0, 0, 0, 0x08]))
+  }
 }
 
 @Test func blobsRoundTripAndHaveTheirBytes() throws {
@@ -255,6 +263,44 @@ import Testing
   #expect(throws: WireError.malformed(.blob)) {
     _ = try Blob(Data([1, 0, 9, 0x41]))
   }
+  #expect(throws: WireError.malformed(.blob)) {
+    _ = try Blob(Data([2, 0, 3, 0x30, 0x30, 0x37]))
+  }
+  #expect(throws: WireError.malformed(.blob)) {
+    _ = try Blob(Data([2, 0, 2, 0x2B, 0x35]))
+  }
+}
+
+@Test func receiverReportIsTwentyFourBytes() throws {
+  let report = ReceiverReport(bytes: 120_000, milliseconds: 250, queueDelay: 4, capacity: 180_000_000)
+  let payload = report.encode()
+  #expect(payload.count == 24)
+  #expect(try ReceiverReport(payload) == report)
+
+  let noCapacity = ReceiverReport(bytes: 1, milliseconds: 2, queueDelay: 0, capacity: nil)
+  #expect(try ReceiverReport(noCapacity.encode()) == noCapacity)
+  #expect(noCapacity.encode().suffix(8) == Data(count: 8))
+
+  #expect(throws: WireError.malformed(.report)) {
+    _ = try ReceiverReport(Data(count: 23))
+  }
+  #expect(throws: WireError.malformed(.report)) {
+    _ = try ReceiverReport(Data(count: 25))
+  }
+}
+
+@Test func requestsAreAllowedOnlyInTheirPhases() {
+  #expect(ControlRequest.passkeyCommit(round: 0, commitment: Data()).phases == [.admission])
+  #expect(ControlRequest.authenticate(password: "pw", deviceName: "iPhone").phases == [.admission])
+  #expect(ControlRequest.requestPairing.phases == [.admission, .admitted])
+  #expect(ControlRequest.beginSession(options: SessionOptions(
+    display: DisplaySize(width: 1, height: 1), maxBitrate: 1, fullChroma: false,
+    hdr: false, maxFPS: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
+  ), role: .control).phases == [.admitted])
+  #expect(ControlRequest.fetchPreview.phases == [.admitted, .session])
+  #expect(ControlRequest.resizeDisplay(width: 1, height: 1).phases == [.session])
+  #expect(ControlRequest.unlock(password: "pw").phases == [.session])
+  #expect(ControlRequest.setAudio(on: true).phases == [.session])
 }
 
 @Test func videoPacketRoundTrip() throws {
@@ -263,9 +309,14 @@ import Testing
     withUnsafeBytes(of: UInt32(unit.count).bigEndian) { data.append(contentsOf: $0) }
     data.append(unit)
   }
-  let packet = VideoPacket(isKeyframe: true, sentAt: 0x0102_0304_0506_0708, nalUnits: nalUnits)
-  let decoded = try #require(VideoPacket(packet.encode()))
+  let packet = VideoPacket(keyframe: true, sequence: 0x0A0B_0C0D, sentAt: 0x0102_0304_0506_0708, nalUnits: nalUnits)
+  let decoded = try VideoPacket(packet.encode())
   #expect(decoded == packet)
   #expect(decoded.units == units)
-  #expect(VideoPacket(Data([1, 2, 3])) == nil)
+  #expect(packet.encode().prefix(13) == Data([1, 0x0A, 0x0B, 0x0C, 0x0D, 1, 2, 3, 4, 5, 6, 7, 8]))
+  let header = Data([1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+  #expect(throws: WireError.malformed(.video)) { try VideoPacket(Data([1, 2, 3])) }
+  #expect(throws: WireError.malformed(.video)) { try VideoPacket(header) }
+  #expect(throws: WireError.malformed(.video)) { try VideoPacket(header + Data([0, 0, 0, 0])) }
+  #expect(throws: WireError.malformed(.video)) { try VideoPacket(header + Data([0, 0, 0, 5, 1, 2])) }
 }

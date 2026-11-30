@@ -2,15 +2,19 @@
 /// so enabled states and checkmarks are as fresh as on the Mac.
 public struct MenuBar: Codable, Hashable, Sendable {
   /// The app the menus belong to; requests carry it back so a press never lands in an app that came forward since.
-  public var processIdentifier: Int32
+  public var pid: Int32
   public var appName: String?
   /// Top-level menus in order, starting with the Apple menu ("Apple") and the app menu.
   public var titles: [String]
 
-  public init(processIdentifier: Int32, appName: String?, titles: [String]) {
-    self.processIdentifier = processIdentifier
+  public init(pid: Int32, appName: String?, titles: [String]) {
+    self.pid = pid
     self.appName = appName
     self.titles = titles
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case pid, appName, titles
   }
 }
 
@@ -32,6 +36,10 @@ public struct MenuItem: Codable, Hashable, Sendable {
     self.mark = mark
     self.shortcut = shortcut
     self.submenu = submenu
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case title, isEnabled, mark, shortcut, submenu
   }
 
   /// AppKit exposes separators as untitled, disabled items.

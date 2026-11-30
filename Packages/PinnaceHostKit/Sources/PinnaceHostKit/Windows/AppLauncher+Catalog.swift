@@ -122,7 +122,7 @@ extension AppLauncher {
       guard titles[id] != nil || !title.isEmpty else { return nil }
       return LauncherWindow(
         id: id,
-        processIdentifier: processIdentifier,
+        pid: processIdentifier,
         title: title,
         appName: app.localizedName ?? window[kCGWindowOwnerName as String] as? String ?? "",
         appPath: app.bundleURL?.path,

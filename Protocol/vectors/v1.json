@@ -13,14 +13,20 @@
       "payload" : "04000ce696b0e6a087e7adbee9a1b5ff"
     }
   ],
+  "deflated" : [
+    {
+      "frame" : "81000000a87d8dc10d8240104561a8c002d468015283f12c3152c106863009b01b764df4c6d13688964801ea0ce065c365fe9be4bffc7ed507afa00b3b78be83fb2e4e1fd6611d1f8da928538e7463e393aab0c9557b50c684e5f4c14cd1f055d75ef5aca8622dff11f05dac1b3bd58d05be5cdff8eb374b19f7911124168c443b940564040936b65ee3526aa7452984614c96f65ee98a353539b6e2d1fcc21f17265355a896645218c68c860f",
+      "payload" : "a111a100a3008001800288a40078212f53797374656d2f4170706c69636174696f6e732f43616c656e6461722e617070016843616c656e646172026843616c656e64617203f4a400781d2f53797374656d2f4170706c69636174696f6e732f4d61696c2e61707001644d61696c02644d61696c03f4a400781d2f53797374656d2f4170706c69636174696f6e732f4d6170732e61707001644d61707302644d61707303f4a400781e2f53797374656d2f4170706c69636174696f6e732f4d757369632e61707001654d7573696302654d7573696303f4a400781e2f53797374656d2f4170706c69636174696f6e732f4e6f7465732e61707001654e6f74657302654e6f74657303f4a400781f2f53797374656d2f4170706c69636174696f6e732f50686f746f732e617070016650686f746f73026650686f746f7303f4a40078222f53797374656d2f4170706c69636174696f6e732f52656d696e646572732e617070016952656d696e64657273026952656d696e6465727303f4a400781f2f53797374656d2f4170706c69636174696f6e732f5361666172692e6170700166536166617269026653616661726903f4"
+    }
+  ],
   "frames" : [
     {
       "channel" : "control",
-      "frame" : "01000000697b2268656c6c6f223a7b226361706162696c6974696573223a7b22636f6d70757465724e616d65223a2253747564696f222c226665617475726573223a5b226c61756e63686572222c226d656e75426172225d2c22706c6174666f726d223a226d61636f73227d7d7d"
+      "frame" : "0100000022a100a100a4006653747564696f01000282000104a20063416e6e026653747564696f"
     },
     {
       "channel" : "video",
-      "frame" : "02000000180101020304050607080000000340010c000000042601af09"
+      "frame" : "020000001c010a0b0c0d01020304050607080000000340010c000000042601af09"
     },
     {
       "channel" : "audio",
@@ -41,6 +47,14 @@
     {
       "channel" : "pong",
       "frame" : "07000000080000000000000001"
+    },
+    {
+      "channel" : "report",
+      "frame" : "0800000018000000000001d4c0000000fa00000004000000000aba9500"
+    },
+    {
+      "channel" : "videoPart",
+      "frame" : "09000000065a5a5a5a5a5a"
     },
     {
       "channel" : "bottle",
@@ -72,40 +86,48 @@
   ],
   "messages" : [
     {
-      "direction" : "request",
-      "json" : "{\"takeControl\":{}}"
+      "cbor" : "a107a0",
+      "direction" : "request"
     },
     {
-      "direction" : "request",
-      "json" : "{\"beginSession\":{\"options\":{\"audioCodecs\":[\"aac-eld\",\"opus\"],\"decodesFullChroma\":true,\"display\":{\"pixelHeight\":2556,\"pixelWidth\":1180},\"fitsContent\":true,\"highDynamicRange\":false,\"maxBitrate\":20000000,\"videoCodecs\":[\"hevc\",\"h264\"]},\"role\":\"control\"}}"
+      "cbor" : "a106a200a800a20019049c011909fc011a01312d0002f503f405f5068200010782000108f50100",
+      "direction" : "request"
     },
     {
-      "direction" : "request",
-      "json" : "{\"passkeyCommit\":{\"commitment\":\"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=\",\"round\":0}}"
+      "cbor" : "a101a20000015820abababababababababababababababababababababababababababababababab",
+      "direction" : "request"
     },
     {
-      "direction" : "request",
-      "json" : "{\"unlock\":{\"password\":\"pw\"}}"
+      "cbor" : "a117a100627077",
+      "direction" : "request"
     },
     {
-      "direction" : "response",
-      "json" : "{\"sessionReady\":{\"audioCodec\":\"aac-eld\",\"display\":{\"pixelHeight\":2556,\"pixelWidth\":1180},\"videoCodec\":\"hevc\"}}"
+      "cbor" : "a11818a100f4",
+      "direction" : "request"
     },
     {
-      "direction" : "response",
-      "json" : "{\"textInputFocus\":{}}"
+      "cbor" : "a109a300a20019049c011909fc01000200",
+      "direction" : "response"
     },
     {
-      "direction" : "response",
-      "json" : "{\"controller\":{\"controller\":{\"other\":{\"name\":\"iPad\"}},\"showsWindow\":false}}"
+      "cbor" : "a1181aa0",
+      "direction" : "response"
     },
     {
-      "direction" : "response",
-      "json" : "{\"screenLocked\":{\"user\":{\"computerName\":\"Studio\",\"name\":\"Ann\"}}}"
+      "cbor" : "a10aa200a101a100646950616401f4",
+      "direction" : "response"
     },
     {
-      "direction" : "response",
-      "json" : "{\"unlockFailed\":{\"reason\":\"wrongPassword\"}}"
+      "cbor" : "a1181ca100a20063416e6e026653747564696f",
+      "direction" : "response"
+    },
+    {
+      "cbor" : "a1181ea10000",
+      "direction" : "response"
+    },
+    {
+      "cbor" : "a1181ea10002",
+      "direction" : "response"
     }
   ],
   "pairing" : {
@@ -149,10 +171,10 @@
   "version" : 1,
   "videoPackets" : [
     {
-      "payload" : "0101020304050607080000000340010c000000042601af09"
+      "payload" : "010a0b0c0d01020304050607080000000340010c000000042601af09"
     },
     {
-      "payload" : "00000000000000002a000000030201d0"
+      "payload" : "000a0b0c0e000000000000002a000000030201d0"
     }
   ]
 }

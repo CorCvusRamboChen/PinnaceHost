@@ -16,7 +16,7 @@ private let log = Logger.host("VirtualDisplay")
 @MainActor
 public final class VirtualDisplay {
   private let display: CGVirtualDisplay
-  public private(set) var geometry: DisplayGeometry
+  public private(set) var geometry: DisplaySize
   /// HDR only when the phone shows it: apps draw differently on an HDR display, and pay for it, as Mail's web views do
   /// moving onto one, even when the stream would show none of it.
   public let highDynamicRange: Bool
@@ -29,7 +29,7 @@ public final class VirtualDisplay {
 
   public var id: CGDirectDisplayID { display.displayID }
 
-  public init?(_ geometry: DisplayGeometry, highDynamicRange: Bool) async {
+  public init?(_ geometry: DisplaySize, highDynamicRange: Bool) async {
     let descriptor = CGVirtualDisplayDescriptor()
     descriptor.queue = .main
     descriptor.name = "Pinnace"
@@ -59,7 +59,7 @@ public final class VirtualDisplay {
     self.highDynamicRange = highDynamicRange
     // The first mode a new display gets is its 1x one, however HiDPI its settings; only a later change picks the
     // HiDPI mode. So it starts a point wider and then takes its real size.
-    await apply(width: geometry.pixelWidth / 2 + 1, height: geometry.pixelHeight / 2)
+    await apply(width: geometry.width / 2 + 1, height: geometry.height / 2)
     menuBarHeight = await measureMenuBar()
     await resize(to: geometry)
   }
@@ -103,11 +103,11 @@ public final class VirtualDisplay {
 
   /// Gives the display a new size, at the phone's own scale, HiDPI's two of its pixels to a point, and returns once it
   /// has it.
-  public func resize(to geometry: DisplayGeometry) async {
+  public func resize(to geometry: DisplaySize) async {
     self.geometry = geometry
     pointScale = 1
     await apply(
-      width: geometry.pixelWidth / 2, height: geometry.pixelHeight / 2 + menuBarHeight + Self.dockStrip
+      width: geometry.width / 2, height: geometry.height / 2 + menuBarHeight + Self.dockStrip
     )
   }
 
@@ -116,8 +116,8 @@ public final class VirtualDisplay {
   /// to the phone's size for one that can. Returns whether the display's points changed.
   @discardableResult
   public func fit(_ size: CGSize) async -> Bool {
-    let width = Double(geometry.pixelWidth / 2)
-    let height = Double(geometry.pixelHeight / 2)
+    let width = Double(geometry.width / 2)
+    let height = Double(geometry.height / 2)
     let chrome = menuBarHeight + Self.dockStrip
     // The descriptor allows 4096 pixels a side, 2048 points, menu bar and strip included.
     let scale = min(max(size.width / width, size.height / height, 1), 2048 / width, (2048 - Double(chrome)) / height)
@@ -142,14 +142,14 @@ public final class VirtualDisplay {
       )
     ]
     display.apply(settings)
-    await settle { $0.pixelWidth == width * 2 && $0.pixelHeight == height * 2 }
+    await settle { $0.width == width * 2 && $0.height == height * 2 }
   }
 
   /// Waits up to two seconds for the display's mode to match.
-  private func settle(until matches: (DisplayGeometry) -> Bool) async {
+  private func settle(until matches: (DisplaySize) -> Bool) async {
     for _ in 0..<40 {
       if let mode = CGDisplayCopyDisplayMode(id),
-         matches(DisplayGeometry(pixelWidth: mode.pixelWidth, pixelHeight: mode.pixelHeight)) {
+         matches(DisplaySize(width: mode.pixelWidth, height: mode.pixelHeight)) {
         return
       }
       try? await Task.sleep(for: .milliseconds(50))

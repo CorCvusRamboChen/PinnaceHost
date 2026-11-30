@@ -1,22 +1,26 @@
-//! Section 5: control messages, JSON on the control channel. Every message is an object with exactly one member; a
-//! message without fields is `{"name":{}}`, which is why fieldless messages are empty struct variants here.
+//! Section 5: control messages, CBOR on the control channel. A message is a map with one entry, from its case's index to
+//! the case's fields, each keyed by its index. Indices follow declaration order, so reordering a field or a case changes
+//! the wire format. A message without fields is an empty struct variant, which keeps its `{index: {}}` shape.
 
 use serde::{Deserialize, Serialize};
 
+use crate::cbor;
+use crate::wire::{Channel, Error, REPORT_LEN};
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub enum Request {
     RequestCode {
         device_name: String,
     },
     PasskeyCommit {
         round: u8,
-        #[serde(with = "base64_bytes")]
+        #[serde(with = "cbor::bytes")]
         commitment: Vec<u8>,
     },
     PasskeyReveal {
         round: u8,
-        #[serde(with = "base64_bytes")]
+        #[serde(with = "cbor::bytes")]
         nonce: Vec<u8>,
     },
     Authenticate {
@@ -31,13 +35,10 @@ pub enum Request {
     },
     TakeControl {},
     ResizeDisplay {
-        pixel_width: u32,
-        pixel_height: u32,
+        width: u32,
+        height: u32,
     },
     RequestKeyframe {},
-    ReceiverReport {
-        report: ReceiverReport,
-    },
     SetMaxBitrate {
         bitrate: u64,
     },
@@ -50,16 +51,16 @@ pub enum Request {
     LeaveTextInput {},
     FetchMenuBar {},
     FetchMenu {
-        process_identifier: i32,
+        pid: i32,
         index: u32,
     },
     PressMenuItem {
-        process_identifier: i32,
+        pid: i32,
         path: Vec<u32>,
     },
     FetchTouchBar {},
     PressTouchBarItem {
-        process_identifier: i32,
+        pid: i32,
         path: Vec<u32>,
     },
     FetchLauncher {
@@ -70,22 +71,25 @@ pub enum Request {
     },
     ShowWindow {
         id: u32,
-        process_identifier: i32,
+        pid: i32,
     },
     CloseWindow {
         id: u32,
-        process_identifier: i32,
+        pid: i32,
     },
     Unlock {
         password: String,
     },
+    SetAudio {
+        on: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub enum Response {
     Hello {
-        capabilities: HostCapabilities,
+        host: HostInfo,
     },
     PairingRequired {},
     PasswordRequired {
@@ -95,12 +99,12 @@ pub enum Response {
     EnterCode {},
     PasskeyCommit {
         round: u8,
-        #[serde(with = "base64_bytes")]
+        #[serde(with = "cbor::bytes")]
         commitment: Vec<u8>,
     },
     PasskeyReveal {
         round: u8,
-        #[serde(with = "base64_bytes")]
+        #[serde(with = "cbor::bytes")]
         nonce: Vec<u8>,
     },
     CodeRejected {
@@ -110,7 +114,7 @@ pub enum Response {
         reason: AuthenticationFailure,
     },
     SessionReady {
-        display: DisplayGeometry,
+        display: DisplaySize,
         video_codec: VideoCodec,
         audio_codec: AudioCodec,
     },
@@ -122,7 +126,7 @@ pub enum Response {
         message: String,
     },
     Display {
-        display: DisplayGeometry,
+        display: DisplaySize,
     },
     Quality {
         quality: StreamQuality,
@@ -131,7 +135,7 @@ pub enum Response {
         menu_bar: MenuBar,
     },
     Menu {
-        process_identifier: i32,
+        pid: i32,
         index: u32,
         items: Vec<MenuItem>,
     },
@@ -154,7 +158,7 @@ pub enum Response {
         message: String,
     },
     TouchBar {
-        process_identifier: i32,
+        pid: i32,
         snapshot: TouchBarSnapshot,
     },
     TouchBarFailed {
@@ -178,49 +182,47 @@ pub enum Response {
 }
 
 impl Request {
-    pub fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
-        serde_json::to_vec(self)
+    pub fn encode(&self) -> Result<Vec<u8>, cbor::Error> {
+        cbor::to_vec(self)
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        serde_json::from_slice(bytes)
+    pub fn decode(bytes: &[u8]) -> Result<Self, cbor::Error> {
+        cbor::from_slice(bytes)
     }
 }
 
 impl Response {
-    pub fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
-        serde_json::to_vec(self)
+    pub fn encode(&self) -> Result<Vec<u8>, cbor::Error> {
+        cbor::to_vec(self)
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        serde_json::from_slice(bytes)
+    pub fn decode(bytes: &[u8]) -> Result<Self, cbor::Error> {
+        cbor::from_slice(bytes)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum SessionRole {
     Control,
     Observe,
 }
 
+/// Declaration order matters: `You` is 0, `Other` 1, `Nobody` 2 on the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub enum Controller {
-    You,
-    Nobody,
+    You {},
     Other { name: String },
+    Nobody {},
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum CodeRejection {
     Wrong,
     TooSoon,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum AuthenticationFailure {
     WrongPassword,
     Denied,
@@ -229,14 +231,14 @@ pub enum AuthenticationFailure {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum UnlockFailure {
     WrongPassword,
     StillLocked,
+    /// Too many wrong passwords from this device: the host didn't check this one (section 6).
+    TooManyAttempts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum Platform {
     Macos,
     Windows,
@@ -244,7 +246,6 @@ pub enum Platform {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum Feature {
     Launcher,
     MenuBar,
@@ -256,98 +257,124 @@ pub enum Feature {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VideoCodec {
-    #[serde(rename = "hevc")]
     Hevc,
-    #[serde(rename = "h264")]
     H264,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AudioCodec {
-    #[serde(rename = "aac-eld")]
     AacEld,
-    #[serde(rename = "opus")]
     Opus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HostCapabilities {
+#[serde(deny_unknown_fields)]
+pub struct HostInfo {
     pub computer_name: String,
     pub platform: Platform,
     pub features: Vec<Feature>,
     /// The device operating the Mac in another connection; absent when none, or when it is this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<String>,
+    /// Whose password unlocks the screen; absent when it is unlocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<MacUser>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct SessionOptions {
-    pub display: DisplayGeometry,
+    pub display: DisplaySize,
     /// Bits per second.
     pub max_bitrate: u64,
-    pub decodes_full_chroma: bool,
-    pub high_dynamic_range: bool,
+    pub full_chroma: bool,
+    pub hdr: bool,
     /// Absent: the host decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_frame_rate: Option<u32>,
+    pub max_fps: Option<u32>,
     pub fits_content: bool,
     /// Most preferred first.
     pub video_codecs: Vec<VideoCodec>,
     /// Most preferred first.
     pub audio_codecs: Vec<AudioCodec>,
+    /// The host sends the Mac's sound; `SetAudio` changes it.
+    pub audio: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DisplayGeometry {
-    pub pixel_width: u32,
-    pub pixel_height: u32,
+#[serde(deny_unknown_fields)]
+pub struct DisplaySize {
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct StreamQuality {
     pub bitrate: u64,
-    pub frames_per_second: u32,
+    pub fps: u32,
     pub full_chroma: bool,
     pub scale: f64,
-    pub high_dynamic_range: bool,
+    pub hdr: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// How video arrived over one reporting interval: the payload of a `report` frame, phone to Mac, once the session is
+/// ready. Telemetry rather than a request, so it is binary on its own channel, not CBOR (`Host/Protocol/v1.md`,
+/// sections 4 and 5.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiverReport {
-    pub received_bytes: u64,
-    pub milliseconds: u64,
-    pub queue_delay: i64,
-    /// Bits per second; absent without a large enough frame.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: u64,
+    pub milliseconds: u32,
+    /// How much later than the quickest recent frame the interval's quickest frame arrived, in milliseconds.
+    pub queue_delay: u32,
+    /// Bits per second; absent without a large enough frame, encoded as 0.
     pub capacity: Option<u64>,
 }
 
+impl ReceiverReport {
+    pub fn encode(&self) -> [u8; REPORT_LEN] {
+        let mut bytes = [0; REPORT_LEN];
+        bytes[0..8].copy_from_slice(&self.bytes.to_be_bytes());
+        bytes[8..12].copy_from_slice(&self.milliseconds.to_be_bytes());
+        bytes[12..16].copy_from_slice(&self.queue_delay.to_be_bytes());
+        bytes[16..24].copy_from_slice(&self.capacity.unwrap_or(0).to_be_bytes());
+        bytes
+    }
+
+    /// Reads a report's payload, failing unless it is exactly 24 bytes.
+    pub fn decode(payload: &[u8]) -> Result<Self, Error> {
+        let bytes: &[u8; REPORT_LEN] = payload.try_into().map_err(|_| Error::Malformed(Channel::Report))?;
+        let capacity = u64::from_be_bytes(bytes[16..24].try_into().unwrap());
+        Ok(ReceiverReport {
+            bytes: u64::from_be_bytes(bytes[0..8].try_into().unwrap()),
+            milliseconds: u32::from_be_bytes(bytes[8..12].try_into().unwrap()),
+            queue_delay: u32::from_be_bytes(bytes[12..16].try_into().unwrap()),
+            capacity: (capacity != 0).then_some(capacity),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct MacUser {
     pub name: String,
     /// A JPEG; absent when none.
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "base64_option")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "cbor::optional_bytes")]
     pub picture: Option<Vec<u8>>,
     pub computer_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct MenuBar {
-    pub process_identifier: i32,
+    pub pid: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_name: Option<String>,
     pub titles: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct MenuItem {
     pub title: String,
     pub is_enabled: bool,
@@ -361,7 +388,7 @@ pub struct MenuItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct LauncherContents {
     pub windows: Vec<LauncherWindow>,
     pub dock: Vec<LauncherApp>,
@@ -371,10 +398,10 @@ pub struct LauncherContents {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct LauncherWindow {
     pub id: u32,
-    pub process_identifier: i32,
+    pub pid: i32,
     pub title: String,
     pub app_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,7 +412,7 @@ pub struct LauncherWindow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct LauncherApp {
     pub path: String,
     pub name: String,
@@ -396,15 +423,15 @@ pub struct LauncherApp {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct TouchBarSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle_identifier: Option<String>,
+    pub bundle_id: Option<String>,
     pub elements: Vec<TouchBarElement>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct TouchBarElement {
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,7 +450,7 @@ pub struct TouchBarElement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct TextInputState {
     pub frame: Rect,
     /// Absent when unknown.
@@ -440,55 +467,16 @@ pub struct Rect {
     pub height: f64,
 }
 
-/// Byte strings are standard, padded base64.
-mod base64_bytes {
-    use base64::Engine;
-    use base64::engine::general_purpose::STANDARD;
-    use serde::de::Error;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(bytes))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        STANDARD.decode(text).map_err(D::Error::custom)
-    }
-}
-
-mod base64_option {
-    use base64::Engine;
-    use base64::engine::general_purpose::STANDARD;
-    use serde::de::Error;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(bytes: &Option<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error> {
-        match bytes {
-            Some(bytes) => serializer.serialize_str(&STANDARD.encode(bytes)),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error> {
-        let Some(text) = Option::<String>::deserialize(deserializer)? else {
-            return Ok(None);
-        };
-        STANDARD.decode(text).map(Some).map_err(D::Error::custom)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
 
-    fn request_json(request: &Request) -> Value {
-        serde_json::from_slice(&request.encode().unwrap()).unwrap()
+    fn request_bytes(request: &Request) -> Vec<u8> {
+        request.encode().unwrap()
     }
 
-    fn response_json(response: &Response) -> Value {
-        serde_json::from_slice(&response.encode().unwrap()).unwrap()
+    fn response_bytes(response: &Response) -> Vec<u8> {
+        response.encode().unwrap()
     }
 
     fn rect() -> Rect {
@@ -497,14 +485,15 @@ mod tests {
 
     fn options() -> SessionOptions {
         SessionOptions {
-            display: DisplayGeometry { pixel_width: 1180, pixel_height: 2556 },
+            display: DisplaySize { width: 1180, height: 2556 },
             max_bitrate: 40_000_000,
-            decodes_full_chroma: true,
-            high_dynamic_range: false,
-            max_frame_rate: None,
+            full_chroma: true,
+            hdr: false,
+            max_fps: None,
             fits_content: true,
             video_codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
             audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
+            audio: true,
         }
     }
 
@@ -521,30 +510,25 @@ mod tests {
             Request::RequestPairing {},
             Request::FetchPreview {},
             Request::BeginSession { options: options(), role: SessionRole::Control },
-            Request::BeginSession { options: SessionOptions { max_frame_rate: Some(60), ..options() }, role: SessionRole::Observe },
+            Request::BeginSession { options: SessionOptions { max_fps: Some(60), ..options() }, role: SessionRole::Observe },
             Request::TakeControl {},
-            Request::ResizeDisplay { pixel_width: 1180, pixel_height: 2556 },
+            Request::ResizeDisplay { width: 1180, height: 2556 },
             Request::RequestKeyframe {},
-            Request::ReceiverReport {
-                report: ReceiverReport { received_bytes: 123_456, milliseconds: 250, queue_delay: 4, capacity: None },
-            },
-            Request::ReceiverReport {
-                report: ReceiverReport { received_bytes: 1, milliseconds: 250, queue_delay: -3, capacity: Some(50_000_000) },
-            },
             Request::SetMaxBitrate { bitrate: 20_000_000 },
             Request::SetFitsContent { fits: false },
             Request::Text { text: "héllo".into() },
             Request::LeaveTextInput {},
             Request::FetchMenuBar {},
-            Request::FetchMenu { process_identifier: 501, index: 2 },
-            Request::PressMenuItem { process_identifier: 501, path: vec![2, 0, 3] },
+            Request::FetchMenu { pid: 501, index: 2 },
+            Request::PressMenuItem { pid: 501, path: vec![2, 0, 3] },
             Request::FetchTouchBar {},
-            Request::PressTouchBarItem { process_identifier: 501, path: vec![0] },
+            Request::PressTouchBarItem { pid: 501, path: vec![0] },
             Request::FetchLauncher { cached_icons: vec!["/Applications/Safari.app".into()] },
             Request::OpenApp { path: "/Applications/Safari.app".into() },
-            Request::ShowWindow { id: 42, process_identifier: 501 },
-            Request::CloseWindow { id: 42, process_identifier: 501 },
+            Request::ShowWindow { id: 42, pid: 501 },
+            Request::CloseWindow { id: 42, pid: 501 },
             Request::Unlock { password: "hunter2".into() },
+            Request::SetAudio { on: false },
         ]
     }
 
@@ -563,11 +547,12 @@ mod tests {
         };
         vec![
             Response::Hello {
-                capabilities: HostCapabilities {
+                host: HostInfo {
                     computer_name: "Studio".into(),
                     platform: Platform::Macos,
                     features: vec![Feature::Launcher, Feature::MenuBar, Feature::TouchBar, Feature::TextInput, Feature::Unlock, Feature::Audio],
                     controller: Some("iPad".into()),
+                    locked: Some(user()),
                 },
             },
             Response::PairingRequired {},
@@ -583,21 +568,21 @@ mod tests {
             Response::AuthenticationFailed { reason: AuthenticationFailure::TooManyAttempts },
             Response::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed },
             Response::SessionReady {
-                display: DisplayGeometry { pixel_width: 1180, pixel_height: 2556 },
+                display: DisplaySize { width: 1180, height: 2556 },
                 video_codec: VideoCodec::Hevc,
                 audio_codec: AudioCodec::Opus,
             },
-            Response::Controller { controller: Controller::You, shows_window: true },
-            Response::Controller { controller: Controller::Nobody, shows_window: false },
+            Response::Controller { controller: Controller::You {}, shows_window: true },
+            Response::Controller { controller: Controller::Nobody {}, shows_window: false },
             Response::Controller { controller: Controller::Other { name: "iPad".into() }, shows_window: false },
             Response::SessionFailed { message: "No codec in common".into() },
-            Response::Display { display: DisplayGeometry { pixel_width: 100, pixel_height: 200 } },
+            Response::Display { display: DisplaySize { width: 100, height: 200 } },
             Response::Quality {
-                quality: StreamQuality { bitrate: 1, frames_per_second: 60, full_chroma: false, scale: 0.75, high_dynamic_range: true },
+                quality: StreamQuality { bitrate: 1, fps: 60, full_chroma: false, scale: 0.75, hdr: true },
             },
-            Response::MenuBar { menu_bar: MenuBar { process_identifier: 501, app_name: None, titles: vec!["Apple".into(), "Finder".into()] } },
+            Response::MenuBar { menu_bar: MenuBar { pid: 501, app_name: None, titles: vec!["Apple".into(), "Finder".into()] } },
             Response::Menu {
-                process_identifier: 501,
+                pid: 501,
                 index: 1,
                 items: vec![MenuItem {
                     title: "View".into(),
@@ -612,7 +597,7 @@ mod tests {
                 contents: LauncherContents {
                     windows: vec![LauncherWindow {
                         id: 7,
-                        process_identifier: 501,
+                        pid: 501,
                         title: "Doc".into(),
                         app_name: "Pages".into(),
                         app_path: Some("/Applications/Pages.app".into()),
@@ -637,9 +622,9 @@ mod tests {
             Response::WindowClosed {},
             Response::CloseFailed { message: "No".into() },
             Response::TouchBar {
-                process_identifier: 501,
+                pid: 501,
                 snapshot: TouchBarSnapshot {
-                    bundle_identifier: Some("com.apple.Music".into()),
+                    bundle_id: Some("com.apple.Music".into()),
                     elements: vec![TouchBarElement { children: vec![element.clone()], ..element }],
                 },
             },
@@ -651,131 +636,112 @@ mod tests {
             Response::ScreenUnlocked {},
             Response::UnlockFailed { reason: UnlockFailure::WrongPassword },
             Response::UnlockFailed { reason: UnlockFailure::StillLocked },
+            Response::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
         ]
     }
 
     #[test]
-    fn every_request_round_trips_as_one_member_object() {
+    fn every_request_round_trips_as_one_entry_map() {
         for request in all_requests() {
-            let value = request_json(&request);
-            assert_eq!(value.as_object().map(|object| object.len()), Some(1), "{value}");
-            assert_eq!(Request::decode(&request.encode().unwrap()).unwrap(), request);
+            let bytes = request_bytes(&request);
+            assert_eq!(bytes[0], 0xA1, "{request:?}");
+            assert_eq!(Request::decode(&bytes).unwrap(), request);
         }
     }
 
     #[test]
-    fn every_response_round_trips_as_one_member_object() {
+    fn every_response_round_trips_as_one_entry_map() {
         for response in all_responses() {
-            let value = response_json(&response);
-            assert_eq!(value.as_object().map(|object| object.len()), Some(1), "{value}");
-            assert_eq!(Response::decode(&response.encode().unwrap()).unwrap(), response);
+            let bytes = response_bytes(&response);
+            assert_eq!(bytes[0], 0xA1, "{response:?}");
+            assert_eq!(Response::decode(&bytes).unwrap(), response);
         }
     }
 
     #[test]
-    fn fieldless_messages_are_empty_objects() {
-        assert_eq!(Request::TakeControl {}.encode().unwrap(), br#"{"takeControl":{}}"#);
-        assert_eq!(Response::ScreenUnlocked {}.encode().unwrap(), br#"{"screenUnlocked":{}}"#);
-        assert_eq!(Request::decode(br#"{"takeControl":{}}"#).unwrap(), Request::TakeControl {});
-        assert!(Request::decode(br#""takeControl""#).is_err());
+    fn fieldless_messages_are_an_index_and_an_empty_map() {
+        assert_eq!(Request::TakeControl {}.encode().unwrap(), [0xA1, 0x07, 0xA0]);
+        assert_eq!(Response::ScreenUnlocked {}.encode().unwrap(), [0xA1, 0x18, 0x1D, 0xA0]);
+        assert_eq!(Request::decode(&[0xA1, 0x07, 0xA0]).unwrap(), Request::TakeControl {});
     }
 
     #[test]
-    fn spec_examples() {
-        assert_eq!(
-            Request::decode(br#"{"resizeDisplay":{"pixelWidth":1180,"pixelHeight":2556}}"#).unwrap(),
-            Request::ResizeDisplay { pixel_width: 1180, pixel_height: 2556 }
-        );
-        let hello = Response::decode(
-            br#"{"hello":{"capabilities":{"computerName":"Studio","platform":"macos","features":["launcher","menuBar"]}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            hello,
-            Response::Hello {
-                capabilities: HostCapabilities {
-                    computer_name: "Studio".into(),
-                    platform: Platform::Macos,
-                    features: vec![Feature::Launcher, Feature::MenuBar],
-                    controller: None,
-                },
-            }
-        );
+    fn fields_are_keyed_by_declaration_order() {
+        let resize = Request::ResizeDisplay { width: 1180, height: 2556 };
+        assert_eq!(resize.encode().unwrap(), [0xA1, 0x08, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC]);
     }
 
     #[test]
-    fn controller_cases() {
-        let you = Response::Controller { controller: Controller::You, shows_window: true };
-        assert_eq!(response_json(&you), json!({"controller": {"controller": "you", "showsWindow": true}}));
-        let nobody = Response::Controller { controller: Controller::Nobody, shows_window: false };
-        assert_eq!(response_json(&nobody), json!({"controller": {"controller": "nobody", "showsWindow": false}}));
+    fn controller_cases_are_indexed_you_other_nobody() {
+        let you = Response::Controller { controller: Controller::You {}, shows_window: true };
+        assert_eq!(you.encode().unwrap(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x00, 0xA0, 0x01, 0xF5]);
+        let nobody = Response::Controller { controller: Controller::Nobody {}, shows_window: false };
+        assert_eq!(nobody.encode().unwrap(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x02, 0xA0, 0x01, 0xF4]);
         let other = Response::Controller { controller: Controller::Other { name: "iPad".into() }, shows_window: false };
-        assert_eq!(response_json(&other), json!({"controller": {"controller": {"other": {"name": "iPad"}}, "showsWindow": false}}));
+        assert_eq!(other.encode().unwrap(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x64, 0x69, 0x50, 0x61, 0x64, 0x01, 0xF4]);
     }
 
     #[test]
-    fn absent_fields_are_left_out() {
-        let focus = Response::TextInputFocus { state: None };
-        assert_eq!(focus.encode().unwrap(), br#"{"textInputFocus":{}}"#);
-        let report = Request::ReceiverReport {
-            report: ReceiverReport { received_bytes: 10, milliseconds: 250, queue_delay: 0, capacity: None },
-        };
-        assert_eq!(
-            request_json(&report),
-            json!({"receiverReport": {"report": {"receivedBytes": 10, "milliseconds": 250, "queueDelay": 0}}})
-        );
-        let locked = Response::ScreenLocked { user: MacUser { picture: None, ..user() } };
-        assert_eq!(response_json(&locked), json!({"screenLocked": {"user": {"name": "Ada", "computerName": "Studio"}}}));
-        let session = request_json(&Request::BeginSession { options: options(), role: SessionRole::Observe });
-        assert!(session["beginSession"]["options"].get("maxFrameRate").is_none());
-        assert_eq!(session["beginSession"]["role"], json!("observe"));
-        assert_eq!(session["beginSession"]["options"]["audioCodecs"], json!(["aac-eld", "opus"]));
-        assert_eq!(session["beginSession"]["options"]["videoCodecs"], json!(["hevc", "h264"]));
-    }
-
-    #[test]
-    fn bytes_are_padded_base64() {
+    fn byte_fields_are_byte_strings() {
         let commit = Request::PasskeyCommit { round: 1, commitment: vec![0xFB, 0xFF] };
-        assert_eq!(request_json(&commit), json!({"passkeyCommit": {"round": 1, "commitment": "+/8="}}));
-        assert_eq!(response_json(&Response::PasswordRequired { user: user() })["passwordRequired"]["user"]["picture"], json!("/9j/"));
-        assert!(Request::decode(br#"{"passkeyCommit":{"round":1,"commitment":"+/8"}}"#).is_err());
-        assert!(Request::decode(br#"{"passkeyCommit":{"round":1,"commitment":"-_8="}}"#).is_err());
+        assert_eq!(commit.encode().unwrap(), [0xA1, 0x01, 0xA2, 0x00, 0x01, 0x01, 0x42, 0xFB, 0xFF]);
     }
 
     #[test]
-    fn rect_shape() {
-        let moved = Response::TextInputMoved { state: TextInputState { frame: rect(), caret: None } };
-        assert_eq!(
-            response_json(&moved),
-            json!({"textInputMoved": {"state": {"frame": {"x": 1.0, "y": 2.5, "width": 30.0, "height": 40.0}}}})
-        );
-        let integral = br#"{"textInputMoved":{"state":{"frame":{"x":1,"y":2,"width":3,"height":4}}}}"#;
-        assert!(Response::decode(integral).is_ok());
+    fn absent_fields_are_left_out_and_null_is_refused() {
+        let focus = Response::TextInputFocus { state: None };
+        assert_eq!(focus.encode().unwrap(), [0xA1, 0x18, 0x1A, 0xA0]);
+        assert_eq!(Response::decode(&[0xA1, 0x18, 0x1A, 0xA0]).unwrap(), focus);
+        assert!(Response::decode(&[0xA1, 0x18, 0x1A, 0xA1, 0x00, 0xF6]).is_err());
+    }
+
+    #[test]
+    fn integers_do_not_stand_in_for_floats() {
+        let moved = Response::TextInputMoved {
+            state: TextInputState { frame: Rect { x: 1.0, y: 2.0, width: 3.0, height: 4.0 }, caret: None },
+        };
+        assert_eq!(Response::decode(&moved.encode().unwrap()).unwrap(), moved);
+        let integral = [0xA1, 0x18, 0x1B, 0xA1, 0x00, 0xA1, 0x00, 0xA4, 0x00, 0x01, 0x01, 0x02, 0x02, 0x03, 0x03, 0x04];
+        assert!(Response::decode(&integral).is_err());
+        assert!(Response::decode(&[0xA1, 0x18, 0x1B, 0xA1, 0x00, 0xA1, 0x00]).is_err());
     }
 
     #[test]
     fn unknown_fields_and_messages_are_errors() {
-        assert!(Request::decode(br#"{"takeControl":{"now":true}}"#).is_err());
-        assert!(Request::decode(br#"{"resizeDisplay":{"pixelWidth":1,"pixelHeight":2,"scale":2}}"#).is_err());
-        assert!(Request::decode(br#"{"selfDestruct":{}}"#).is_err());
-        assert!(Response::decode(br#"{"controller":{"controller":{"other":{"name":"a","id":1}},"showsWindow":true}}"#).is_err());
-        let extra = br#"{"hello":{"capabilities":{"computerName":"S","platform":"macos","features":[],"color":"red"}}}"#;
-        assert!(Response::decode(extra).is_err());
-        assert!(Response::decode(br#"{"codeRejected":{"reason":"late"}}"#).is_err());
+        assert!(Request::decode(&[0xA1, 0x07, 0xA1, 0x00, 0x01]).is_err());
+        assert!(Request::decode(&[0xA1, 0x18, 0x63, 0xA0]).is_err());
+        assert!(Response::decode(&[0xA1, 0x18, 0x1A, 0xA1, 0x05, 0xF6]).is_err());
     }
 
     #[test]
-    fn exactly_one_member() {
-        assert!(Request::decode(br#"{"takeControl":{},"fetchPreview":{}}"#).is_err());
-        assert!(Request::decode(br#"{}"#).is_err());
-        let value: Value = serde_json::from_str(r#"{"takeControl":{},"fetchPreview":{}}"#).unwrap();
-        assert!(serde_json::from_value::<Request>(value).is_err());
+    fn exactly_one_entry() {
+        assert!(Request::decode(&[0xA2, 0x07, 0xA0, 0x08, 0xA0]).is_err());
+        assert!(Request::decode(&[0xA0]).is_err());
     }
 
     #[test]
     fn missing_fields_and_wrong_types_are_errors() {
-        assert!(Request::decode(br#"{"resizeDisplay":{"pixelWidth":1}}"#).is_err());
-        assert!(Request::decode(br#"{"resizeDisplay":{"pixelWidth":1.5,"pixelHeight":2}}"#).is_err());
-        assert!(Request::decode(br#"{"setFitsContent":{}}"#).is_err());
+        assert!(Request::decode(&[0xA1, 0x08, 0xA1, 0x00, 0x19, 0x04, 0x9C]).is_err());
+        assert!(Request::decode(&[0xA1, 0x08, 0xA2, 0x00, 0xF9, 0x3C, 0x00, 0x01, 0x19, 0x09, 0xFC]).is_err());
+        assert!(Request::decode(&[0xA1, 0x08, 0xA2, 0x00, 0xF6, 0x01, 0x19, 0x09, 0xFC]).is_err());
+    }
+
+    #[test]
+    fn receiver_report_is_twenty_four_bytes_big_endian() {
+        let report = ReceiverReport { bytes: 120_000, milliseconds: 250, queue_delay: 4, capacity: Some(180_000_000) };
+        assert_eq!(
+            report.encode(),
+            [0, 0, 0, 0, 0, 1, 0xD4, 0xC0, 0, 0, 0, 0xFA, 0, 0, 0, 4, 0, 0, 0, 0, 0x0A, 0xBA, 0x95, 0x00]
+        );
+        assert_eq!(ReceiverReport::decode(&report.encode()), Ok(report));
+    }
+
+    #[test]
+    fn receiver_report_without_capacity_is_zero_and_exact_length_only() {
+        let report = ReceiverReport { bytes: 1, milliseconds: 2, queue_delay: 0, capacity: None };
+        assert_eq!(report.encode()[16..], [0; 8]);
+        assert_eq!(ReceiverReport::decode(&report.encode()), Ok(report));
+        assert!(ReceiverReport::decode(&[0; 23]).is_err());
+        assert!(ReceiverReport::decode(&[0; 25]).is_err());
     }
 }

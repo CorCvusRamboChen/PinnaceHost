@@ -2,13 +2,16 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use pinnace_core::identity::Identity;
 use pinnace_core::input::InputEvent;
 use pinnace_core::tls::{AcceptedKeys, client_config, server_config};
-use pinnace_core::transport::{Carrier, Listener, accept_stream, connect, connect_quic, connect_stream, connect_tcp};
-use pinnace_core::video::VideoPacket;
-use pinnace_core::wire::{BOTTLE, Channel, Frame};
+use pinnace_core::transport::{
+    Carrier, Connection, Error, Listener, accept_stream, connect, connect_quic, connect_stream, connect_tcp,
+};
+use pinnace_core::video::{VideoPacket, keyframe_and_sequence};
+use pinnace_core::wire::{self, BOTTLE, Channel, Frame, MAX_ADMISSION_CONTROL, Peer, SESSION_PING_AFTER, VIDEO_PART};
 use tokio::net::TcpListener;
 
 fn loopback() -> SocketAddr {
@@ -31,6 +34,41 @@ fn control(payload: &[u8]) -> Frame {
     Frame::new(Channel::Control, payload.to_vec()).unwrap()
 }
 
+fn picture(keyframe: bool, sequence: u32, length: usize) -> Frame {
+    let unit: Vec<u8> = (0..length).map(|index| (index as u32).wrapping_mul(2_654_435_761).to_be_bytes()[0]).collect();
+    Frame::new(Channel::Video, VideoPacket::new(keyframe, sequence, 42, &[unit]).unwrap().encode()).unwrap()
+}
+
+/// A host's connection and a client's, over a byte stream that holds `buffer` bytes each way.
+async fn stream_pair(buffer: usize) -> (Connection, Connection) {
+    let (host, client) = host_and_client();
+    let (host_io, client_io) = tokio::io::duplex(buffer);
+    let (accepted, connected) = tokio::join!(
+        accept_stream(host_io, host_config(&host, AcceptedKeys::only([client.key()]))),
+        connect_stream(client_io, client_side(&client, &host))
+    );
+    (accepted.unwrap(), connected.unwrap())
+}
+
+/// A host's connection and a client's, over QUIC on loopback. The listener has to outlive them.
+async fn quic_pair() -> (Listener, Connection, Connection) {
+    let (host, client) = host_and_client();
+    let mut listener = Listener::bind(loopback(), host_config(&host, AcceptedKeys::only([client.key()]))).await.unwrap();
+    let address = listener.local_addr();
+    let (accepted, connected) = tokio::join!(listener.accept(), connect_quic(address, client_side(&client, &host)));
+    (listener, accepted.unwrap(), connected.unwrap())
+}
+
+/// The client's next frame after the bottle a host sends first.
+async fn after_bottle(connected: &mut Connection) -> Frame {
+    loop {
+        let frame = connected.recv().await.unwrap();
+        if frame.channel != Channel::Bottle {
+            return frame;
+        }
+    }
+}
+
 #[tokio::test]
 async fn stream_carrier_pins_both_keys_and_exchanges_frames() {
     let (host, client) = host_and_client();
@@ -43,6 +81,8 @@ async fn stream_carrier_pins_both_keys_and_exchanges_frames() {
     assert_eq!(accepted.carrier(), Carrier::Stream);
     assert_eq!(accepted.peer_key(), client.key());
     assert_eq!(connected.peer_key(), host.key());
+    assert_eq!(accepted.peer(), Peer::Client);
+    assert_eq!(connected.peer(), Peer::Host);
 
     let bottle = connected.recv().await.unwrap();
     assert_eq!(bottle.channel, Channel::Bottle);
@@ -86,41 +126,160 @@ async fn stream_carrier_runs_over_any_byte_stream() {
 }
 
 #[tokio::test]
-async fn quic_carrier_moves_control_video_audio_and_pointer_events() {
-    let (host, client) = host_and_client();
-    let mut listener = Listener::bind(loopback(), host_config(&host, AcceptedKeys::only([client.key()]))).await.unwrap();
-    let address = listener.local_addr();
+async fn stream_carrier_sends_video_in_parts_with_replies_between_them() {
+    // A stream that holds less than a part, so the writer is still inside the picture when the reply is sent.
+    let (accepted, mut connected) = stream_pair(VIDEO_PART / 2).await;
+    let video = picture(true, 0, VIDEO_PART * 40 + 123);
+    let sender = accepted.sender();
 
-    let (accepted, connected) = tokio::join!(listener.accept(), connect_quic(address, client_side(&client, &host)));
-    let (mut accepted, connected) = (accepted.unwrap(), connected.unwrap());
+    sender.send(video.clone()).await.unwrap();
+    assert_eq!(sender.video_backlog(), video.payload.len());
+    // Lets the writer start on the picture.
+    tokio::task::yield_now().await;
+    accepted.send(control(b"reply")).await.unwrap();
+
+    // Sent after the picture, the reply arrives before it: it waited behind a part, not behind the picture.
+    assert_eq!(after_bottle(&mut connected).await, control(b"reply"));
+    assert_eq!(connected.recv().await.unwrap(), video);
+
+    // Every part is out once the client has the picture, give or take the writer's last step.
+    for _ in 0..100 {
+        if sender.video_backlog() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(sender.video_backlog(), 0);
+}
+
+#[tokio::test]
+async fn a_client_is_held_to_short_control_messages_until_it_is_let_in() {
+    let long = control(&vec![7u8; MAX_ADMISSION_CONTROL + 1]);
+
+    let (mut accepted, connected) = stream_pair(64 * 1024).await;
+    connected.send(long.clone()).await.unwrap();
+    let refused = accepted.recv().await.unwrap_err();
+    assert!(refused.is_protocol_error(), "{refused}");
+    assert!(matches!(refused, Error::Wire(wire::Error::Oversize { channel: Channel::Control, .. })), "{refused}");
+
+    let (mut accepted, connected) = stream_pair(64 * 1024).await;
+    accepted.admit();
+    connected.send(long.clone()).await.unwrap();
+    assert_eq!(accepted.recv().await.unwrap(), long);
+
+    // What a host may send is longer from the start.
+    let (accepted, mut connected) = stream_pair(64 * 1024).await;
+    accepted.send(long.clone()).await.unwrap();
+    assert_eq!(after_bottle(&mut connected).await, long);
+}
+
+#[tokio::test]
+async fn a_frame_on_a_channel_its_sender_never_uses_ends_the_connection() {
+    let (mut accepted, connected) = stream_pair(64 * 1024).await;
+    connected.send(picture(true, 0, 16)).await.unwrap();
+    let refused = accepted.recv().await.unwrap_err();
+    assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Video))), "{refused}");
+
+    let (accepted, mut connected) = stream_pair(64 * 1024).await;
+    let key = InputEvent::Key { keysym: 0xFF0D, down: true }.encode();
+    accepted.send(Frame::new(Channel::Input, key).unwrap()).await.unwrap();
+    let refused = loop {
+        match connected.recv().await {
+            Ok(_) => continue,
+            Err(error) => break error,
+        }
+    };
+    assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Input))), "{refused}");
+}
+
+#[tokio::test]
+async fn pings_are_answered_on_both_carriers() {
+    let (_accepted, mut connected) = stream_pair(64 * 1024).await;
+    connected.send(Frame::ping(*b"stream!!")).await.unwrap();
+    let pong = after_bottle(&mut connected).await;
+    assert_eq!((pong.channel, &pong.payload[..]), (Channel::Pong, &b"stream!!"[..]));
+
+    let (_listener, _accepted, mut connected) = quic_pair().await;
+    connected.send(Frame::ping(*b"quic!!!!")).await.unwrap();
+    let pong = after_bottle(&mut connected).await;
+    assert_eq!((pong.channel, &pong.payload[..]), (Channel::Pong, &b"quic!!!!"[..]));
+}
+
+#[tokio::test]
+async fn a_session_pings_after_two_idle_seconds() {
+    let (accepted, mut connected) = stream_pair(64 * 1024).await;
+    accepted.enter_session();
+    connected.enter_session();
+    let entered = Instant::now();
+    // Neither end sends anything, so each pings, and the pong to the client's ping is the first frame it is given.
+    let pong = tokio::time::timeout(SESSION_PING_AFTER * 2, after_bottle(&mut connected)).await.expect("a pong in time");
+    assert_eq!(pong.channel, Channel::Pong);
+    assert!(entered.elapsed() >= SESSION_PING_AFTER - Duration::from_millis(100), "{:?}", entered.elapsed());
+}
+
+#[tokio::test]
+async fn quic_carrier_moves_control_video_audio_and_pointer_events() {
+    let (_listener, mut accepted, mut connected) = quic_pair().await;
     assert_eq!(connected.carrier(), Carrier::Quic);
     assert_eq!(accepted.carrier(), Carrier::Quic);
-    assert_eq!(accepted.peer_key(), client.key());
+    assert_eq!((accepted.peer(), connected.peer()), (Peer::Client, Peer::Host));
 
-    let video = VideoPacket::new(true, 42, &[b"nal-unit".as_slice()]).unwrap().encode();
-    let audio = vec![7u8; 32];
-    let pointer = InputEvent::Pointer { x: 0.5, y: 0.25, buttons: 0 }.encode();
-    let expected = [
-        control(b"quic control"),
-        Frame::new(Channel::Video, video.clone()).unwrap(),
-        Frame::new(Channel::Audio, audio.clone()).unwrap(),
-        Frame::new(Channel::Input, pointer.clone()).unwrap(),
-        Frame::new(Channel::Input, pointer.clone()).unwrap(),
-    ];
-
-    connected.send(control(b"quic control")).await.unwrap();
-    connected.send(Frame::new(Channel::Video, video).unwrap()).await.unwrap();
-    connected.send(Frame::new(Channel::Audio, audio).unwrap()).await.unwrap();
-    connected.send(Frame::new(Channel::Input, pointer.clone()).unwrap()).await.unwrap();
-    connected.send(Frame::new(Channel::Input, pointer).unwrap()).await.unwrap();
-
+    let pointer = Frame::new(Channel::Input, InputEvent::Pointer { x: 0.5, y: 0.25, buttons: 0 }.encode()).unwrap();
+    let from_client = [control(b"quic control"), pointer.clone(), pointer.clone()];
+    for frame in &from_client {
+        connected.send(frame.clone()).await.unwrap();
+    }
     let mut received = Vec::new();
-    for _ in &expected {
+    for _ in &from_client {
         received.push(accepted.recv().await.unwrap());
     }
-    for frame in &expected {
-        assert!(received.contains(frame), "missing {frame:?}");
+    assert_eq!(received.iter().filter(|frame| **frame == pointer).count(), 2);
+    assert!(received.contains(&from_client[0]));
+
+    let from_host = [picture(true, 0, 3000), Frame::new(Channel::Audio, vec![7u8; 32]).unwrap(), control(b"reply")];
+    for frame in &from_host {
+        accepted.send(frame.clone()).await.unwrap();
     }
+    let mut received = Vec::new();
+    for _ in &from_host {
+        received.push(after_bottle(&mut connected).await);
+    }
+    for frame in &from_host {
+        assert!(received.contains(frame), "missing a {:?} frame", frame.channel);
+    }
+}
+
+#[tokio::test]
+async fn quic_carrier_hands_video_on_in_sequence_order() {
+    let (_listener, accepted, mut connected) = quic_pair().await;
+    // A long keyframe, then short pictures whose streams finish before its own does.
+    let pictures = [picture(true, 0, 3 << 20), picture(false, 1, 200), picture(false, 2, 200), picture(false, 3, 200)];
+    for frame in &pictures {
+        accepted.send(frame.clone()).await.unwrap();
+    }
+    for expected in &pictures {
+        let frame = after_bottle(&mut connected).await;
+        assert_eq!(keyframe_and_sequence(&frame.payload), keyframe_and_sequence(&expected.payload));
+        assert_eq!(&frame, expected);
+    }
+    let sender = accepted.sender();
+    for _ in 0..100 {
+        if sender.video_backlog() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(sender.video_backlog(), 0);
+}
+
+#[tokio::test]
+async fn quic_carrier_takes_each_end_s_datagrams_only() {
+    // Audio is the host's to send: from a client it ends the connection.
+    let (_listener, mut accepted, connected) = quic_pair().await;
+    connected.send(Frame::new(Channel::Audio, vec![7u8; 32]).unwrap()).await.unwrap();
+    let refused = accepted.recv().await.unwrap_err();
+    assert!(refused.is_protocol_error(), "{refused}");
+    assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Audio))), "{refused}");
 }
 
 #[tokio::test]

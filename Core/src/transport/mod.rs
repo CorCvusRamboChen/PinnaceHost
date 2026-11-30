@@ -1,23 +1,26 @@
 //! Section 2: the carriers. Either carrier gives the same `Connection`: send frames by channel, receive frames. The
 //! connection answers pings itself, sends one after 15 idle seconds, and reports the peer dead after 45 seconds
-//! without a frame.
+//! without anything from it; in the `session` phase the times are 2 and 6 seconds.
 
 mod quic;
 mod stream;
 
-use std::io;
+use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::wire::{self, BOTTLE, Channel, DEAD_AFTER, Frame, FrameDecoder, PING_AFTER, PREAMBLE};
+use crate::wire::{
+    self, BOTTLE, Channel, DEAD_AFTER, Frame, FrameDecoder, PING_AFTER, PREAMBLE, Peer, SESSION_DEAD_AFTER,
+    SESSION_PING_AFTER,
+};
 
 pub use quic::connect_quic;
 pub use stream::{accept_stream, connect_stream, connect_tcp};
@@ -25,8 +28,11 @@ pub use stream::{accept_stream, connect_stream, connect_tcp};
 pub const PORT: u16 = 5988;
 /// How long a client waits for QUIC before it settles for the stream carrier.
 pub const QUIC_HEAD_START: Duration = Duration::from_millis(300);
+/// How long a `Listener` gives a client's TLS handshake and preamble (section 6, limits).
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const QUEUE: usize = 64;
-const READ_CHUNK: usize = 16 * 1024;
+/// The room a reader keeps in its buffer for each read.
+const READ_AHEAD: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -48,10 +54,8 @@ pub enum Error {
     QuicConfig(String),
     #[error("a {0}-byte datagram is over the limit")]
     DatagramTooLarge(usize),
-    #[error("a video stream carried a {0:?} frame")]
-    UnexpectedChannel(Channel),
-    #[error("no frame from the peer for {} seconds", DEAD_AFTER.as_secs())]
-    Dead,
+    #[error("nothing from the peer for {} seconds", .0.as_secs())]
+    Dead(Duration),
     #[error("the connection is closed")]
     Closed,
     #[error("neither carrier connected; quic: {quic}; stream: {stream}")]
@@ -61,7 +65,7 @@ pub enum Error {
 impl Error {
     /// Whether the peer broke the protocol, as opposed to the path or the connection going away.
     pub fn is_protocol_error(&self) -> bool {
-        matches!(self, Error::Wire(_) | Error::UnexpectedChannel(_))
+        matches!(self, Error::Wire(_))
     }
 }
 
@@ -77,7 +81,7 @@ pub struct Connection {
     peer_key: String,
     sender: Sender,
     frames: mpsc::Receiver<Result<Frame, Error>>,
-    received: Arc<Stamp>,
+    link: Arc<Link>,
     _tasks: Tasks,
 }
 
@@ -91,6 +95,11 @@ impl Connection {
         &self.peer_key
     }
 
+    /// Which end the peer is: a `Listener`'s connections hear from clients, a `connect`'s from a host.
+    pub fn peer(&self) -> Peer {
+        self.link.peer
+    }
+
     /// A handle other tasks can send with while this one receives.
     pub fn sender(&self) -> Sender {
         self.sender.clone()
@@ -100,16 +109,33 @@ impl Connection {
         self.sender.send(frame).await
     }
 
+    /// A host calls this as it lets the client in, before it sends `hello`: the client's control messages may be
+    /// `wire::MAX_CLIENT_CONTROL` long from here on, where before they were held to `wire::MAX_ADMISSION_CONTROL`.
+    /// Changes nothing on a client's connection.
+    pub fn admit(&self) {
+        self.link.admitted.store(true, Ordering::Relaxed);
+    }
+
+    /// Either end calls this as the `session` phase begins, with `sessionReady`: pings go out after
+    /// `wire::SESSION_PING_AFTER` and the peer is dead after `wire::SESSION_DEAD_AFTER`, counted from now.
+    pub fn enter_session(&self) {
+        self.link.in_session.store(true, Ordering::Relaxed);
+        self.link.received.touch();
+        self.link.phase_changed.notify_one();
+    }
+
     /// The next frame from the peer, whichever stream or datagram it came by. Pings are answered and not returned;
-    /// pongs are. After an error the connection is done.
+    /// pongs are. A video packet sent in parts comes joined, and on QUIC video comes in `sequence` order. After an
+    /// error the connection is done.
     pub async fn recv(&mut self) -> Result<Frame, Error> {
         loop {
-            let deadline = self.received.last() + DEAD_AFTER;
+            let dead_after = self.link.dead_after();
+            let deadline = self.link.received.last() + dead_after;
             tokio::select! {
                 frame = self.frames.recv() => return frame.unwrap_or(Err(Error::Closed)),
                 () = tokio::time::sleep_until(deadline.into()) => {
-                    if self.received.last().elapsed() >= DEAD_AFTER {
-                        return Err(Error::Dead);
+                    if self.link.received.last().elapsed() >= dead_after {
+                        return Err(Error::Dead(dead_after));
                     }
                 }
             }
@@ -124,7 +150,7 @@ pub struct Sender {
 
 struct SenderInner {
     route: Route,
-    sent: Arc<Stamp>,
+    link: Arc<Link>,
 }
 
 enum Route {
@@ -133,18 +159,71 @@ enum Route {
 }
 
 impl Sender {
-    fn new(route: Route) -> Self {
-        Sender { inner: Arc::new(SenderInner { route, sent: Stamp::new() }) }
+    fn new(route: Route, link: Arc<Link>) -> Self {
+        Sender { inner: Arc::new(SenderInner { route, link }) }
     }
 
-    /// Sends `frame` the way its channel goes on this carrier. On QUIC, video takes a stream of its own, audio a
-    /// datagram, and a pointer event that holds the buttons of the one before it a datagram.
+    /// Sends `frame` the way its channel goes on this carrier. On the stream carrier a long video packet goes out in
+    /// parts, with other channels' frames between them. On QUIC, video takes a stream of its own, audio a datagram,
+    /// and a pointer event that holds the buttons of the one before it a datagram.
     pub async fn send(&self, frame: Frame) -> Result<(), Error> {
-        self.inner.sent.touch();
+        self.inner.link.sent.touch();
         match &self.inner.route {
             Route::Stream(queues) => queues.send(frame).await,
             Route::Quic(route) => route.send(frame).await,
         }
+    }
+
+    /// The bytes of video handed to `send` that haven't gone out yet. An encoder skips pictures while this is large,
+    /// rather than queue them: what the client sees stays current.
+    pub fn video_backlog(&self) -> usize {
+        self.inner.link.video_backlog.load(Ordering::Relaxed)
+    }
+
+    /// Answers `ping`. A pong still waiting to go out gives way to this one, so a peer that pings without reading
+    /// never has more than one waiting.
+    fn pong(&self, ping: &Frame) {
+        self.inner.link.sent.touch();
+        match &self.inner.route {
+            Route::Stream(queues) => queues.pong(Frame::pong(ping)),
+            Route::Quic(route) => route.pong(Frame::pong(ping)),
+        }
+    }
+}
+
+/// What a connection's handles and tasks share.
+struct Link {
+    /// The other end.
+    peer: Peer,
+    sent: Stamp,
+    /// When bytes last came from the peer, so a long frame still arriving is not silence.
+    received: Stamp,
+    admitted: AtomicBool,
+    in_session: AtomicBool,
+    /// Wakes the keepalive when the session begins, since how long it waits changes.
+    phase_changed: Notify,
+    video_backlog: AtomicUsize,
+}
+
+impl Link {
+    fn new(peer: Peer) -> Arc<Self> {
+        Arc::new(Link {
+            peer,
+            sent: Stamp::new(),
+            received: Stamp::new(),
+            admitted: AtomicBool::new(false),
+            in_session: AtomicBool::new(false),
+            phase_changed: Notify::new(),
+            video_backlog: AtomicUsize::new(0),
+        })
+    }
+
+    fn ping_after(&self) -> Duration {
+        if self.in_session.load(Ordering::Relaxed) { SESSION_PING_AFTER } else { PING_AFTER }
+    }
+
+    fn dead_after(&self) -> Duration {
+        if self.in_session.load(Ordering::Relaxed) { SESSION_DEAD_AFTER } else { DEAD_AFTER }
     }
 }
 
@@ -155,8 +234,8 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn new() -> Arc<Self> {
-        Arc::new(Stamp { base: Instant::now(), millis: AtomicU64::new(0) })
+    fn new() -> Self {
+        Stamp { base: Instant::now(), millis: AtomicU64::new(0) }
     }
 
     fn touch(&self) {
@@ -190,18 +269,23 @@ fn connection(
     peer_key: String,
     sender: Sender,
     frames: mpsc::Receiver<Result<Frame, Error>>,
-    received: Arc<Stamp>,
     mut tasks: Tasks,
 ) -> Connection {
     tasks.handles.push(tokio::spawn(keepalive(sender.clone())));
-    Connection { carrier, peer_key, sender, frames, received, _tasks: tasks }
+    let link = sender.inner.link.clone();
+    Connection { carrier, peer_key, sender, frames, link, _tasks: tasks }
 }
 
 async fn keepalive(sender: Sender) {
+    let link = &sender.inner.link;
     let mut count = 0u64;
     loop {
-        tokio::time::sleep_until((sender.inner.sent.last() + PING_AFTER).into()).await;
-        if sender.inner.sent.last().elapsed() < PING_AFTER {
+        let after = link.ping_after();
+        tokio::select! {
+            () = tokio::time::sleep_until((link.sent.last() + after).into()) => {}
+            () = link.phase_changed.notified() => continue,
+        }
+        if link.sent.last().elapsed() < after {
             continue;
         }
         count += 1;
@@ -211,33 +295,31 @@ async fn keepalive(sender: Sender) {
     }
 }
 
-/// Reads frames off a control stream until it fails, answering pings. Returns why it stopped.
+/// Reads the peer's frames off a control stream until it fails, answering pings. Returns why it stopped.
 async fn read_frames<R: AsyncRead + Unpin>(
     mut reader: R,
     sender: &Sender,
     frames: &mpsc::Sender<Result<Frame, Error>>,
-    received: &Stamp,
 ) -> Error {
-    let mut decoder = FrameDecoder::default();
-    let mut chunk = vec![0u8; READ_CHUNK];
+    let link = &sender.inner.link;
+    let mut decoder = FrameDecoder::new(link.peer);
     loop {
-        let count = match reader.read(&mut chunk).await {
+        match reader.read_buf(decoder.read_buffer(READ_AHEAD)).await {
             Ok(0) => return Error::Closed,
-            Ok(count) => count,
+            Ok(_) => link.received.touch(),
             Err(error) => return Error::Io(error),
-        };
-        decoder.push(&chunk[..count]);
+        }
         loop {
+            if link.admitted.load(Ordering::Relaxed) {
+                decoder.admit();
+            }
             let frame = match decoder.next_frame() {
                 Ok(Some(frame)) => frame,
                 Ok(None) => break,
                 Err(error) => return Error::Wire(error),
             };
-            received.touch();
             if frame.channel == Channel::Ping {
-                if let Err(error) = sender.send(Frame::pong(&frame)).await {
-                    return error;
-                }
+                sender.pong(&frame);
                 continue;
             }
             if frames.send(Ok(frame)).await.is_err() {
@@ -245,6 +327,21 @@ async fn read_frames<R: AsyncRead + Unpin>(
             }
         }
     }
+}
+
+/// Writes `frame`'s header and payload without joining them first; a writer that takes both at once gets both.
+async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &Frame) -> io::Result<()> {
+    let (header, payload) = frame.wire();
+    let mut slices = [IoSlice::new(&header), IoSlice::new(&payload)];
+    let mut left = &mut slices[..];
+    while !left.is_empty() {
+        let written = writer.write_vectored(left).await?;
+        if written == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        IoSlice::advance_slices(&mut left, written);
+    }
+    Ok(())
 }
 
 /// The client's side of section 3: it speaks first.
@@ -340,18 +437,21 @@ impl Listener {
         self.address
     }
 
-    /// The next client past TLS and the preamble, by either carrier. Clients that fail either are dropped.
+    /// The next client past TLS and the preamble, by either carrier. Clients that fail either, or take longer than
+    /// `HANDSHAKE_TIMEOUT`, are dropped.
     pub async fn accept(&mut self) -> Option<Connection> {
         self.connections.recv().await
     }
 }
 
-/// Runs a host's handshake for one client, giving up after `DEAD_AFTER`, and hands the connection on.
-async fn admit<F>(handshake: F, connections: mpsc::Sender<Connection>)
+/// Runs a host's handshake for one client, giving up after `HANDSHAKE_TIMEOUT`, and hands the connection on. The
+/// other limits of section 6 are the session layer's, which knows whom it let in: at most 32 connections not yet let
+/// in, 4 from one address, and 5 minutes to be let in.
+async fn take_in<F>(handshake: F, connections: mpsc::Sender<Connection>)
 where
     F: Future<Output = Result<Connection, Error>>,
 {
-    if let Ok(Ok(connection)) = tokio::time::timeout(DEAD_AFTER, handshake).await {
+    if let Ok(Ok(connection)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
         let _ = connections.send(connection).await;
     }
 }

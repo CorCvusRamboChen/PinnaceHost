@@ -47,6 +47,25 @@ struct PairingLimiter {
     for id in ["key:" + key, "source:" + source] { strikes[id] = nil }
   }
 
+  /// How long an approved phone with `key` still has to wait before it may try to unlock the screen. A phone the Mac
+  /// let in gave the password once, so a slip or two costs it nothing: the wait starts with the third wrong one in a
+  /// row, and grows as a new phone's does. Without it, whoever holds such a phone could try passwords as fast as the
+  /// Mac checks them.
+  func unlockWaitLeft(key: String, now: ContinuousClock.Instant = .now) -> Duration {
+    guard let strike = strikes["unlock:" + key], strike.count >= Self.freeUnlockSlips else { return .zero }
+    return max(Self.wait(strike.count - Self.freeUnlockSlips + 1) - (now - strike.last), .zero)
+  }
+
+  mutating func unlockFailed(key: String, now: ContinuousClock.Instant = .now) {
+    strikes["unlock:" + key] = ((strikes["unlock:" + key]?.count ?? 0) + 1, now)
+  }
+
+  mutating func unlockSucceeded(key: String) {
+    strikes["unlock:" + key] = nil
+  }
+
+  static let freeUnlockSlips = 3
+
   /// For one phone or address: 10 seconds after the first strike, doubling each time up to an hour.
   private static func wait(_ count: Int) -> Duration {
     .seconds(min(10 << min(count - 1, 9), 3600))

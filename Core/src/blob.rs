@@ -12,6 +12,8 @@ pub enum Error {
     KeyNotUtf8,
     #[error("blob key of {0} bytes is longer than 65535")]
     KeyTooLong(usize),
+    #[error("blob key is not what a {0:?} blob takes")]
+    BadKey(BlobKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +71,15 @@ impl Blob {
             return Err(Error::Truncated);
         }
         let key = String::from_utf8(bytes.split_to(key_len).to_vec()).map_err(|_| Error::KeyNotUtf8)?;
+        let fits = match kind {
+            // One form only: "+5" and "007" parse too.
+            BlobKind::WindowThumbnail => key.parse::<u32>().is_ok_and(|id| id.to_string() == key),
+            BlobKind::Preview => key.is_empty(),
+            BlobKind::AppIcon | BlobKind::TouchBarPreview => true,
+        };
+        if !fits {
+            return Err(Error::BadKey(kind));
+        }
         Ok(Blob { kind, key, data: bytes })
     }
 }
@@ -104,6 +115,10 @@ mod tests {
         assert_eq!(Blob::decode(Bytes::from_static(&[0x01, 0x00, 0x05, b'a'])), Err(Error::Truncated));
         assert_eq!(Blob::decode(Bytes::from_static(&[0x05, 0x00, 0x00])), Err(Error::UnknownKind(5)));
         assert_eq!(Blob::decode(Bytes::from_static(&[0x02, 0x00, 0x01, 0xFF])), Err(Error::KeyNotUtf8));
+        let bad_key = |kind, key: &[u8]| Blob::decode(Bytes::from([&[kind, 0, key.len() as u8][..], key].concat()));
+        assert_eq!(bad_key(0x02, b"007"), Err(Error::BadKey(BlobKind::WindowThumbnail)));
+        assert_eq!(bad_key(0x02, b"+5"), Err(Error::BadKey(BlobKind::WindowThumbnail)));
+        assert_eq!(bad_key(0x03, b"a"), Err(Error::BadKey(BlobKind::Preview)));
         let long = Blob { kind: BlobKind::AppIcon, key: "a".repeat(65536), data: Bytes::new() };
         assert_eq!(long.encode(), Err(Error::KeyTooLong(65536)));
     }

@@ -1,5 +1,5 @@
 /// What the phone's launcher shows: the Mac's open windows, the apps in its Dock, then every app that can be opened.
-/// Icons and window thumbnails follow as separate `appIcon` and `windowThumbnail` messages, so the list appears at once.
+/// Icons and window thumbnails follow as `appIcon` and `windowThumbnail` blobs, so the list appears at once.
 public struct LauncherContents: Codable, Hashable, Sendable {
   /// Front to back.
   public var windows: [LauncherWindow]
@@ -17,12 +17,16 @@ public struct LauncherContents: Codable, Hashable, Sendable {
     self.apps = apps
     self.notice = notice
   }
+
+  enum CodingKeys: Int, CodingKey {
+    case windows, dock, apps, notice
+  }
 }
 
 public struct LauncherWindow: Codable, Hashable, Sendable, Identifiable {
   /// The CGWindowID.
   public var id: UInt32
-  public var processIdentifier: Int32
+  public var pid: Int32
   public var title: String
   public var appName: String
   /// The owning app's bundle path, which keys its icon.
@@ -32,15 +36,19 @@ public struct LauncherWindow: Codable, Hashable, Sendable, Identifiable {
   public var height: Double
 
   public init(
-    id: UInt32, processIdentifier: Int32, title: String, appName: String, appPath: String?, width: Double, height: Double
+    id: UInt32, pid: Int32, title: String, appName: String, appPath: String?, width: Double, height: Double
   ) {
     self.id = id
-    self.processIdentifier = processIdentifier
+    self.pid = pid
     self.title = title
     self.appName = appName
     self.appPath = appPath
     self.width = width
     self.height = height
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case id, pid, title, appName, appPath, width, height
   }
 }
 
@@ -63,5 +71,9 @@ public struct LauncherApp: Codable, Hashable, Sendable, Identifiable {
     self.fileName = fileName
     self.isRunning = isRunning
     self.badge = badge
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case path, name, fileName, isRunning, badge
   }
 }

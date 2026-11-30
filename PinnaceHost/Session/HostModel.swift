@@ -143,7 +143,7 @@ final class HostModel {
     if stage == nil {
       let making = stageMaking ?? Task {
         defer { stageMaking = nil }
-        if let spareDisplay, spareDisplay.highDynamicRange == options.highDynamicRange {
+        if let spareDisplay, spareDisplay.highDynamicRange == options.hdr {
           self.spareDisplay = nil
           // A display made roomier for its last window starts the session at the phone's scale.
           if spareDisplay.geometry != options.display || spareDisplay.pointScale != 1 {
@@ -155,7 +155,7 @@ final class HostModel {
         // A spare of the other dynamic range, the phone's HDR setting changed since, goes first.
         spareDisplay = nil
         windows.stageWillBeMade()
-        stage = await VirtualDisplay(options.display, highDynamicRange: options.highDynamicRange)
+        stage = await VirtualDisplay(options.display, highDynamicRange: options.hdr)
       }
       stageMaking = making
       await making.value
@@ -197,7 +197,7 @@ final class HostModel {
 
   private func announceController() {
     viewers.keys.forEach { id in
-      relayServer?.send(.controller(controller: controller(seenBy: id), showsWindow: windows.showsWindow), to: id)
+      relayServer?.send(.controller(controller(seenBy: id), showsWindow: windows.showsWindow), to: id)
     }
   }
 
@@ -212,7 +212,7 @@ final class HostModel {
     relayServer?.send(response, to: controller)
   }
 
-  func resize(session id: UUID, to geometry: DisplayGeometry) async {
+  func resize(session id: UUID, to geometry: DisplaySize) async {
     guard id == controller, let stage else { return }
     await stage.resize(to: geometry)
     // Turning the phone gives the display its own scale back, which the window may not fit.
@@ -325,8 +325,12 @@ final class HostModel {
         reply(.closeFailed(message: error.description))
       }
     case .unlock(let password):
-      // Checked first, so a wrong password is never typed and the lock screen doesn't shake at the Mac.
-      guard await LocalMac.isLoginPassword(password) else { return reply(.unlockFailed(reason: .wrongPassword)) }
+      // Checked first, so a wrong password is never typed and the lock screen doesn't shake at the Mac, and only as
+      // often as a new phone's is.
+      guard let key = viewers[id]?.key, let isRight = await trust?.unlockPassword(password, isRightFrom: key) else {
+        return reply(.unlockFailed(reason: .tooManyAttempts))
+      }
+      guard isRight else { return reply(.unlockFailed(reason: .wrongPassword)) }
       guard await ScreenLock.unlock(typing: password) else { return reply(.unlockFailed(reason: .stillLocked)) }
       // Also when it wasn't locked any more, which no notification would tell.
       reply(.screenUnlocked)
@@ -367,10 +371,11 @@ final class HostModel {
         capabilities: { [weak self] key in
           // A device coming back, as after a dropped connection, takes over from itself without being asked.
           let operating = self?.controller.flatMap { self?.viewers[$0] }
-          return HostCapabilities(
+          return HostInfo(
             computerName: LocalMac.name, platform: .macos,
             features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio],
-            controller: operating?.key == key ? nil : operating?.name
+            controller: operating?.key == key ? nil : operating?.name,
+            locked: ScreenLock.isLocked ? await LocalMac.user() : nil
           )
         },
         onBeginSession: { [weak self] id, options, role, key in

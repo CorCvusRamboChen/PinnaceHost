@@ -73,6 +73,7 @@ public enum InputEvent: Hashable, Sendable {
       let y = try reader.float()
       let buttons = try reader.unsigned(UInt8.self)
       try reader.finish()
+      guard buttons & ~0b111 == 0 else { throw .malformed(.input) }
       self = .pointer(x: x, y: y, buttons: buttons)
     case 2:
       let x = try reader.float()

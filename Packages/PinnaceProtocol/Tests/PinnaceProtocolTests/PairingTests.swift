@@ -1,5 +1,5 @@
 import Foundation
-import PinnaceProtocol
+@testable import PinnaceProtocol
 import Testing
 
 private let hostKey = String(repeating: "ab", count: 32)
@@ -28,16 +28,21 @@ private let phoneKey = String(repeating: "cd", count: 32)
   #expect(schedule.current(at: start.addingTimeInterval(95)).until == start.addingTimeInterval(120))
 }
 
-@Test func scheduleGracesTheCodeJustReplacedForAMoment() {
+/// The code the Mac shows is the one an attempt is checked against, including just after the change: a phone that
+/// types what is on the Mac's screen must pass, and a code shown before the change must not.
+@Test func exchangeChecksTheCodeTheMacShowsJustAfterAChange() {
   let start = Date(timeIntervalSinceReferenceDate: 1_000)
-  var schedule = Pairing.CodeSchedule(secret: Pairing.random(), now: start)
-  let old = schedule.current(at: start).code
-  #expect(schedule.begin(owner: "a", at: start.addingTimeInterval(32)) == .check(code: old))
-  schedule.succeed(owner: "a", at: start.addingTimeInterval(32))
-
-  var later = Pairing.CodeSchedule(secret: Pairing.random(), now: start)
-  let fresh = later.current(at: start.addingTimeInterval(34)).code
-  #expect(later.begin(owner: "a", at: start.addingTimeInterval(34)) == .check(code: fresh))
+  var schedule = Pairing.CodeSchedule(secret: Data(repeating: 7, count: 32), now: start)
+  let previous = schedule.current(at: start).code
+  let attempt = start.addingTimeInterval(31)
+  let shown = schedule.current(at: attempt).code
+  #expect(shown != previous)
+  guard case .check(let checked) = schedule.begin(owner: "a", at: attempt) else {
+    Issue.record("not started"); return
+  }
+  #expect(checked == shown)
+  #expect(passkeyExchangePasses(phoneCode: shown, hostCode: checked))
+  #expect(!passkeyExchangePasses(phoneCode: previous, hostCode: checked))
 }
 
 @Test func scheduleTakesOneAttemptASecondAndOneAtATime() {
@@ -60,7 +65,7 @@ private let phoneKey = String(repeating: "cd", count: 32)
   schedule.fail(owner: "a", at: start.addingTimeInterval(0.1))
   let next = schedule.current(at: start.addingTimeInterval(0.1))
   #expect(schedule.index == 1)
-  // A fresh code gets its whole time, and the used one is never graced.
+  // A fresh code gets its whole time.
   #expect(abs(next.until.timeIntervalSince(start) - 30.1) < 0.001)
   #expect(schedule.begin(owner: "a", at: start.addingTimeInterval(1.5)) == .check(code: next.code))
 }
@@ -88,31 +93,34 @@ private let phoneKey = String(repeating: "cd", count: 32)
   #expect(schedule.failures == 1)
 }
 
-@Test func passkeyRoundsPassOnlyWithTheSameCode() {
-  func run(phoneCode: String, hostCode: String) -> Bool {
-    for round in 0..<Passkey.rounds {
-      let phoneNonce = Pairing.random(count: 16)
-      let hostNonce = Pairing.random(count: 16)
-      let phoneBit = Passkey.bit(round, of: phoneCode)!
-      let hostBit = Passkey.bit(round, of: hostCode)!
-      let phoneCommitment = Passkey.commitment(
-        role: .phone, ownKey: phoneKey, peerKey: hostKey, round: round, nonce: phoneNonce, bit: phoneBit
-      )
-      let hostCommitment = Passkey.commitment(
-        role: .host, ownKey: hostKey, peerKey: phoneKey, round: round, nonce: hostNonce, bit: hostBit
-      )
-      guard Passkey.opens(
-        phoneCommitment, by: .phone, ownKey: hostKey, peerKey: phoneKey, round: round, nonce: phoneNonce, bit: hostBit
-      ) else { return false }
-      guard Passkey.opens(
-        hostCommitment, by: .host, ownKey: phoneKey, peerKey: hostKey, round: round, nonce: hostNonce, bit: phoneBit
-      ) else { return false }
-    }
-    return true
+/// Runs `Passkey`'s rounds for the phone's code and the Mac's, each end checking the other's bit, and says whether
+/// every round opened.
+private func passkeyExchangePasses(phoneCode: String, hostCode: String) -> Bool {
+  for round in 0..<Passkey.rounds {
+    let phoneNonce = Pairing.random(count: 16)
+    let hostNonce = Pairing.random(count: 16)
+    let phoneBit = Passkey.bit(round, of: phoneCode)!
+    let hostBit = Passkey.bit(round, of: hostCode)!
+    let phoneCommitment = Passkey.commitment(
+      role: .phone, ownKey: phoneKey, peerKey: hostKey, round: round, nonce: phoneNonce, bit: phoneBit
+    )
+    let hostCommitment = Passkey.commitment(
+      role: .host, ownKey: hostKey, peerKey: phoneKey, round: round, nonce: hostNonce, bit: hostBit
+    )
+    guard Passkey.opens(
+      phoneCommitment, by: .phone, ownKey: hostKey, peerKey: phoneKey, round: round, nonce: phoneNonce, bit: hostBit
+    ) else { return false }
+    guard Passkey.opens(
+      hostCommitment, by: .host, ownKey: phoneKey, peerKey: hostKey, round: round, nonce: hostNonce, bit: phoneBit
+    ) else { return false }
   }
-  #expect(run(phoneCode: "042917", hostCode: "042917"))
-  #expect(!run(phoneCode: "042916", hostCode: "042917"))
-  #expect(!run(phoneCode: "999999", hostCode: "042917"))
+  return true
+}
+
+@Test func passkeyRoundsPassOnlyWithTheSameCode() {
+  #expect(passkeyExchangePasses(phoneCode: "042917", hostCode: "042917"))
+  #expect(!passkeyExchangePasses(phoneCode: "042916", hostCode: "042917"))
+  #expect(!passkeyExchangePasses(phoneCode: "999999", hostCode: "042917"))
 }
 
 @Test func passkeyCommitmentIsTiedToRoundRoleAndKeys() {
@@ -137,7 +145,7 @@ private let phoneKey = String(repeating: "cd", count: 32)
     .authenticate(password: "pw", deviceName: "iPhone"), .requestPairing, .fetchPreview,
   ]
   for request in requests {
-    #expect(try JSONDecoder().decode(ControlRequest.self, from: JSONEncoder().encode(request)) == request)
+    #expect(try CBORDecoder().decode(ControlRequest.self, from: CBOREncoder().encode(request)) == request)
   }
   let responses: [ControlResponse] = [
     .pairingRequired, .passwordRequired(user: MacUser(name: "Ann", picture: Data([8]), computerName: "苹果盒子")),
@@ -147,6 +155,6 @@ private let phoneKey = String(repeating: "cd", count: 32)
     .authenticationFailed(reason: .tooManyAttempts), .authenticationFailed(reason: .pairingClosed), .passwordRejected,
   ]
   for response in responses {
-    #expect(try JSONDecoder().decode(ControlResponse.self, from: JSONEncoder().encode(response)) == response)
+    #expect(try CBORDecoder().decode(ControlResponse.self, from: CBOREncoder().encode(response)) == response)
   }
 }

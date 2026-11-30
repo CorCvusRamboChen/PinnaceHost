@@ -1,41 +1,51 @@
 import Foundation
 
-/// One encoded HEVC picture: `[flags: u8][sentAt: u64 BE][NAL units, each after its u32 BE length]`. A keyframe
-/// carries the VPS, SPS and PPS before its picture.
+/// One encoded picture: `[flags: u8][sequence: u32 BE][sentAt: u64 BE][NAL units, each after its u32 BE length]`.
+/// A keyframe carries its parameter sets before its picture.
 public struct VideoPacket: Sendable, Equatable {
-  public var isKeyframe: Bool
+  public var keyframe: Bool
+  /// 0 for the session's first packet and one more for each after it, wrapping. A stream delivers packets in this
+  /// order anyway; over QUIC, where each takes its own stream, it is how the phone puts them back in order.
+  public var sequence: UInt32
   /// The host's clock when the picture left the encoder, in microseconds. The phone compares arrivals against it to
   /// see a queue build up; the two clocks need not agree.
   public var sentAt: UInt64
   public var nalUnits: Data
 
-  public init(isKeyframe: Bool, sentAt: UInt64, nalUnits: Data) {
-    self.isKeyframe = isKeyframe
+  public init(keyframe: Bool, sequence: UInt32, sentAt: UInt64, nalUnits: Data) {
+    self.keyframe = keyframe
+    self.sequence = sequence
     self.sentAt = sentAt
     self.nalUnits = nalUnits
   }
 
-  public init?(_ payload: Data) {
-    guard payload.count > 9 else { return nil }
-    let bytes = [UInt8](payload.prefix(9))
-    isKeyframe = bytes[0] & 1 != 0
-    sentAt = bytes[1...].reduce(0) { $0 << 8 | UInt64($1) }
-    nalUnits = payload.dropFirst(9)
+  /// Reads a packet, failing unless one or more NAL units, none empty, fill it exactly.
+  public init(_ payload: Data) throws(WireError) {
+    var reader = WireReader(payload, channel: .video)
+    keyframe = try reader.unsigned(UInt8.self) & 1 != 0
+    sequence = try reader.unsigned(UInt32.self)
+    sentAt = try reader.unsigned(UInt64.self)
+    repeat {
+      let length = Int(try reader.unsigned(UInt32.self))
+      guard length > 0 else { throw .malformed(.video) }
+      try reader.skip(length)
+    } while !reader.isAtEnd
+    nalUnits = payload.dropFirst(13)
   }
 
   public func encode() -> Data {
-    var data = Data([isKeyframe ? 1 : 0])
-    Swift.withUnsafeBytes(of: sentAt.bigEndian) { data.append(contentsOf: $0) }
+    var data = Data([keyframe ? 1 : 0])
+    data.appendBigEndian(sequence)
+    data.appendBigEndian(sentAt)
     return data + nalUnits
   }
 
-  /// The NAL units without their lengths.
+  /// The NAL units without their lengths, as a decoded packet has checked they parse.
   public var units: [Data] {
     var units: [Data] = []
     var index = nalUnits.startIndex
-    while index + 4 <= nalUnits.endIndex {
+    while index < nalUnits.endIndex {
       let length = nalUnits[index..<(index + 4)].reduce(0) { $0 << 8 | Int($1) }
-      guard length > 0, index + 4 + length <= nalUnits.endIndex else { break }
       units.append(Data(nalUnits[(index + 4)..<(index + 4 + length)]))
       index += 4 + length
     }

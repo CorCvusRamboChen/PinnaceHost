@@ -44,9 +44,9 @@ public final class TouchBarReader: @unchecked Sendable {
     switch error {
     case .success:
       let elements = (raw as? [AXUIElement] ?? []).shownBars.map(\.touchBarElement)
-      return TouchBarSnapshot(bundleIdentifier: bundleIdentifier, elements: elements)
+      return TouchBarSnapshot(bundleID: bundleIdentifier, elements: elements)
     case .noValue, .attributeUnsupported:
-      return TouchBarSnapshot(bundleIdentifier: bundleIdentifier, elements: [])
+      return TouchBarSnapshot(bundleID: bundleIdentifier, elements: [])
     case .apiDisabled:
       throw .notTrusted
     default:

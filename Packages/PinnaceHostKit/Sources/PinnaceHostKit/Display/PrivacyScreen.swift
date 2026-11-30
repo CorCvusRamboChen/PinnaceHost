@@ -92,10 +92,10 @@ private struct Cover: View {
       Image(systemName: "iphone.gen3.radiowaves.left.and.right")
         .font(.system(size: 64, weight: .light))
         .foregroundStyle(.white.opacity(0.85))
-      Text("这台 Mac 正在由 iPhone 远程使用")
+      Text("这台 Mac 正在由其他设备远程使用")
         .font(.title.weight(.semibold))
         .foregroundStyle(.white)
-      Text("为保护隐私，屏幕内容已隐藏。iPhone 断开连接后自动恢复。")
+      Text("屏幕内容已隐藏，断开连接后将恢复。")
         .font(.body)
         .foregroundStyle(.white.opacity(0.6))
     }

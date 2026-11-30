@@ -15,7 +15,7 @@ final class RelayServer {
   struct SessionStart: Sendable {
     var displayID: CGDirectDisplayID
     var menuBarHeight: Int
-    var display: DisplayGeometry
+    var display: DisplaySize
     /// The display shows HDR, which a phone that shows HDR is then sent.
     var highDynamicRange: Bool
     var controller: Controller
@@ -26,22 +26,24 @@ final class RelayServer {
   private let queue = DispatchQueue(label: "PinnaceHost.relay.listener")
   private let trust: DeviceTrust
   /// What the host tells the client with `key`.
-  private let capabilities: @MainActor @Sendable (String) -> HostCapabilities
+  private let capabilities: @MainActor @Sendable (String) async -> HostInfo
   /// Begins a session with a role, for the client with the key given.
   private let onBeginSession: @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart
   /// Resizes the display; `displayResized(to:)` tells every session.
-  private let onResize: @MainActor (UUID, DisplayGeometry) async -> Void
+  private let onResize: @MainActor (UUID, DisplaySize) async -> Void
   private let onEndSession: @MainActor (UUID) async -> Void
   private let onInput: @MainActor (UUID, RelayInput) async -> Void
   private let onControl: @MainActor (UUID, ControlRequest, Reply) async -> Void
   private let onStateChange: (UInt16?, String?) -> Void
   private var sessions: [UUID: RelaySession] = [:]
+  /// The connections not let in yet, oldest first, and where each came from: see `accept(_:)`.
+  private var unadmitted: [(id: UUID, source: String)] = []
 
   init(
     trust: DeviceTrust,
-    capabilities: @escaping @MainActor @Sendable (String) -> HostCapabilities,
+    capabilities: @escaping @MainActor @Sendable (String) async -> HostInfo,
     onBeginSession: @escaping @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart,
-    onResize: @escaping @MainActor (UUID, DisplayGeometry) async -> Void,
+    onResize: @escaping @MainActor (UUID, DisplaySize) async -> Void,
     onEndSession: @escaping @MainActor (UUID) async -> Void,
     onInput: @escaping @MainActor (UUID, RelayInput) async -> Void,
     onControl: @escaping @MainActor (UUID, ControlRequest, Reply) async -> Void,
@@ -137,7 +139,7 @@ final class RelayServer {
   }
 
   /// Tells every stream, and every client, the display's new size.
-  func displayResized(to geometry: DisplayGeometry) {
+  func displayResized(to geometry: DisplaySize) {
     sessions.values.forEach { $0.displayResized(to: geometry) }
   }
 
@@ -147,6 +149,17 @@ final class RelayServer {
     let source: String
     if case .hostPort(let host, _) = incoming.endpoint { source = "\(host)" } else { source = "\(incoming.endpoint)" }
     log.info("Accepted relay connection \(id.uuidString, privacy: .public) from \(source, privacy: .public)")
+    // Anyone who reaches the port can open connections, so those not let in are few, and the oldest makes room for a
+    // new one: a phone this Mac knows is let in at once and is never the one closed (`Host/Protocol/v1.md`, section 6).
+    let fromSource = unadmitted.filter { $0.source == source }
+    let crowded = fromSource.count >= Relay.maxUnadmittedPerSource ? fromSource.first
+      : unadmitted.count >= Relay.maxUnadmitted ? unadmitted.first : nil
+    if let crowded {
+      log.notice("Closing unadmitted connection \(crowded.id.uuidString, privacy: .public) to make room")
+      sessions[crowded.id]?.cancel()
+      unadmitted.removeAll { $0.id == crowded.id }
+    }
+    unadmitted.append((id, source))
     let session = RelaySession(
       id: id,
       client: incoming,
@@ -161,9 +174,13 @@ final class RelayServer {
       onResize: { [weak self] geometry in await self?.onResize(id, geometry) },
       onInput: { [weak self] input in await self?.onInput(id, input) },
       onControl: { [weak self] request, reply in await self?.onControl(id, request, reply) },
+      onAdmitted: { [weak self] in
+        Task { @MainActor [weak self] in self?.unadmitted.removeAll { $0.id == id } }
+      },
       onFinished: { [weak self] started in
         Task { @MainActor [weak self] in
           guard let self else { return }
+          self.unadmitted.removeAll { $0.id == id }
           self.sessions.removeValue(forKey: id)
           if started { await self.onEndSession(id) }
         }

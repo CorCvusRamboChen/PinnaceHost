@@ -15,6 +15,9 @@ import Foundation
 /// won't use that code again.
 public enum Passkey {
   public static let rounds = 20
+  /// How long the random value in a commitment is, and the commitment itself.
+  public static let nonceLength = 16
+  public static let commitmentLength = 32
 
   public enum Role: UInt8, Sendable {
     case phone = 1
@@ -41,12 +44,13 @@ public enum Passkey {
   }
 
   /// Whether the other end's `nonce` opens its `commitment` to `bit`. `ownKey` and `peerKey` are as this end sees them,
-  /// and `role` is the other end's.
+  /// and `role` is the other end's. A commitment or a nonce of another length than theirs opens nothing.
   public static func opens(
     _ commitment: Data, by role: Role, ownKey: String, peerKey: String, round: Int, nonce: Data, bit: UInt8
   ) -> Bool {
+    guard commitment.count == commitmentLength, nonce.count == nonceLength else { return false }
     // The committer's own key is this end's peer.
     let expected = Self.commitment(role: role, ownKey: peerKey, peerKey: ownKey, round: round, nonce: nonce, bit: bit)
-    return expected.count == commitment.count && zip(expected, commitment).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    return zip(expected, commitment).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
   }
 }

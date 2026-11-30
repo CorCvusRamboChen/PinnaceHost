@@ -1,5 +1,7 @@
+import Foundation
+
 /// What the host tells a client about itself when the client connects.
-public struct HostCapabilities: Codable, Hashable, Sendable {
+public struct HostInfo: Codable, Hashable, Sendable {
   /// The Mac's name, as in its Sharing settings, such as "Ann's MacBook Pro"; what a phone calls it unless its person
   /// named it.
   public var computerName: String
@@ -10,25 +12,36 @@ public struct HostCapabilities: Codable, Hashable, Sendable {
   /// `beginSession`: watch, or take over. Nil when no device operates it, or the one that does is this same device, as
   /// after a dropped connection.
   public var controller: String?
+  /// Whose password unlocks the Mac's screen, while it is locked, so the phone can ask for it before the display is
+  /// made, and its list can say so without connecting. Nil when unlocked. Changes from here on come as `screenLocked`
+  /// and `screenUnlocked`, once the session is ready.
+  public var locked: MacUser?
 
-  public init(computerName: String, platform: HostPlatform, features: [HostFeature], controller: String?) {
+  public init(
+    computerName: String, platform: HostPlatform, features: [HostFeature], controller: String?, locked: MacUser?
+  ) {
     self.computerName = computerName
     self.platform = platform
     self.features = features
     self.controller = controller
+    self.locked = locked
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case computerName, platform, features, controller, locked
   }
 }
 
-public enum HostPlatform: String, Codable, Hashable, Sendable {
+public enum HostPlatform: Int, Codable, Hashable, Sendable {
   case macos, windows, linux
 }
 
-public enum HostFeature: String, Codable, Hashable, Sendable {
+public enum HostFeature: Int, Codable, Hashable, Sendable {
   case launcher, menuBar, touchBar, textInput, unlock, audio
 }
 
 /// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.
-public enum SessionRole: String, Codable, Hashable, Sendable {
+public enum SessionRole: Int, Codable, Hashable, Sendable {
   /// Operates the Mac, taking over from the session that did.
   case control
   /// Watches; pointer, keys, launches, presses and unlocking are ignored until it sends `takeControl`.
@@ -36,107 +49,92 @@ public enum SessionRole: String, Codable, Hashable, Sendable {
 }
 
 /// A video codec a session may use, as `SessionOptions.videoCodecs` lists them and `sessionReady` names the one chosen.
-public enum VideoCodec: String, Codable, Hashable, Sendable {
+public enum VideoCodec: Int, Codable, Hashable, Sendable {
   /// H.265 Main or Main 10.
   case hevc
   /// H.264 High, for hosts without an HEVC encoder.
   case h264
 }
 
-public enum AudioCodec: String, Codable, Hashable, Sendable {
-  case aacELD = "aac-eld"
+public enum AudioCodec: Int, Codable, Hashable, Sendable {
+  case aacELD
   case opus
 }
 
-/// Which session operates the Mac, as one session sees it. Wire form: `"you"` or `"nobody"`, or `{"other":{"name":…}}`.
-public enum Controller: Hashable, Sendable {
+/// Which session operates the Mac, as one session sees it.
+public enum Controller: Codable, Hashable, Sendable {
   case you
   /// Another device, by the name it paired with.
   case other(name: String)
   /// None does: the one that did left. Any session may `takeControl`.
   case nobody
-}
 
-extension Controller: Codable {
-  /// The object form, synthesized so it reads exactly as the spec writes it.
-  private enum Named: Codable {
-    case other(name: String)
-  }
-
-  public init(from decoder: any Decoder) throws {
-    let container = try decoder.singleValueContainer()
-    if let word = try? container.decode(String.self) {
-      switch word {
-      case "you": self = .you
-      case "nobody": self = .nobody
-      default: throw DecodingError.dataCorruptedError(in: container, debugDescription: "未知的控制方：\(word)")
-      }
-      return
-    }
-    guard case .other(let name) = try container.decode(Named.self) else { preconditionFailure("Named has one case") }
-    self = .other(name: name)
-  }
-
-  public func encode(to encoder: any Encoder) throws {
-    var container = encoder.singleValueContainer()
-    switch self {
-    case .you: try container.encode("you")
-    case .nobody: try container.encode("nobody")
-    case .other(let name): try container.encode(Named.other(name: name))
-    }
-  }
+  private enum CodingKeys: Int, CodingKey { case you, other, nobody }
+  private enum OtherCodingKeys: Int, CodingKey { case name }
 }
 
 /// A client's choices for one session. The host always covers its own displays while a session runs.
 public struct SessionOptions: Codable, Hashable, Sendable {
   /// The display the host makes for the phone.
-  public var display: DisplayGeometry
-  /// The most the video may use, in bits per second. The host starts well below it and climbs while the network keeps
-  /// up.
+  public var display: DisplaySize
+  /// The bitrate the host aims for, in bits per second: it climbs there as fast as the network shows room, and never
+  /// above.
   public var maxBitrate: Int
   /// The phone decodes 4:4:4 video in hardware, so the host may send it once the bitrate allows.
-  public var decodesFullChroma: Bool
+  public var fullChroma: Bool
   /// The phone's screen shows HDR, so the host sends HDR10 video: what the Mac shows brighter than white stays so.
-  public var highDynamicRange: Bool
+  public var hdr: Bool
   /// The most frames a second the video may have; nil leaves it to the host, which sends up to 60.
-  public var maxFrameRate: Int?
+  public var maxFPS: Int?
   /// The host sends only what the picture needs rather than all the bitrate allows: text stops getting sharper once it
-  /// looks right, and a picture changing all over, as a video does, gets 30 frames a second instead of 60.
+  /// looks right, and a still screen gets one sharper pass rather than three.
   public var fitsContent: Bool
   /// Video codecs the phone decodes, most preferred first.
   public var videoCodecs: [VideoCodec]
   /// Audio codecs the phone decodes, most preferred first.
   public var audioCodecs: [AudioCodec]
+  /// The host sends the Mac's sound. Off, it sends none, so a muted phone doesn't pay for sound it throws away.
+  public var audio: Bool
 
   public init(
-    display: DisplayGeometry,
+    display: DisplaySize,
     maxBitrate: Int,
-    decodesFullChroma: Bool,
-    highDynamicRange: Bool,
-    maxFrameRate: Int?,
+    fullChroma: Bool,
+    hdr: Bool,
+    maxFPS: Int?,
     fitsContent: Bool,
     videoCodecs: [VideoCodec],
-    audioCodecs: [AudioCodec]
+    audioCodecs: [AudioCodec],
+    audio: Bool
   ) {
     self.display = display
     self.maxBitrate = maxBitrate
-    self.decodesFullChroma = decodesFullChroma
-    self.highDynamicRange = highDynamicRange
-    self.maxFrameRate = maxFrameRate
+    self.fullChroma = fullChroma
+    self.hdr = hdr
+    self.maxFPS = maxFPS
     self.fitsContent = fitsContent
     self.videoCodecs = videoCodecs
     self.audioCodecs = audioCodecs
+    self.audio = audio
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case display, maxBitrate, fullChroma, hdr, maxFPS, fitsContent, videoCodecs, audioCodecs, audio
   }
 }
 
 /// A display in pixels. The host's displays are HiDPI, so half that in points.
-public struct DisplayGeometry: Codable, Hashable, Sendable {
-  public var pixelWidth: Int
-  public var pixelHeight: Int
+public struct DisplaySize: Codable, Hashable, Sendable {
+  public var width: Int
+  public var height: Int
 
-  public init(pixelWidth: Int, pixelHeight: Int) {
-    self.pixelWidth = pixelWidth
-    self.pixelHeight = pixelHeight
+  public init(width: Int, height: Int) {
+    self.width = width
+    self.height = height
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case width, height
   }
 }
 
@@ -144,26 +142,31 @@ public struct DisplayGeometry: Codable, Hashable, Sendable {
 public struct StreamQuality: Codable, Hashable, Sendable {
   /// The encoder's target, in bits per second.
   public var bitrate: Int
-  public var framesPerSecond: Int
+  public var fps: Int
   /// 4:4:4, every pixel's own color, which keeps colored text sharp; otherwise 4:2:0.
   public var fullChroma: Bool
   /// The video's size as a fraction of the display's; the phone stretches it back.
   public var scale: Double
   /// HDR10: 10-bit Display P3 with the PQ transfer function; otherwise 8-bit SDR.
-  public var highDynamicRange: Bool
+  public var hdr: Bool
 
-  public init(bitrate: Int, framesPerSecond: Int, fullChroma: Bool, scale: Double, highDynamicRange: Bool) {
+  public init(bitrate: Int, fps: Int, fullChroma: Bool, scale: Double, hdr: Bool) {
     self.bitrate = bitrate
-    self.framesPerSecond = framesPerSecond
+    self.fps = fps
     self.fullChroma = fullChroma
     self.scale = scale
-    self.highDynamicRange = highDynamicRange
+    self.hdr = hdr
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case bitrate, fps, fullChroma, scale, hdr
   }
 }
 
-/// How video arrived over one reporting interval.
-public struct ReceiverReport: Codable, Hashable, Sendable {
-  public var receivedBytes: Int
+/// How video arrived over one reporting interval, as the phone sends it on `RelayChannel.report`: 24 bytes, `bytes`
+/// as u64, `milliseconds` and `queueDelay` as u32, then `capacity` as u64, 0 when nil (`Host/Protocol/v1.md`, section 5.3).
+public struct ReceiverReport: Hashable, Sendable {
+  public var bytes: Int
   public var milliseconds: Int
   /// How much later than the quickest recent frame the quickest frame of the interval arrived, in milliseconds: the
   /// network's delay beyond the quickest it has been. A frame late on its own, held up by Wi-Fi or by the frame before
@@ -173,10 +176,30 @@ public struct ReceiverReport: Codable, Hashable, Sendable {
   /// arrive once they had started. Nil without a frame large enough to tell.
   public var capacity: Int?
 
-  public init(receivedBytes: Int, milliseconds: Int, queueDelay: Int, capacity: Int?) {
-    self.receivedBytes = receivedBytes
+  public init(bytes: Int, milliseconds: Int, queueDelay: Int, capacity: Int?) {
+    self.bytes = bytes
     self.milliseconds = milliseconds
     self.queueDelay = queueDelay
     self.capacity = capacity
+  }
+
+  /// Reads a report's payload, failing unless it is exactly the 24 bytes.
+  public init(_ payload: Data) throws(WireError) {
+    var reader = WireReader(payload, channel: .report)
+    bytes = Int(clamping: try reader.unsigned(UInt64.self))
+    milliseconds = Int(try reader.unsigned(UInt32.self))
+    queueDelay = Int(try reader.unsigned(UInt32.self))
+    let capacity = try reader.unsigned(UInt64.self)
+    self.capacity = capacity == 0 ? nil : Int(clamping: capacity)
+    try reader.finish()
+  }
+
+  public func encode() -> Data {
+    var data = Data()
+    data.appendBigEndian(UInt64(clamping: bytes))
+    data.appendBigEndian(UInt32(clamping: milliseconds))
+    data.appendBigEndian(UInt32(clamping: queueDelay))
+    data.appendBigEndian(UInt64(clamping: capacity ?? 0))
+    return data
   }
 }

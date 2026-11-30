@@ -34,6 +34,17 @@ public enum Pairing {
     return String(format: "%06llu", value)
   }
 
+  /// The most UTF-8 bytes of a `deviceName`: about fifteen Chinese characters, or a long English name.
+  public static let maxDeviceNameBytes = 48
+
+  /// `name` as a `deviceName` goes over the wire: without control characters, and shortened to
+  /// `maxDeviceNameBytes`. A host shows the name before it knows anything of the phone, and refuses any other.
+  public static func deviceName(_ name: String) -> String {
+    var fitted = String(String.UnicodeScalarView(name.unicodeScalars.filter { $0.properties.generalCategory != .control }))
+    while fitted.utf8.count > maxDeviceNameBytes { fitted.removeLast() }
+    return fitted
+  }
+
   /// `042917` as `042 917`, for showing.
   public static func formatted(_ code: String) -> String {
     guard code.count == 6 else { return code }
@@ -51,13 +62,12 @@ public enum Pairing {
   }
 
   /// Which code the Mac shows when, and which attempts may check one, for one pairing window. A code shows for
-  /// `interval`, like an authenticator app's; an attempt that starts within `grace` of the change is checked against
-  /// the code before, which the person was most likely typing. Attempts start at most once every `minimumGap`, one at
-  /// a time, and after `maxFailures` failed ones no code may be tried in this window. Every attempt uses its code up,
-  /// passed, wrong or abandoned: the Mac moves to a new one at once, so no code is ever checked twice.
+  /// `interval`, like an authenticator app's, and an attempt is checked against the code showing when it starts.
+  /// Attempts start at most once every `minimumGap`, one at a time, and after `maxFailures` failed ones no code may be
+  /// tried in this window. Every attempt uses its code up, passed, wrong or abandoned: the Mac moves to a new one at
+  /// once, so no code is ever checked twice.
   public struct CodeSchedule: Sendable {
     public static let interval: TimeInterval = 30
-    public static let grace: TimeInterval = 3
     public static let minimumGap: TimeInterval = 1
     public static let maxFailures = 5
     /// How long an attempt may take; one still running by then counts as failed when the next one asks.
@@ -77,9 +87,6 @@ public enum Pairing {
     public private(set) var index: UInt64 = 0
     /// When it began to show.
     public private(set) var shownAt: Date
-    /// The code shown before, while an attempt may still be checked against it: only after it changed with time,
-    /// never after it was used up.
-    private var previousIndex: UInt64?
     private var lastStart: Date?
     private var running: (owner: String, startedAt: Date)?
     public private(set) var failures = 0
@@ -105,9 +112,8 @@ public enum Pairing {
       if running != nil { return .tooSoon }
       if let lastStart, now.timeIntervalSince(lastStart) < Self.minimumGap { return .tooSoon }
       lastStart = now
-      let graced = previousIndex.flatMap { now.timeIntervalSince(shownAt) < Self.grace ? $0 : nil }
       running = (owner, now)
-      return .check(code: Pairing.code(secret: secret, index: graced ?? index))
+      return .check(code: Pairing.code(secret: secret, index: index))
     }
 
     /// Ends `owner`'s attempt as failed, wrong or abandoned, and moves to a new code. Returns whether no more attempts
@@ -133,20 +139,18 @@ public enum Pairing {
     private mutating func useUp(at now: Date) {
       advance(to: now)
       index += 1
-      previousIndex = nil
       shownAt = now
     }
 
     private mutating func advance(to now: Date) {
-      (index, shownAt, previousIndex) = advanced(to: now)
+      (index, shownAt) = advanced(to: now)
     }
 
-    private func advanced(to now: Date) -> (index: UInt64, shownAt: Date, previous: UInt64?) {
+    private func advanced(to now: Date) -> (index: UInt64, shownAt: Date) {
       let elapsed = now.timeIntervalSince(shownAt)
-      guard elapsed >= Self.interval else { return (index, shownAt, previousIndex) }
+      guard elapsed >= Self.interval else { return (index, shownAt) }
       let steps = UInt64((elapsed / Self.interval).rounded(.down))
-      // Only the code that showed until the last change is graced.
-      return (index + steps, shownAt.addingTimeInterval(Double(steps) * Self.interval), index + steps - 1)
+      return (index + steps, shownAt.addingTimeInterval(Double(steps) * Self.interval))
     }
   }
 }

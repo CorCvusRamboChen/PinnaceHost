@@ -1,7 +1,7 @@
 import Foundation
 
 /// An attachment, sent on the blob channel as `[kind: u8][key: u16 length, UTF-8][data]` (`Host/Protocol/v1.md`,
-/// section 8). Large and sent once, so they stay off the JSON control channel.
+/// section 8). Large and sent once, so they stay off the control channel.
 public enum Blob: Hashable, Sendable {
   /// An app's icon as PNG, keyed by its bundle path.
   case appIcon(path: String, png: Data)
@@ -37,7 +37,8 @@ public enum Blob: Hashable, Sendable {
     case 1:
       self = .appIcon(path: key, png: data)
     case 2:
-      guard let id = UInt32(key) else { throw .malformed(.blob) }
+      // One form only: `UInt32("+5")` and `UInt32("007")` would read too.
+      guard let id = UInt32(key), String(id) == key else { throw .malformed(.blob) }
       self = .windowThumbnail(id: id, jpeg: data)
     case 3:
       guard key.isEmpty else { throw .malformed(.blob) }

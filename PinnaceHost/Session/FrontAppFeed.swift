@@ -93,10 +93,10 @@ final class FrontAppFeed {
       switch request {
       case .fetchMenuBar:
         guard let app = target ?? NSWorkspace.shared.frontmostApplication else { return nil }
-        return .menuBar(menuBar: try await menuBar(of: app))
+        return .menuBar(try await menuBar(of: app))
       case .fetchMenu(let processIdentifier, let index):
         let items = try await menuReader.items(ofMenu: index, in: processIdentifier)
-        return .menu(processIdentifier: processIdentifier, index: index, items: items)
+        return .menu(pid: processIdentifier, index: index, items: items)
       case .pressMenuItem(let processIdentifier, let path):
         try await menuReader.press(path, in: processIdentifier)
         return nil
@@ -118,8 +118,8 @@ final class FrontAppFeed {
     previews.forEach(broadcast.blob)
     // An app without a readable menu bar still replaces the old one, so the phone never presses into the previous app.
     let menuBar = (try? await menuBar(of: app))
-      ?? MenuBar(processIdentifier: app.processIdentifier, appName: app.localizedName, titles: [])
-    broadcast(.menuBar(menuBar: menuBar))
+      ?? MenuBar(pid: app.processIdentifier, appName: app.localizedName, titles: [])
+    broadcast(.menuBar(menuBar))
   }
 
   /// Sends the phone the Touch Bar again, with a fresh preview, once the frontmost app's titles stop changing: a browser
@@ -151,14 +151,14 @@ final class FrontAppFeed {
       ? titles.compactMap { title in tabPreviews[title].map { (title, $0) } }
       : [captured].compactMap { $0 }
     return (
-      .touchBar(processIdentifier: app.processIdentifier, snapshot: snapshot),
+      .touchBar(pid: app.processIdentifier, snapshot: snapshot),
       previews.map { Blob.touchBarPreview(title: $0.0, jpeg: $0.1) }
     )
   }
 
   /// Reads `app`'s Touch Bar for the phone, empty when it can't be read.
   private func readTouchBar(of app: NSRunningApplication) async -> TouchBarSnapshot {
-    let empty = TouchBarSnapshot(bundleIdentifier: app.bundleIdentifier, elements: [])
+    let empty = TouchBarSnapshot(bundleID: app.bundleIdentifier, elements: [])
     guard let touchBarReader else { return empty }
     do throws(TouchBarReadError) {
       return try await touchBarReader.snapshot(of: app.processIdentifier, bundleIdentifier: app.bundleIdentifier)
@@ -170,7 +170,7 @@ final class FrontAppFeed {
 
   private func menuBar(of app: NSRunningApplication) async throws(MenuBarError) -> MenuBar {
     MenuBar(
-      processIdentifier: app.processIdentifier,
+      pid: app.processIdentifier,
       appName: app.localizedName,
       titles: try await menuReader.titles(of: app.processIdentifier)
     )

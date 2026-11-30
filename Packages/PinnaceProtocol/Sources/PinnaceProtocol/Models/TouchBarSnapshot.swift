@@ -2,12 +2,16 @@ import CoreGraphics
 
 /// The Touch Bar an app currently shows, as read from its accessibility tree.
 public struct TouchBarSnapshot: Codable, Hashable, Sendable {
-  public var bundleIdentifier: String?
+  public var bundleID: String?
   public var elements: [TouchBarElement]
 
-  public init(bundleIdentifier: String?, elements: [TouchBarElement]) {
-    self.bundleIdentifier = bundleIdentifier
+  public init(bundleID: String?, elements: [TouchBarElement]) {
+    self.bundleID = bundleID
     self.elements = elements
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case bundleID, elements
   }
 }
 
@@ -53,7 +57,7 @@ public struct TouchBarElement: Hashable, Sendable {
 }
 
 extension TouchBarElement: Codable {
-  private enum CodingKeys: String, CodingKey {
+  private enum CodingKeys: Int, CodingKey {
     case role, title, label, value, symbol, isPressable, isEnabled, isSelected, frame, children
   }
 

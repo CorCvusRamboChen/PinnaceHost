@@ -35,6 +35,12 @@ struct WireReader {
     return string
   }
 
+  var isAtEnd: Bool { offset == bytes.count }
+
+  mutating func skip(_ count: Int) throws(WireError) {
+    _ = try take(count)
+  }
+
   /// Everything not read yet.
   mutating func rest() -> [UInt8] {
     defer { offset = bytes.count }
@@ -43,7 +49,7 @@ struct WireReader {
 
   /// Fails unless every byte was read.
   mutating func finish() throws(WireError) {
-    guard offset == bytes.count else { throw .malformed(channel) }
+    guard isAtEnd else { throw .malformed(channel) }
   }
 
   private mutating func take(_ count: Int) throws(WireError) -> ArraySlice<UInt8> {

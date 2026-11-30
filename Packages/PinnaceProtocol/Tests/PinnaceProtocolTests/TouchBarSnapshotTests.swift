@@ -1,11 +1,11 @@
 import CoreGraphics
 import Foundation
-import PinnaceProtocol
+@testable import PinnaceProtocol
 import Testing
 
-@Test func `snapshot survives a JSON round trip`() throws {
+@Test func `snapshot survives a CBOR round trip`() throws {
   let snapshot = TouchBarSnapshot(
-    bundleIdentifier: "com.apple.Music",
+    bundleID: "com.apple.Music",
     elements: [
       TouchBarElement(
         role: "AXFunctionRowTopLevelElement",
@@ -19,6 +19,6 @@ import Testing
       )
     ]
   )
-  let decoded = try JSONDecoder().decode(TouchBarSnapshot.self, from: JSONEncoder().encode(snapshot))
+  let decoded = try CBORDecoder().decode(TouchBarSnapshot.self, from: CBOREncoder().encode(snapshot))
   #expect(decoded == snapshot)
 }

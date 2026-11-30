@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import PinnaceProtocol
+@testable import PinnaceProtocol
 import Testing
 
 /// The shared vectors, `Host/Protocol/vectors/v1.json`: one encoded example of each wire form in `v1.md`, which the Rust
@@ -27,7 +27,7 @@ private let vectorsFile = URL(filePath: #filePath)
 
   for frame in stored.frames {
     let raw = try bytes(frame.frame)
-    var parser = RelayFrameParser()
+    var parser = RelayFrameParser(from: ["input", "report"].contains(frame.channel) ? .client : .host)
     parser.append(Relay.preamble + raw)
     let decoded = try #require(try parser.next())
     #expect(String(describing: decoded.channel) == frame.channel)
@@ -35,15 +35,26 @@ private let vectorsFile = URL(filePath: #filePath)
   }
 
   for message in stored.messages {
-    let json = Data(message.json.utf8)
+    let cbor = try bytes(message.cbor)
     switch message.direction {
     case "request":
-      #expect(try canonical(ControlRequest.decode(json)) == message.json)
+      #expect(try CBOREncoder().encode(ControlRequest.decode(cbor)) == cbor)
     case "response":
-      #expect(try canonical(ControlResponse.decode(json)) == message.json)
+      #expect(try CBOREncoder().encode(ControlResponse.decode(cbor)) == cbor)
     default:
       Issue.record("unknown direction \(message.direction)")
     }
+  }
+
+  // Deflate output differs between implementations, so a deflated frame is checked by what it inflates to.
+  for deflated in stored.deflated {
+    let raw = try bytes(deflated.frame)
+    let payload = try bytes(deflated.payload)
+    #expect(raw[0] == RelayChannel.control.rawValue | Relay.deflateFlag)
+    var parser = RelayFrameParser(from: .host)
+    parser.append(Relay.preamble + raw)
+    #expect(try parser.next() == RelayFrame(channel: .control, payload: payload))
+    _ = try ControlResponse.decode(payload)
   }
 
   for input in stored.inputs {
@@ -56,7 +67,7 @@ private let vectorsFile = URL(filePath: #filePath)
   }
   for packet in stored.videoPackets {
     let payload = try bytes(packet.payload)
-    #expect(try #require(VideoPacket(payload)).encode() == payload)
+    #expect(try VideoPacket(payload).encode() == payload)
   }
 
   for identity in stored.identities {
@@ -87,7 +98,12 @@ private struct Vectors: Codable, Equatable {
 
   struct Message: Codable, Equatable {
     var direction: String
-    var json: String
+    var cbor: String
+  }
+
+  struct Deflated: Codable, Equatable {
+    var frame: String
+    var payload: String
   }
 
   struct Payload: Codable, Equatable {
@@ -124,6 +140,7 @@ private struct Vectors: Codable, Equatable {
   var preamble: String
   var frames: [Frame]
   var messages: [Message]
+  var deflated: [Deflated]
   var inputs: [Payload]
   var blobs: [Payload]
   var videoPackets: [Payload]
@@ -140,43 +157,57 @@ private struct Vectors: Codable, Equatable {
     let point = try P256.Signing.PrivateKey(rawRepresentation: Data((1...32).map { UInt8($0) }))
       .publicKey.x963Representation
     let keyframe = VideoPacket(
-      isKeyframe: true, sentAt: 0x0102_0304_0506_0708,
+      keyframe: true, sequence: 0x0A0B_0C0D, sentAt: 0x0102_0304_0506_0708,
       nalUnits: nalUnit(Data([0x40, 0x01, 0x0C])) + nalUnit(Data([0x26, 0x01, 0xAF, 0x09]))
     )
-    let delta = VideoPacket(isKeyframe: false, sentAt: 42, nalUnits: nalUnit(Data([0x02, 0x01, 0xD0])))
+    let delta = VideoPacket(keyframe: false, sequence: 0x0A0B_0C0E, sentAt: 42, nalUnits: nalUnit(Data([0x02, 0x01, 0xD0])))
 
     let frames: [RelayFrame] = [
-      RelayFrame(channel: .control, payload: Data(try canonical(ControlResponse.hello(capabilities: HostCapabilities(
-        computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil
-      ))).utf8)),
+      RelayFrame(channel: .control, payload: try CBOREncoder().encode(ControlResponse.hello(host: HostInfo(
+        computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil,
+        locked: MacUser(name: "Ann", picture: nil, computerName: "Studio")
+      )))),
       RelayFrame(channel: .video, payload: keyframe.encode()),
       RelayFrame(channel: .audio, payload: Data(repeating: 0x7A, count: 12)),
       RelayFrame(channel: .input, payload: InputEvent.key(keysym: Keysym.commandLeft, down: true).encode()),
       RelayFrame(channel: .blob, payload: Blob.preview(jpeg: Data([0xFF, 0xD8, 0xFF])).encode()),
       RelayFrame(channel: .ping, payload: Data([0, 0, 0, 0, 0, 0, 0, 1])),
       RelayFrame(channel: .pong, payload: Data([0, 0, 0, 0, 0, 0, 0, 1])),
+      RelayFrame(channel: .report, payload: ReceiverReport(
+        bytes: 120_000, milliseconds: 250, queueDelay: 4, capacity: 180_000_000
+      ).encode()),
+      RelayFrame(channel: .videoPart, payload: Data(repeating: 0x5A, count: 6)),
       RelayFrame(channel: .bottle, payload: Data(Relay.bottleText.utf8)),
     ]
 
     let requests: [ControlRequest] = [
       .takeControl,
       .beginSession(options: SessionOptions(
-        display: DisplayGeometry(pixelWidth: 1180, pixelHeight: 2556), maxBitrate: 20_000_000,
-        decodesFullChroma: true, highDynamicRange: false, maxFrameRate: nil, fitsContent: true,
-        videoCodecs: [.hevc, .h264], audioCodecs: [.aacELD, .opus]
+        display: DisplaySize(width: 1180, height: 2556), maxBitrate: 20_000_000,
+        fullChroma: true, hdr: false, maxFPS: nil, fitsContent: true,
+        videoCodecs: [.hevc, .h264], audioCodecs: [.aacELD, .opus], audio: true
       ), role: .control),
       .passkeyCommit(round: 0, commitment: Data(repeating: 0xAB, count: 32)),
       .unlock(password: "pw"),
+      .setAudio(on: false),
     ]
     let responses: [ControlResponse] = [
-      .sessionReady(display: DisplayGeometry(pixelWidth: 1180, pixelHeight: 2556), videoCodec: .hevc, audioCodec: .aacELD),
+      .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacELD),
       .textInputFocus(state: nil),
-      .controller(controller: .other(name: "iPad"), showsWindow: false),
+      .controller(.other(name: "iPad"), showsWindow: false),
       .screenLocked(user: MacUser(name: "Ann", picture: nil, computerName: "Studio")),
       .unlockFailed(reason: .wrongPassword),
+      .unlockFailed(reason: .tooManyAttempts),
     ]
-    let messages = try requests.map { Message(direction: "request", json: try canonical($0)) }
-      + responses.map { Message(direction: "response", json: try canonical($0)) }
+    let messages = try requests.map { Message(direction: "request", cbor: hex(try CBOREncoder().encode($0))) }
+      + responses.map { Message(direction: "response", cbor: hex(try CBOREncoder().encode($0))) }
+    let launcher = try CBOREncoder().encode(ControlResponse.launcher(contents: LauncherContents(
+      windows: [],
+      dock: [],
+      apps: ["Calendar", "Mail", "Maps", "Music", "Notes", "Photos", "Reminders", "Safari"].map {
+        LauncherApp(path: "/System/Applications/\($0).app", name: $0, fileName: $0, isRunning: false)
+      }
+    )))
 
     let inputs: [InputEvent] = [
       .pointer(x: 0.25, y: 1, buttons: PointerButtons.left.rawValue),
@@ -208,6 +239,7 @@ private struct Vectors: Codable, Equatable {
       preamble: hex(Relay.preamble),
       frames: frames.map { Frame(channel: String(describing: $0.channel), frame: hex($0.encode())) },
       messages: messages,
+      deflated: [Deflated(frame: hex(RelayFrame(channel: .control, payload: launcher).encode()), payload: hex(launcher))],
       inputs: inputs.map { Payload(payload: hex($0.encode())) },
       blobs: blobs.map { Payload(payload: hex($0.encode())) },
       videoPackets: [keyframe, delta].map { Payload(payload: hex($0.encode())) },
@@ -226,12 +258,6 @@ private func nalUnit(_ unit: Data) -> Data {
   withUnsafeBytes(of: UInt32(unit.count).bigEndian) { data.append(contentsOf: $0) }
   data.append(unit)
   return data
-}
-
-private func canonical(_ value: some Encodable) throws -> String {
-  let encoder = JSONEncoder()
-  encoder.outputFormatting = .sortedKeys
-  return String(decoding: try encoder.encode(value), as: UTF8.self)
 }
 
 private func hex(_ data: Data) -> String {

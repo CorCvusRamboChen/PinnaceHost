@@ -4,7 +4,7 @@ import Foundation
 /// The devices on one iCloud account that run Pinnace, kept in the account's private CloudKit database. Devices listed
 /// there trust each other without asking: only the account's owner can write to it, and only apps signed by the team
 /// that owns the container can read it.
-public struct DeviceDirectory: Sendable {
+public actor DeviceDirectory {
   public enum Role: String, Sendable {
     case host, client
   }
@@ -28,21 +28,28 @@ public struct DeviceDirectory: Sendable {
 
   private static let zone = CKRecordZone.ID(zoneName: "Devices")
   private let database: CKDatabase
+  /// This device as it was last listed, so it is written again only when something about it changed.
+  private var published: Entry?
 
   /// `containerIdentifier` has to be among the app's entitlements, or CloudKit ends the app.
   public init(containerIdentifier: String) {
     database = CKContainer(identifier: containerIdentifier).privateCloudDatabase
   }
 
-  /// Lists this device as `own`, then returns every device listed, `own` included.
+  /// Lists this device as `own`, then returns every device listed, `own` included. `own` is written the first time
+  /// and when it changed since, as a Mac's addresses do on another network: any other look only reads, so a run of
+  /// them, as unknown phones connecting cause at a Mac, costs one request each.
   public func sync(publishing own: Entry) async throws -> [Entry] {
-    // Saving a zone that exists already changes nothing, so a new account and a known one take the same path.
-    _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: Self.zone)], deleting: [])
-    let record = CKRecord(recordType: "Device", recordID: CKRecord.ID(recordName: own.key, zoneID: Self.zone))
-    record["role"] = own.role.rawValue
-    record["name"] = own.name
-    record["addresses"] = own.addresses
-    _ = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys)
+    if own != published {
+      // Saving a zone that exists already changes nothing, so a new account and a known one take the same path.
+      _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: Self.zone)], deleting: [])
+      let record = CKRecord(recordType: "Device", recordID: CKRecord.ID(recordName: own.key, zoneID: Self.zone))
+      record["role"] = own.role.rawValue
+      record["name"] = own.name
+      record["addresses"] = own.addresses
+      _ = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys)
+      published = own
+    }
     var entries: [Entry] = []
     var token: CKServerChangeToken?
     var moreComing = true

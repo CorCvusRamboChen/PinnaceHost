@@ -12,14 +12,17 @@ private let log = Logger.host("ScreenStreamer")
 /// HEVC, and follows the network with the bitrate.
 ///
 /// The bitrate is what the link is believed to carry, not what the picture needs now, so a sudden scroll is sent as
-/// sharp as the link allows. It starts at the most the phone allows: the first keyframe, large as it is, shows how fast
-/// the link really is, and the bitrate goes straight there. It holds while the screen is still, drops in one step to the
-/// link's measured speed once frames queue, and rises whenever a large frame, such as a still screen's sharper passes,
-/// shows room. The frame rate follows the bitrate; the video's size and chroma only step down once it has stayed low. For a phone with an HDR screen the video is HDR10, 10-bit Display P3 with PQ, as
-/// ScreenCaptureKit's canonical HDR capture gives it. Everything runs on `queue`, the session's own, which callers
-/// must be on too.
+/// sharp as the link allows. The phone's most is the target: the phone sets it to its level's ceiling on a network
+/// whose data costs nothing, and to its floor on a metered one. The bitrate starts at `startBitrate` or that most, if
+/// lower, and climbs straight to what the first large frames show the link carries, so a LAN reaches the ceiling within
+/// a second without the first frames swamping a slower link. It holds while the screen is still, drops in one step to
+/// the link's measured speed once frames queue, and climbs back whenever a large frame or steady motion shows room. The
+/// frame rate follows the bitrate; the video's size and chroma only step down once it has stayed low. For a phone with
+/// an HDR screen the video is HDR10, 10-bit Display P3 with PQ, as ScreenCaptureKit's canonical HDR capture gives it.
+/// Everything runs on `queue`, the session's own, which callers must be on too.
 public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   private static let minimumBitrate = 400_000
+  private static let startBitrate = 20_000_000
 
   private let displayID: CGDirectDisplayID
   /// The menu bar at the display's top, which the stream leaves out; see `VirtualDisplay.menuBarHeight`. The strip at
@@ -33,16 +36,13 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var stream: SCStream?
   /// `stop()` was called, maybe before the capture had started.
   private var isStopped = false
-  private var geometry: DisplayGeometry
+  private var geometry: DisplaySize
   private var maxBitrate: Int
   /// The most frames a second the phone wants, at most the capture's 60.
   private let maxFrameRate: Int
   /// Send only what the picture needs; see `SessionOptions.fitsContent`.
   private var fitsContent: Bool
-  /// The picture has been using all the bitrate allows, as a video or a game does, so it gets 30 frames a second, each
-  /// with twice the bits, rather than 60. Text and scrolling need far less and keep 60.
-  private var busy = false
-  /// The video sent since `start`, which tells whether the picture needs all the bitrate.
+  /// The video sent since `start`, for the log.
   private var sent = (start: ContinuousClock.now, bytes: 0)
   /// The phone decodes 4:4:4.
   private let fullChromaAllowed: Bool
@@ -51,12 +51,17 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var encoder: VTCompressionSession?
   private var encoderFormat: (width: Int, height: Int, pixelFormat: OSType)?
   private var audio: AudioEncoder?
+  /// Whether the Mac's sound is encoded and sent; see `SessionOptions.audio`. Off, the sound is still captured with the
+  /// screen, which costs little, but nothing is encoded.
+  private var sendsAudio: Bool
   /// The newest captured frame not yet encoded, held back while the network catches up.
   private var pending: CVPixelBuffer?
   /// The last frame encoded, encoded again a few times once the screen stops changing, each pass sharper than the
   /// one before at the same bitrate.
   private var last: (frame: CVPixelBuffer, time: ContinuousClock.Instant, passes: Int)?
   private var encoding = 0
+  /// The next video packet's `VideoPacket.sequence`.
+  private var sequence: UInt32 = 0
   /// When the last frame went to the encoder. Capture always runs at 60 frames a second, and a lower rate is kept by
   /// skipping frames here: changing the capture's rate stalls its queue, which is the session's, for up to 100 ms.
   private var lastEncode = ContinuousClock.now - .seconds(1)
@@ -70,17 +75,41 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var measured = false
   /// The queue delays of the last two reports that carried video, newest last.
   private var delays = (0, 0)
+  /// What the stream did since the log's last line, written there once a second while there is anything to say.
+  private var second = Second()
+  /// Why the frame in `pending` wasn't encoded when it last could have been. A newer frame replaces it, and the log
+  /// counts it under this.
+  private var held = Skip.pacing
+
+  /// Why a captured frame never reached the phone.
+  private enum Skip: String, CaseIterable {
+    /// It wasn't due yet at the frame rate, the encoder was busy with two, the network was behind, or the encoder
+    /// gave it up to keep to the bitrate.
+    case pacing, encoder, backlog, dropped
+  }
+
+  private struct Second {
+    var frames = 0
+    var keyframes = 0
+    var skipped: [Skip: Int] = [:]
+    /// The most video bytes that waited for the network.
+    var backlog = 0
+    /// The phone's last report: its queue delay in milliseconds, and the link's speed if a frame showed it.
+    var delay: Int?
+    var link: Int?
+  }
   private var timer: DispatchSourceTimer?
 
   public init(
     displayID: CGDirectDisplayID,
     menuBarHeight: Int,
-    geometry: DisplayGeometry,
+    geometry: DisplaySize,
     maxBitrate: Int,
     maxFrameRate: Int,
     fitsContent: Bool,
     fullChromaAllowed: Bool,
     highDynamicRange: Bool,
+    audio: Bool,
     queue: DispatchQueue,
     send: @escaping (RelayChannel, Data) -> Void,
     onQuality: @escaping (StreamQuality) -> Void,
@@ -94,15 +123,15 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.fitsContent = fitsContent
     self.fullChromaAllowed = fullChromaAllowed
     self.highDynamicRange = highDynamicRange
+    self.sendsAudio = audio
     self.queue = queue
     self.send = send
     self.onQuality = onQuality
     self.backlog = backlog
-    quality = StreamQuality(
-      bitrate: maxBitrate, framesPerSecond: 30, fullChroma: false, scale: 1, highDynamicRange: highDynamicRange
-    )
+    let start = min(maxBitrate, Self.startBitrate)
+    quality = StreamQuality(bitrate: start, fps: 30, fullChroma: false, scale: 1, hdr: highDynamicRange)
     super.init()
-    quality = ladder(for: maxBitrate)
+    quality = ladder(for: start)
   }
 
   /// Starts capturing. A display just made takes a moment to be shareable, so this waits up to two seconds for it.
@@ -139,7 +168,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       timer.resume()
       self.timer = timer
     }
-    log.info("Capturing display \(self.displayID) at \(self.geometry.pixelWidth)x\(self.geometry.pixelHeight)")
+    log.info("Capturing display \(self.displayID) at \(self.geometry.width)x\(self.geometry.height)")
   }
 
   public func stop() {
@@ -153,7 +182,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   }
 
   /// Follows the display to its new size.
-  public func displayResized(to geometry: DisplayGeometry) {
+  public func displayResized(to geometry: DisplaySize) {
     self.geometry = geometry
     reconfigure()
   }
@@ -167,10 +196,14 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     needsKeyframe = true
   }
 
-  /// Starts again from `bitrate`, the new most the phone allows, as a new session does.
+  /// Follows `bitrate`, the new most the phone allows: down to it at once, or up from where the bitrate is, or
+  /// `startBitrate`, climbing as the link shows room, as a new session does.
   public func setMaxBitrate(_ bitrate: Int) {
     maxBitrate = bitrate
-    change(bitrate: bitrate)
+    change(
+      bitrate: min(bitrate, max(quality.bitrate, Self.startBitrate)),
+      because: "the phone allows \(bitrate / 1000) kbps"
+    )
   }
 
   /// Changes `SessionOptions.fitsContent`. The encoder is made anew, starting from a keyframe, as its quality floor
@@ -178,10 +211,14 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public func setFitsContent(_ fits: Bool) {
     guard fits != fitsContent else { return }
     fitsContent = fits
-    busy = busy && fits
     encoder.map(VTCompressionSessionInvalidate)
     encoder = nil
-    change(bitrate: quality.bitrate)
+    change(bitrate: quality.bitrate, because: "fitting content turned \(fits ? "on" : "off")")
+  }
+
+  /// Changes `SessionOptions.audio`: the sound is sent again from the next sample on, or not at all.
+  public func setAudio(_ on: Bool) {
+    sendsAudio = on
   }
 
   /// Moves the bitrate with the phone's latest report, every quarter second.
@@ -195,9 +232,13 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public func report(_ report: ReceiverReport) {
     let now = ContinuousClock.now
     let link = report.capacity.map { $0 * 7 / 10 }
+    second.delay = report.queueDelay
+    second.link = report.capacity ?? second.link
     // The frames the capture's restart held up arrive late without the network being at fault, and a few small frames
     // held up by a busy phone or Mac come late without any queue, which would hold more than they do.
-    guard now - lastReshape > .seconds(1), report.receivedBytes >= 16_000 else { return change(bitrate: quality.bitrate) }
+    guard now - lastReshape > .seconds(1), report.bytes >= 16_000 else {
+      return change(bitrate: quality.bitrate, because: "a report without enough video to judge by")
+    }
     let delay = report.queueDelay
     let rise = delay - delays.1
     // A lone late frame is a Wi-Fi hiccup rather than a queue, so a long delay has to hold for two reports.
@@ -208,16 +249,24 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       // Frames queued behind one another arrive at the link's own speed, which the bitrate goes straight to. A large
       // frame after a pause can also be held back by TCP starting slowly again and seem slower than the link, so one
       // report never takes more than half. Without a frame large enough to tell, it steps down by a little.
-      change(bitrate: min(max(link ?? quality.bitrate, quality.bitrate / 2), quality.bitrate * 85 / 100))
+      change(
+        bitrate: min(max(link ?? quality.bitrate, quality.bitrate / 2), quality.bitrate * 85 / 100),
+        because: "a queue: delay \(delays.0) then \(delays.1) ms, link \(link.map { "\($0 / 1000) kbps" } ?? "not shown")"
+      )
       measured = true
       return
     }
-    guard rise < 10, now - lastCut > .seconds(2) else { return change(bitrate: quality.bitrate) }
+    guard rise < 10, now - lastCut > .seconds(2) else {
+      return change(bitrate: quality.bitrate, because: "holding after a cut or a rising delay")
+    }
     // Motion that kept arriving without a queue building shows room too, though not how much: a link too fast for any
     // frame to take measurably long, as on a LAN, shows it only this way.
-    let flowing = report.receivedBytes * 8000 / max(report.milliseconds, 1) >= quality.bitrate / 8
+    let flowing = report.bytes * 8000 / max(report.milliseconds, 1) >= quality.bitrate / 8
     let target = link ?? (flowing ? quality.bitrate * 5 / 4 : quality.bitrate)
-    change(bitrate: measured ? max(target, quality.bitrate) : target)
+    change(
+      bitrate: measured ? max(target, quality.bitrate) : target,
+      because: link.map { "the link showed \($0 / 1000) kbps" } ?? (flowing ? "video flowing without a queue" : "nothing to go by")
+    )
     measured = measured || link != nil
   }
 
@@ -231,9 +280,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       // Frames that only say nothing changed carry no picture.
       guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue, let frame = sample.imageBuffer
       else { return }
+      if pending != nil { second.skipped[held, default: 0] += 1 }
       pending = frame
       encodePending()
     case .audio:
+      guard sendsAudio else { return }
       audio?.encode(sample).forEach { send(.audio, $0) }
     default:
       break
@@ -247,19 +298,25 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   // MARK: Encoding
 
   private func tick() {
-    // Once a second: a picture that used 90% of the bitrate turns busy, and one that used under half no longer is.
     let now = ContinuousClock.now
     let elapsed = (now - sent.start) / .seconds(1)
     if elapsed >= 1 {
-      let share = Double(sent.bytes * 8) / (Double(quality.bitrate) * elapsed)
-      sent = (now, 0)
-      let next = fitsContent && share >= (busy ? 0.5 : 0.9)
-      if next != busy {
-        busy = next
-        change(bitrate: quality.bitrate)
+      if second.frames > 0 || !second.skipped.isEmpty {
+        let skipped = Skip.allCases.compactMap { reason in second.skipped[reason].map { "\($0) \(reason.rawValue)" } }
+        let line = [
+          "\(quality.summary) of \(maxBitrate / 1000) max\(fitsContent ? ", fitting content" : "")",
+          "sent \(Int(Double(sent.bytes) * 8 / elapsed / 1000)) kbps in \(second.frames) frames, \(second.keyframes) key",
+          "skipped \(skipped.isEmpty ? "none" : skipped.joined(separator: ", "))",
+          "backlog up to \(second.backlog >> 10) KB",
+          "delay \(second.delay.map { "\($0) ms" } ?? "not reported"), link \(second.link.map { "\($0 / 1000) kbps" } ?? "not shown")",
+        ].joined(separator: "; ")
+        log.notice("\(line, privacy: .public)")
       }
+      second = Second()
+      sent = (now, 0)
     }
-    if pending == nil, let last, last.passes < 3, ContinuousClock.now - last.time > .milliseconds(200) {
+    // A still screen gets sharper passes, one only when fitting content, whose quality floor leaves little to gain.
+    if pending == nil, let last, last.passes < (fitsContent ? 1 : 3), now - last.time > .milliseconds(200) {
       self.last?.passes += 1
       self.last?.time = .now
       pending = last.frame
@@ -271,9 +328,18 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// sees stays current.
   private func encodePending() {
     let now = ContinuousClock.now
-    guard let frame = pending, encoding < 2, backlog() < max(64 << 10, quality.bitrate / 80),
-          now - lastEncode >= .seconds(0.8 / Double(quality.framesPerSecond))
-    else { return }
+    guard let frame = pending else { return }
+    let waiting = backlog()
+    second.backlog = max(second.backlog, waiting)
+    // The first of these that holds the frame is what the log counts it under, should a newer one replace it.
+    let hold: Skip? = if now - lastEncode < .seconds(0.8 / Double(quality.fps)) { .pacing }
+      else if encoding >= 2 { .encoder }
+      else if waiting >= max(64 << 10, quality.bitrate / 80) { .backlog }
+      else { nil }
+    if let hold {
+      held = hold
+      return
+    }
     pending = nil
     lastEncode = now
     if last?.frame !== frame { last = (frame, .now, 0) }
@@ -293,14 +359,20 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         guard let self else { return }
         encoding -= 1
         guard !dropped else {
+          second.skipped[.dropped, default: 0] += 1
           needsKeyframe = needsKeyframe || keyframe
           return
         }
-        guard status == noErr, let packet else {
+        guard status == noErr, var packet else {
           log.error("Encoding failed: \(status)")
           needsKeyframe = true
           return
         }
+        // Numbered as it leaves, in the order it is sent: two pictures may be in the encoder at once.
+        packet.sequence = sequence
+        sequence &+= 1
+        second.frames += 1
+        if packet.keyframe { second.keyframes += 1 }
         let encoded = packet.encode()
         sent.bytes += encoded.count
         send(.video, encoded)
@@ -334,7 +406,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       kVTCompressionPropertyKey_ProfileLevel: fullChroma ? "HEVC_Main44410_AutoLevel" as CFString
         : highDynamicRange ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel,
       kVTCompressionPropertyKey_MaxKeyFrameInterval: 36_000,
-      kVTCompressionPropertyKey_ExpectedFrameRate: quality.framesPerSecond,
+      kVTCompressionPropertyKey_ExpectedFrameRate: quality.fps,
       kVTCompressionPropertyKey_AverageBitRate: quality.bitrate,
       kVTCompressionPropertyKey_DataRateLimits: Self.burstLimit(quality.bitrate),
       kVTCompressionPropertyKey_ColorPrimaries: highDynamicRange
@@ -379,13 +451,13 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       }
     }
     return VideoPacket(
-      isKeyframe: keyframe, sentAt: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000, nalUnits: nalUnits + data
+      keyframe: keyframe, sequence: 0, sentAt: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000, nalUnits: nalUnits + data
     )
   }
 
   // MARK: Quality
 
-  private func change(bitrate: Int) {
+  private func change(bitrate: Int, because reason: String) {
     let now = ContinuousClock.now
     var next = ladder(for: min(max(bitrate, Self.minimumBitrate), max(maxBitrate, Self.minimumBitrate)))
     // A smaller picture or 4:2:0 restarts the capture and looks worse for longer than a short dip in the network, so
@@ -398,11 +470,12 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     guard next != quality else { return }
     let reshaped = (next.fullChroma, next.scale) != (quality.fullChroma, quality.scale)
     if reshaped { lastReshape = .now }
+    log.notice("\(self.quality.summary, privacy: .public) → \(next.summary, privacy: .public)\(reshaped ? ", restarting the capture" : "", privacy: .public): \(reason, privacy: .public)")
     quality = next
     if let encoder {
       VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_AverageBitRate, value: next.bitrate as CFNumber)
       VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_DataRateLimits, value: Self.burstLimit(next.bitrate))
-      VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: next.framesPerSecond as CFNumber)
+      VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: next.fps as CFNumber)
     }
     if reshaped { reconfigure() }
     onQuality(next)
@@ -414,10 +487,10 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     [NSNumber(value: bitrate * 3 / 2 / 8 / 4), NSNumber(value: 0.25)] as CFArray
   }
 
-  /// What to send at `bitrate`: below about 3 Mbps, or while the picture is busy, 30 frames a second, below 1.5 Mbps a smaller picture, and from
+  /// What to send at `bitrate`: below about 3 Mbps 30 frames a second, below 1.5 Mbps a smaller picture, and from
   /// 16 Mbps full chroma. Each step down comes a little below its step up, so the stream doesn't flicker between them.
   private func ladder(for bitrate: Int) -> StreamQuality {
-    let fast = bitrate >= (quality.framesPerSecond == 60 ? 2_500_000 : 3_000_000)
+    let fast = bitrate >= (quality.fps == 60 ? 2_500_000 : 3_000_000)
     let scale = switch bitrate {
     case (quality.scale == 1 ? 1_500_000 : 2_000_000)...: 1.0
     case (quality.scale >= 0.75 ? 700_000 : 1_000_000)...: 0.75
@@ -425,8 +498,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
     let fullChroma = fullChromaAllowed && bitrate >= (quality.fullChroma ? 10_000_000 : 16_000_000)
     return StreamQuality(
-      bitrate: bitrate, framesPerSecond: min(fast && !busy ? 60 : 30, maxFrameRate), fullChroma: fullChroma, scale: scale,
-      highDynamicRange: highDynamicRange
+      bitrate: bitrate, fps: min(fast ? 60 : 30, maxFrameRate), fullChroma: fullChroma, scale: scale,
+      hdr: highDynamicRange
     )
   }
 
@@ -439,8 +512,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private func configuration() -> SCStreamConfiguration {
     let configuration = SCStreamConfiguration()
     // Even sizes, which 4:2:0 needs.
-    configuration.width = Int(Double(geometry.pixelWidth) * quality.scale) & ~1
-    configuration.height = Int(Double(geometry.pixelHeight) * quality.scale) & ~1
+    configuration.width = Int(Double(geometry.width) * quality.scale) & ~1
+    configuration.height = Int(Double(geometry.height) * quality.scale) & ~1
     // Everything but the menu bar and the Dock strip, which the phone doesn't show, in the display's points.
     let points = CGDisplayBounds(displayID).size
     let menuBar = CGFloat(menuBarHeight)
@@ -464,6 +537,13 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     configuration.sampleRate = 48000
     configuration.channelCount = 2
     return configuration
+  }
+}
+
+private extension StreamQuality {
+  /// As the log shows it: `30000 kbps 60 fps 4:4:4 ×1.0`.
+  var summary: String {
+    "\(bitrate / 1000) kbps \(fps) fps \(fullChroma ? "4:4:4" : "4:2:0") ×\(scale)"
   }
 }
 

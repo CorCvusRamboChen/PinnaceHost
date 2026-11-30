@@ -12,6 +12,8 @@ pub enum Error {
     UnknownPhase(u8),
     #[error("key down must be 0 or 1, got {0}")]
     BadDown(u8),
+    #[error("pointer buttons {0:#04x} hold more than left, right and middle")]
+    BadButtons(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +105,9 @@ impl InputEvent {
         match kind {
             POINTER => {
                 let body = exact::<9>(kind, body)?;
+                if body[8] & !0b111 != 0 {
+                    return Err(Error::BadButtons(body[8]));
+                }
                 Ok(InputEvent::Pointer { x: f32_at(&body, 0), y: f32_at(&body, 4), buttons: body[8] })
             }
             SCROLL => {

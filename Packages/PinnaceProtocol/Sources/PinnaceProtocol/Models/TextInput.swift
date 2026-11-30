@@ -14,7 +14,7 @@ public struct TextInputState: Hashable, Sendable {
 }
 
 extension TextInputState: Codable {
-  private enum CodingKeys: String, CodingKey { case frame, caret }
+  private enum CodingKeys: Int, CodingKey { case frame, caret }
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)

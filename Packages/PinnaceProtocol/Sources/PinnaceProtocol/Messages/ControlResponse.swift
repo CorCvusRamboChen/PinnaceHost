@@ -1,11 +1,11 @@
 import Foundation
 
-/// Host → client control messages, the JSON on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
+/// Host → client control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
 /// the Mac, such as the preview and app icons, arrive as `Blob`s instead.
 public enum ControlResponse: Codable, Hashable, Sendable {
   /// Sent when a client the host approved connects, or once its password let it in. Nothing else comes before it but
   /// pairing and the password.
-  case hello(capabilities: HostCapabilities)
+  case hello(host: HostInfo)
   /// Sent instead of `hello` to a client whose key the host doesn't know, neither from the same iCloud account nor
   /// from an earlier pairing, and in answer to `requestPairing`, while the host's pairing window is open; answered
   /// with `requestCode` (see `Pairing`). With the window closed the host sends
@@ -30,20 +30,20 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   /// Pairing didn't let the client in; the connection closes after it.
   case authenticationFailed(reason: AuthenticationFailure)
   /// Sent once the session's display exists and its media is about to start, with the codecs the host chose.
-  case sessionReady(display: DisplayGeometry, videoCodec: VideoCodec, audioCodec: AudioCodec)
+  case sessionReady(display: DisplaySize, videoCodec: VideoCodec, audioCodec: AudioCodec)
   /// Which session operates the Mac: sent right after `sessionReady`, and to every session whenever it changes.
   /// `showsWindow` says whether the display shows a window, for a session that just came to operate the Mac.
-  case controller(controller: Controller, showsWindow: Bool)
+  case controller(Controller, showsWindow: Bool)
   /// Sent if the host cannot start the session, for example without the Screen Recording permission.
   case sessionFailed(message: String)
   /// The display after the operating session's `resizeDisplay`, sent to every session.
-  case display(display: DisplayGeometry)
+  case display(DisplaySize)
   /// What the video is sent as now; it changes as the bitrate follows the network.
-  case quality(quality: StreamQuality)
+  case quality(StreamQuality)
   /// The frontmost app's menu bar, sent on `fetchMenuBar` and whenever the frontmost app changes.
-  case menuBar(menuBar: MenuBar)
+  case menuBar(MenuBar)
   /// The items of one top-level menu, answering `fetchMenu`.
-  case menu(processIdentifier: Int32, index: Int, items: [MenuItem])
+  case menu(pid: Int32, index: Int, items: [MenuItem])
   /// A menu request could not be served, for example without the Accessibility permission.
   case menuFailed(message: String)
   /// The launcher's windows and apps, answering `fetchLauncher`.
@@ -61,8 +61,8 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   case windowClosed
   /// `closeWindow` could not be done, or the window is still open, as when its app asks whether to save it.
   case closeFailed(message: String)
-  /// App `processIdentifier`'s Touch Bar, empty when it has none or it can't be read. Its tab previews arrive as blobs.
-  case touchBar(processIdentifier: Int32, snapshot: TouchBarSnapshot)
+  /// App `pid`'s Touch Bar, empty when it has none or it can't be read. Its tab previews arrive as blobs.
+  case touchBar(pid: Int32, snapshot: TouchBarSnapshot)
   /// A Touch Bar press could not be done.
   case touchBarFailed(message: String)
   /// Focus moved into a text input on the phone's display, or out of one with no state; also sent when another app
@@ -77,9 +77,41 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   case screenUnlocked
   /// `unlock` didn't unlock the screen.
   case unlockFailed(reason: UnlockFailure)
+
+  /// A message's key is its case's position, and a field's its position in the case, so new ones go at the end.
+  private enum CodingKeys: Int, CodingKey {
+    case hello, pairingRequired, passwordRequired, passwordRejected, enterCode, passkeyCommit, passkeyReveal, codeRejected
+    case authenticationFailed, sessionReady, controller, sessionFailed, display, quality, menuBar, menu, menuFailed
+    case launcher, launched, launchFailed, awaitingWindow, noWindowOpened, windowClosed, closeFailed, touchBar
+    case touchBarFailed, textInputFocus, textInputMoved, screenLocked, screenUnlocked, unlockFailed
+  }
+  private enum HelloCodingKeys: Int, CodingKey { case host }
+  private enum PasswordRequiredCodingKeys: Int, CodingKey { case user }
+  private enum PasskeyCommitCodingKeys: Int, CodingKey { case round, commitment }
+  private enum PasskeyRevealCodingKeys: Int, CodingKey { case round, nonce }
+  private enum CodeRejectedCodingKeys: Int, CodingKey { case reason }
+  private enum AuthenticationFailedCodingKeys: Int, CodingKey { case reason }
+  private enum SessionReadyCodingKeys: Int, CodingKey { case display, videoCodec, audioCodec }
+  private enum ControllerCodingKeys: Int, CodingKey { case _0, showsWindow }
+  private enum SessionFailedCodingKeys: Int, CodingKey { case message }
+  private enum DisplayCodingKeys: Int, CodingKey { case _0 }
+  private enum QualityCodingKeys: Int, CodingKey { case _0 }
+  private enum MenuBarCodingKeys: Int, CodingKey { case _0 }
+  private enum MenuCodingKeys: Int, CodingKey { case pid, index, items }
+  private enum MenuFailedCodingKeys: Int, CodingKey { case message }
+  private enum LauncherCodingKeys: Int, CodingKey { case contents }
+  private enum LaunchFailedCodingKeys: Int, CodingKey { case message }
+  private enum AwaitingWindowCodingKeys: Int, CodingKey { case appName }
+  private enum CloseFailedCodingKeys: Int, CodingKey { case message }
+  private enum TouchBarCodingKeys: Int, CodingKey { case pid, snapshot }
+  private enum TouchBarFailedCodingKeys: Int, CodingKey { case message }
+  private enum TextInputFocusCodingKeys: Int, CodingKey { case state }
+  private enum TextInputMovedCodingKeys: Int, CodingKey { case state }
+  private enum ScreenLockedCodingKeys: Int, CodingKey { case user }
+  private enum UnlockFailedCodingKeys: Int, CodingKey { case reason }
 }
 
-public enum AuthenticationFailure: String, Codable, Hashable, Sendable {
+public enum AuthenticationFailure: Int, Codable, Hashable, Sendable {
   case wrongPassword
   /// The code passed too late, after the window or its attempt ended, or the phone is no longer on the Mac's iCloud
   /// account.
@@ -98,7 +130,7 @@ public struct MacUser: Codable, Hashable, Sendable {
   public var name: String
   /// The account picture as a small JPEG, if it has one.
   public var picture: Data?
-  /// The Mac's name, as `HostCapabilities.computerName`, so the phone can say whose password it asks for before
+  /// The Mac's name, as `HostInfo.computerName`, so the phone can say whose password it asks for before
   /// `hello`.
   public var computerName: String
 
@@ -107,10 +139,14 @@ public struct MacUser: Codable, Hashable, Sendable {
     self.picture = picture
     self.computerName = computerName
   }
+
+  enum CodingKeys: Int, CodingKey {
+    case name, picture, computerName
+  }
 }
 
 /// Why the Mac didn't take a typed code; the phone may try again with the code the Mac shows now.
-public enum CodeRejection: String, Codable, Hashable, Sendable {
+public enum CodeRejection: Int, Codable, Hashable, Sendable {
   /// A bit didn't match: the code was mistyped, or had already changed. The Mac shows a new one.
   case wrong
   /// Another attempt is running, or the last one began less than a second ago. Nothing was used up.
@@ -118,9 +154,11 @@ public enum CodeRejection: String, Codable, Hashable, Sendable {
 }
 
 /// Why `ControlRequest.unlock` left the Mac locked.
-public enum UnlockFailure: String, Codable, Hashable, Sendable {
+public enum UnlockFailure: Int, Codable, Hashable, Sendable {
   /// The password isn't the Mac's login password; nothing was typed.
   case wrongPassword
   /// The password was typed but the screen stayed locked, as when the lock screen didn't take the keystrokes.
   case stillLocked
+  /// Too many wrong passwords from this phone: this one wasn't checked, and the phone has to wait before the next.
+  case tooManyAttempts
 }

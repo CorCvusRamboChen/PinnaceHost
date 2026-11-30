@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import os
@@ -67,8 +68,7 @@ final class DeviceTrust {
 
   init(identity: DeviceIdentity) {
     self.identity = identity
-    approved = UserDefaults.standard.data(forKey: Self.defaultsKey)
-      .flatMap { try? JSONDecoder().decode([Approved].self, from: $0) } ?? []
+    approved = Self.savedApproved()
     // Read from the signature rather than written here, so the open-source host names no one's container.
     let containers = SecTaskCreateFromSelf(nil).flatMap {
       SecTaskCopyValueForEntitlement($0, "com.apple.developer.icloud-container-identifiers" as CFString, nil)
@@ -240,6 +240,21 @@ final class DeviceTrust {
     return nil
   }
 
+  /// Checks the password an approved phone gives to unlock the screen, as `admit` checks a new phone's: one at a time,
+  /// and not at all while the phone has to wait after wrong ones (`PairingLimiter.unlockWaitLeft`). Nil when it wasn't
+  /// checked.
+  func unlockPassword(_ password: String, isRightFrom key: String) async -> Bool? {
+    guard !limiter.isChecking, limiter.unlockWaitLeft(key: key) == .zero else { return nil }
+    limiter.isChecking = true
+    defer { limiter.isChecking = false }
+    guard await LocalMac.isLoginPassword(password) else {
+      limiter.unlockFailed(key: key)
+      return false
+    }
+    limiter.unlockSucceeded(key: key)
+    return true
+  }
+
   /// Takes back a phone's approval; it has to give the password again the next time it connects, and pair first
   /// unless it is on the iCloud account.
   func remove(_ key: String) {
@@ -249,6 +264,39 @@ final class DeviceTrust {
   }
 
   private static let defaultsKey = "approvedPhones"
+  private static let sealDefaultsKey = "approvedPhonesSeal"
+
+  /// The saved list, if it carries this Mac's seal. Anything that runs as this user can write the defaults, and a
+  /// phone listed there connects without the password and operates the Mac with what this app is allowed, so the list
+  /// counts only with an HMAC under a key from the keychain, which other apps can't read. A list without one is
+  /// dropped: its phones pair again.
+  private static func savedApproved() -> [Approved] {
+    guard let data = UserDefaults.standard.data(forKey: defaultsKey) else { return [] }
+    guard let seal = UserDefaults.standard.data(forKey: sealDefaultsKey), let key = sealingKey(),
+          HMAC<SHA256>.isValidAuthenticationCode(seal, authenticating: data, using: key)
+    else {
+      log.error("The saved list of approved phones doesn't carry this Mac's seal; ignoring it")
+      return []
+    }
+    return (try? JSONDecoder().decode([Approved].self, from: data)) ?? []
+  }
+
+  /// The key the approved list is sealed with, kept in the keychain and made the first time.
+  private static func sealingKey() -> SymmetricKey? {
+    let item: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword,
+      kSecAttrService: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".approved",
+      kSecAttrAccount: "seal",
+    ]
+    var found: CFTypeRef?
+    let status = SecItemCopyMatching(item.merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
+    if status == errSecSuccess, let data = found as? Data { return SymmetricKey(data: data) }
+    // Only a key that isn't there is made anew: one the keychain holds but won't give now still seals the list.
+    guard status == errSecItemNotFound else { return nil }
+    let fresh = Pairing.random()
+    guard SecItemAdd(item.merging([kSecValueData: fresh]) { $1 } as CFDictionary, nil) == errSecSuccess else { return nil }
+    return SymmetricKey(data: fresh)
+  }
 
   private func approve(key: String, name: String) {
     approved.removeAll { $0.key == key }
@@ -261,8 +309,9 @@ final class DeviceTrust {
   }
 
   private func persist() {
-    guard let data = try? JSONEncoder().encode(approved) else { return }
+    guard let data = try? JSONEncoder().encode(approved), let key = Self.sealingKey() else { return }
     UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+    UserDefaults.standard.set(Data(HMAC<SHA256>.authenticationCode(for: data, using: key)), forKey: Self.sealDefaultsKey)
   }
 
   private func syncAccount() async {
