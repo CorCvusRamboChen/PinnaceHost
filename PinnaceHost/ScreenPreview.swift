@@ -17,7 +17,6 @@ nonisolated enum ScreenPreview {
     let scale = min(1, 640 / Double(display.width))
     configuration.width = Int(Double(display.width) * scale)
     configuration.height = Int(Double(display.height) * scale)
-    configuration.showsCursor = false
     guard
       let image = try? await SCScreenshotManager.captureImage(
         contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration

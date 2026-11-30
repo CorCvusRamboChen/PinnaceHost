@@ -22,14 +22,28 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private static let minimumBitrate = 400_000
 
   private let displayID: CGDirectDisplayID
+  /// The menu bar at the display's top, which the stream leaves out; see `VirtualDisplay.menuBarHeight`. The strip at
+  /// the bottom is left out too, see `VirtualDisplay.dockStrip`.
+  private let menuBarHeight: Int
   private let queue: DispatchQueue
   private let send: (RelayChannel, Data) -> Void
   private let onQuality: (StreamQuality) -> Void
   /// Video bytes the session has yet to hand to the network.
   private let backlog: () -> Int
   private var stream: SCStream?
+  /// `stop()` was called, maybe before the capture had started.
+  private var isStopped = false
   private var geometry: DisplayGeometry
   private var maxBitrate: Int
+  /// The most frames a second the phone wants, at most the capture's 60.
+  private let maxFrameRate: Int
+  /// Send only what the picture needs; see `SessionOptions.fitsContent`.
+  private var fitsContent: Bool
+  /// The picture has been using all the bitrate allows, as a video or a game does, so it gets 30 frames a second, each
+  /// with twice the bits, rather than 60. Text and scrolling need far less and keep 60.
+  private var busy = false
+  /// The video sent since `start`, which tells whether the picture needs all the bitrate.
+  private var sent = (start: ContinuousClock.now, bytes: 0)
   /// The phone decodes 4:4:4.
   private let fullChromaAllowed: Bool
   private let highDynamicRange: Bool
@@ -60,8 +74,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
   public init(
     displayID: CGDirectDisplayID,
+    menuBarHeight: Int,
     geometry: DisplayGeometry,
     maxBitrate: Int,
+    maxFrameRate: Int,
+    fitsContent: Bool,
     fullChromaAllowed: Bool,
     highDynamicRange: Bool,
     queue: DispatchQueue,
@@ -70,8 +87,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     backlog: @escaping () -> Int
   ) {
     self.displayID = displayID
+    self.menuBarHeight = menuBarHeight
     self.geometry = geometry
     self.maxBitrate = maxBitrate
+    self.maxFrameRate = min(max(maxFrameRate, 1), 60)
+    self.fitsContent = fitsContent
     self.fullChromaAllowed = fullChromaAllowed
     self.highDynamicRange = highDynamicRange
     self.queue = queue
@@ -87,20 +107,29 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
   /// Starts capturing. A display just made takes a moment to be shareable, so this waits up to two seconds for it.
   public func start() async throws {
-    var display: SCDisplay?
-    for _ in 0..<20 where display == nil {
-      display = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true).displays
-        .first { $0.displayID == displayID }
-      if display == nil { try await Task.sleep(for: .milliseconds(100)) }
+    var shared: (content: SCShareableContent, display: SCDisplay)?
+    for _ in 0..<20 where shared == nil {
+      let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+      shared = content.displays.first { $0.displayID == displayID }.map { (content, $0) }
+      if shared == nil { try await Task.sleep(for: .milliseconds(100)) }
     }
-    guard let display else { throw StreamerError.displayNotShareable }
+    guard let shared else { throw StreamerError.displayNotShareable }
+    // The wallpaper's apps are left out, so windows sit on black, which the video carries for almost nothing. Leaving out apps rather
+    // than windows covers the wallpaper windows a display change makes anew, and keeps the capture a full display's:
+    // a capture of chosen windows would put a "being viewed" badge in place of every window's buttons.
+    let wallpaper = shared.content.applications.filter {
+      ["com.apple.WindowManager", "com.apple.wallpaper.agent"].contains($0.bundleIdentifier)
+    }
     let stream = SCStream(
-      filter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration(), delegate: self
+      filter: SCContentFilter(display: shared.display, excludingApplications: wallpaper, exceptingWindows: []),
+      configuration: configuration(), delegate: self
     )
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
     try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
     try await stream.startCapture()
     queue.async { [self] in
+      // The phone went while the capture started: nothing else would stop it, and the Mac would go on recording.
+      guard !isStopped else { return stream.stopCapture { _ in } }
       self.stream = stream
       audio = AudioEncoder()
       onQuality(quality)
@@ -114,6 +143,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   }
 
   public func stop() {
+    isStopped = true
     timer?.cancel()
     timer = nil
     stream?.stopCapture { _ in }
@@ -128,6 +158,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     reconfigure()
   }
 
+  /// Follows the display's points changing, which crops a different area of it.
+  public func displayChanged() {
+    reconfigure()
+  }
+
   public func requestKeyframe() {
     needsKeyframe = true
   }
@@ -136,6 +171,17 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public func setMaxBitrate(_ bitrate: Int) {
     maxBitrate = bitrate
     change(bitrate: bitrate)
+  }
+
+  /// Changes `SessionOptions.fitsContent`. The encoder is made anew, starting from a keyframe, as its quality floor
+  /// can't be lifted once set.
+  public func setFitsContent(_ fits: Bool) {
+    guard fits != fitsContent else { return }
+    fitsContent = fits
+    busy = busy && fits
+    encoder.map(VTCompressionSessionInvalidate)
+    encoder = nil
+    change(bitrate: quality.bitrate)
   }
 
   /// Moves the bitrate with the phone's latest report, every quarter second.
@@ -201,6 +247,18 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   // MARK: Encoding
 
   private func tick() {
+    // Once a second: a picture that used 90% of the bitrate turns busy, and one that used under half no longer is.
+    let now = ContinuousClock.now
+    let elapsed = (now - sent.start) / .seconds(1)
+    if elapsed >= 1 {
+      let share = Double(sent.bytes * 8) / (Double(quality.bitrate) * elapsed)
+      sent = (now, 0)
+      let next = fitsContent && share >= (busy ? 0.5 : 0.9)
+      if next != busy {
+        busy = next
+        change(bitrate: quality.bitrate)
+      }
+    }
     if pending == nil, let last, last.passes < 3, ContinuousClock.now - last.time > .milliseconds(200) {
       self.last?.passes += 1
       self.last?.time = .now
@@ -243,7 +301,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
           needsKeyframe = true
           return
         }
-        send(.video, packet.encode())
+        let encoded = packet.encode()
+        sent.bytes += encoded.count
+        send(.video, encoded)
       }
     }
   }
@@ -283,9 +343,12 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_709_2,
       kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
     ].forEach { VTSessionSetProperty(session, key: $0.key, value: $0.value as CFTypeRef) }
+    // Text at QP 22 already looks right; below it the encoder only spends more. On a still screen and on scrolling text
+    // this saved 12 to 17% of the bits, and nothing on a picture changing all over, which needs all it gets anyway.
+    if fitsContent { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MinAllowedFrameQP, value: 22 as CFNumber) }
     VTCompressionSessionPrepareToEncodeFrames(session)
     log.info(
-      "Encoder \(format.0)x\(format.1) \(fullChroma ? "4:4:4" : "4:2:0") \(self.highDynamicRange ? "HDR" : "SDR") at \(self.quality.bitrate) bps"
+      "Encoder \(format.0)x\(format.1) \(fullChroma ? "4:4:4" : "4:2:0") \(self.highDynamicRange ? "HDR" : "SDR") at \(self.quality.bitrate) bps\(self.fitsContent ? ", fitting content" : "")"
     )
     encoder = session
     encoderFormat = format
@@ -351,7 +414,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     [NSNumber(value: bitrate * 3 / 2 / 8 / 4), NSNumber(value: 0.25)] as CFArray
   }
 
-  /// What to send at `bitrate`: below about 3 Mbps 30 frames a second, below 1.5 Mbps a smaller picture, and from
+  /// What to send at `bitrate`: below about 3 Mbps, or while the picture is busy, 30 frames a second, below 1.5 Mbps a smaller picture, and from
   /// 16 Mbps full chroma. Each step down comes a little below its step up, so the stream doesn't flicker between them.
   private func ladder(for bitrate: Int) -> StreamQuality {
     let fast = bitrate >= (quality.framesPerSecond == 60 ? 2_500_000 : 3_000_000)
@@ -362,7 +425,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
     let fullChroma = fullChromaAllowed && bitrate >= (quality.fullChroma ? 10_000_000 : 16_000_000)
     return StreamQuality(
-      bitrate: bitrate, framesPerSecond: fast ? 60 : 30, fullChroma: fullChroma, scale: scale,
+      bitrate: bitrate, framesPerSecond: min(fast && !busy ? 60 : 30, maxFrameRate), fullChroma: fullChroma, scale: scale,
       highDynamicRange: highDynamicRange
     )
   }
@@ -378,6 +441,12 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // Even sizes, which 4:2:0 needs.
     configuration.width = Int(Double(geometry.pixelWidth) * quality.scale) & ~1
     configuration.height = Int(Double(geometry.pixelHeight) * quality.scale) & ~1
+    // Everything but the menu bar and the Dock strip, which the phone doesn't show, in the display's points.
+    let points = CGDisplayBounds(displayID).size
+    let menuBar = CGFloat(menuBarHeight)
+    configuration.sourceRect = CGRect(
+      x: 0, y: menuBar, width: points.width, height: points.height - menuBar - CGFloat(VirtualDisplay.dockStrip)
+    )
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
     configuration.pixelFormat = switch (quality.fullChroma, highDynamicRange) {
     case (true, _): kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
@@ -387,6 +456,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     configuration.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
     configuration.colorSpaceName = highDynamicRange ? CGColorSpace.displayP3_PQ : CGColorSpace.sRGB
     if highDynamicRange { configuration.captureDynamicRange = .hdrCanonicalDisplay }
+    // ScreenCaptureKit draws the pointer by default; the video never has it, the phone drawing its own where needed.
     configuration.showsCursor = false
     configuration.queueDepth = 5
     configuration.capturesAudio = true

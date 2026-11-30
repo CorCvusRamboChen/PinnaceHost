@@ -1,15 +1,19 @@
-/// What the phone's launcher shows: the Mac's open windows, then every app that can be opened. Icons and window
-/// thumbnails follow as separate `appIcon` and `windowThumbnail` messages, so the list appears at once.
+/// What the phone's launcher shows: the Mac's open windows, the apps in its Dock, then every app that can be opened.
+/// Icons and window thumbnails follow as separate `appIcon` and `windowThumbnail` messages, so the list appears at once.
 public struct LauncherContents: Codable, Hashable, Sendable {
   /// Front to back.
   public var windows: [LauncherWindow]
+  /// In the Dock's order: the apps kept there, running or not, then those only running. Empty when the Dock can't be
+  /// read.
+  public var dock: [LauncherApp]
   /// Sorted by name.
   public var apps: [LauncherApp]
   /// Why the list is incomplete, for example when the host may not see other apps' windows.
   public var notice: String?
 
-  public init(windows: [LauncherWindow], apps: [LauncherApp], notice: String? = nil) {
+  public init(windows: [LauncherWindow], dock: [LauncherApp], apps: [LauncherApp], notice: String? = nil) {
     self.windows = windows
+    self.dock = dock
     self.apps = apps
     self.notice = notice
   }
@@ -23,13 +27,20 @@ public struct LauncherWindow: Codable, Hashable, Sendable, Identifiable {
   public var appName: String
   /// The owning app's bundle path, which keys its icon.
   public var appPath: String?
+  /// The window's size in points, which gives its card its shape before the preview arrives.
+  public var width: Double
+  public var height: Double
 
-  public init(id: UInt32, processIdentifier: Int32, title: String, appName: String, appPath: String?) {
+  public init(
+    id: UInt32, processIdentifier: Int32, title: String, appName: String, appPath: String?, width: Double, height: Double
+  ) {
     self.id = id
     self.processIdentifier = processIdentifier
     self.title = title
     self.appName = appName
     self.appPath = appPath
+    self.width = width
+    self.height = height
   }
 }
 
@@ -41,13 +52,16 @@ public struct LauncherApp: Codable, Hashable, Sendable, Identifiable {
   /// The bundle's file name without ".app", usually English, so "notes" also finds 备忘录.
   public var fileName: String
   public var isRunning: Bool
+  /// What the Dock's badge on the app says, such as an unread count; known only for apps in the Dock.
+  public var badge: String?
 
   public var id: String { path }
 
-  public init(path: String, name: String, fileName: String, isRunning: Bool) {
+  public init(path: String, name: String, fileName: String, isRunning: Bool, badge: String? = nil) {
     self.path = path
     self.name = name
     self.fileName = fileName
     self.isRunning = isRunning
+    self.badge = badge
   }
 }

@@ -271,7 +271,7 @@ final class DeviceTrust {
   private func syncAccount() async {
     guard let directory else { return }
     let own = DeviceDirectory.Entry(
-      key: identity.key, role: .host, name: Self.computerName ?? "Mac"
+      key: identity.key, role: .host, name: Self.computerName, addresses: Self.networkAddresses
     )
     do {
       accountDevices = try await directory.sync(publishing: own)
@@ -284,7 +284,7 @@ final class DeviceTrust {
   }
 
   /// Checked the way the login window checks it, so it counts toward the account's failed attempts the same way.
-  @concurrent private nonisolated static func isLoginPassword(_ password: String) async -> Bool {
+  @concurrent nonisolated static func isLoginPassword(_ password: String) async -> Bool {
     let node = try? ODNode(session: .default(), type: ODNodeType(kODNodeTypeAuthentication))
     let record = try? node?.record(withRecordType: kODRecordTypeUsers, name: NSUserName(), attributes: nil)
     return (try? record?.verifyPassword(password)) != nil
@@ -321,8 +321,33 @@ final class DeviceTrust {
   }
 
   /// This Mac's name, as in its Sharing settings.
-  nonisolated static var computerName: String? {
-    SCDynamicStoreCopyComputerName(nil, nil) as String?
+  nonisolated static var computerName: String {
+    SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
+  }
+
+  /// Where phones on this Mac's network reach it, as they list it from iCloud: its local name, which follows it as its
+  /// IP address changes, then the IPv4 addresses of its Wi-Fi and Ethernet, for a network that doesn't resolve local
+  /// names. Three at most, as many as a phone keeps.
+  nonisolated static var networkAddresses: [String] {
+    let localName = (SCDynamicStoreCopyLocalHostName(nil) as String?).map { $0 + ".local" }
+    var first: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&first) == 0 else { return localName.map { [$0] } ?? [] }
+    defer { freeifaddrs(first) }
+    let interfaces = sequence(first: first, next: { $0?.pointee.ifa_next }).compactMap { $0?.pointee }
+    let ips = interfaces.compactMap { interface -> String? in
+      let flags = Int32(interface.ifa_flags)
+      guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+            flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0,
+            String(cString: interface.ifa_name).hasPrefix("en")
+      else { return nil }
+      var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+      guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0
+      else { return nil }
+      let ip = String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+      // Self-assigned, when no network gave the Mac an address: no phone reaches it there.
+      return ip.hasPrefix("169.254.") ? nil : ip
+    }
+    return Array(((localName.map { [$0] } ?? []) + ips).prefix(3))
   }
 }
 

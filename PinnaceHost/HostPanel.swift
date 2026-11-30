@@ -1,94 +1,119 @@
+import AppKit
 import PinnaceProtocol
 import SwiftUI
-import SystemConfiguration
 
+/// The menu bar panel: whether phones can connect, where they reach this Mac, and which phones may.
 struct HostPanel: View {
   let model: HostModel
+  let permissions: HostPermissions
+  @Environment(\.openWindow) private var openWindow
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(model.appName ?? "切换到任意应用以读取它的 Touch Bar")
-        .font(.headline)
-      if let failure = model.failure {
-        Text(failure).foregroundStyle(.red)
-      }
-      if let snapshot = model.snapshot, snapshot.elements.isEmpty {
-        Text("该应用没有 Touch Bar 内容").foregroundStyle(.secondary)
-      }
-      ForEach(Array(rows(model.snapshot?.elements ?? []).enumerated()), id: \.offset) { _, row in
-        HStack {
-          Text(row.element.role.replacing("AX", with: "", maxReplacements: 1))
-            .foregroundStyle(.secondary)
-            .monospaced()
-          Text(row.element.title ?? row.element.label ?? "")
-          Spacer()
-          Text(row.element.value ?? "").foregroundStyle(.secondary)
-        }
-        .padding(.leading, CGFloat(row.depth) * 12)
+    VStack(alignment: .leading, spacing: 12) {
+      header
+      if !permissions.allGranted { permissionWarning }
+      if model.disconnectedDisplays > 0 {
+        Text("ColorSync 记着 \(model.disconnectedDisplays) 个已断开的显示器，App 切到前台会卡住几秒。在仓库目录运行 sudo swift scripts/forget-displays.swift 清理，然后重开本 App")
+          .font(.caption)
+          .foregroundStyle(.orange)
+          .fixedSize(horizontal: false, vertical: true)
+          .textSelection(.enabled)
       }
       Divider()
-      privacyScreen
+      addresses
       Divider()
-      HStack {
-        Button("刷新") { model.refresh() }
-        Spacer()
-        Button("退出") { NSApplication.shared.terminate(nil) }
-      }
+      if let trust = model.trust { devices(trust) }
+      Divider()
+      footer
     }
-    .padding()
-    .frame(width: 360)
+    .padding(14)
+    .frame(width: 320)
+    .task { await permissions.watch() }
   }
 
-  @ViewBuilder private var privacyScreen: some View {
-    if let trust = model.trust { devices(trust) }
-    Toggle("允许 iPhone 不遮挡屏幕", isOn: Bindable(model).allowsVisibleScreen)
-    Text(model.allowsVisibleScreen ? "iPhone 可以选择连接期间不遮挡屏幕" : "连接期间 Mac 屏幕会被遮挡")
-      .font(.caption)
-      .foregroundStyle(.secondary)
-    if let failure = model.controlFailure {
-      Text(failure).foregroundStyle(.red)
-    } else if model.activeSessionCount > 0 {
-      Text("已连接 \(model.activeSessionCount) 台设备")
+  private var header: some View {
+    HStack(spacing: 10) {
+      Image(systemName: "macbook")
+        .font(.title2)
+        .foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(DeviceTrust.computerName).font(.headline)
+        HStack(spacing: 5) {
+          Circle().fill(status.color).frame(width: 7, height: 7)
+          Text(status.text)
+        }
         .font(.caption)
         .foregroundStyle(.secondary)
-    } else if let port = model.controlPort {
-      Text("等待 iPhone 连接（端口 \(port)）")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  private var status: (text: String, color: Color) {
+    if model.trust == nil { return ("无法读取这台 Mac 的密钥", .red) }
+    if let failure = model.controlFailure { return (failure, .red) }
+    if model.activeSessionCount > 0 { return ("\(model.activeSessionCount) 台设备正在使用", .green) }
+    if model.controlPort == nil { return ("正在启动…", .secondary) }
+    if !permissions.allGranted { return ("缺少权限", .orange) }
+    return ("等待 iPhone 连接", .green)
+  }
+
+  private var permissionWarning: some View {
+    HStack {
+      Label("还差 \(permissions.missingCount) 项权限", systemImage: "exclamationmark.triangle.fill")
+        .foregroundStyle(.orange)
+      Spacer()
+      Button("去授权") { showSetup() }
+    }
+  }
+
+  private var addresses: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text("地址").font(.caption).foregroundStyle(.secondary)
+      ForEach(DeviceTrust.networkAddresses, id: \.self) { CopyableText(text: $0) }
     }
   }
 
   @ViewBuilder private func devices(_ trust: DeviceTrust) -> some View {
-    if let name = SCDynamicStoreCopyLocalHostName(nil) as String? {
-      HStack {
-        Text("地址")
-        Text(name + ".local")
-          .monospaced()
-          .textSelection(.enabled)
+    VStack(alignment: .leading, spacing: 6) {
+      Text("设备").font(.caption).foregroundStyle(.secondary)
+      ForEach(trust.approved) { device in
+        HStack {
+          Image(systemName: "iphone").foregroundStyle(.secondary)
+          Text(device.name)
+          Spacer()
+          Button("移除", systemImage: "minus.circle") { trust.remove(device.key) }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .help("移除「\(device.name)」")
+        }
       }
-    }
-    let phones = trust.accountDevices.filter { $0.role == .client }.count
-    Text(trust.accountFailure ?? "同一 iCloud 账户的 \(phones) 台设备第一次连接时输入这台 Mac 的登录密码即可。其他设备要先点「连接新设备」，在两分钟内在 iPhone 上输入这台 Mac 显示的数字，再输入登录密码")
-      .font(.caption)
-      .foregroundStyle(trust.accountFailure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
-      .fixedSize(horizontal: false, vertical: true)
-    if trust.isPairingOpen, let window = trust.pairingWindow {
-      PairingView(trust: trust, window: window)
-    } else {
-      // Until this is pressed, a phone the Mac doesn't know is turned away.
-      Button("连接新设备") { trust.openPairingWindow() }
-    }
-    ForEach(trust.approved) { device in
-      HStack {
-        Image(systemName: "iphone")
-        Text(device.name)
-        Spacer()
-        Button("移除") { trust.remove(device.key) }
+      if trust.isPairingOpen, let window = trust.pairingWindow {
+        PairingView(trust: trust, window: window)
+      } else {
+        // Until this is pressed, a phone the Mac doesn't know is turned away.
+        Button("连接新设备", systemImage: "plus") { trust.openPairingWindow() }
+          .buttonStyle(.borderless)
       }
     }
   }
 
-  private func rows(_ elements: [TouchBarElement], depth: Int = 0) -> [(depth: Int, element: TouchBarElement)] {
-    elements.flatMap { [(depth, $0)] + rows($0.children, depth: depth + 1) }
+  private var footer: some View {
+    HStack {
+      Menu("更多", systemImage: "ellipsis.circle") {
+        Button("设置向导…") { showSetup() }
+        Toggle("登录时打开", isOn: Binding(get: { permissions.launchesAtLogin }, set: permissions.setLaunchesAtLogin))
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      Spacer()
+      Button("退出") { NSApp.terminate(nil) }
+        .buttonStyle(.borderless)
+    }
+  }
+
+  private func showSetup() {
+    openWindow(id: SetupView.windowID)
+    NSApp.activate()
   }
 }

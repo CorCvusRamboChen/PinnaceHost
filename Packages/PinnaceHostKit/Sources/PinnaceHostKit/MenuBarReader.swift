@@ -38,46 +38,8 @@ public struct MenuBarReader: Sendable {
     guard error == .success else { throw MenuBarError(error) }
   }
 
-  /// The items of `menu`, a menu macOS shows right now, such as a context menu or a pop-up button's, with submenus.
-  /// Returns synchronously: the app answers at once while it tracks its menu.
-  public func items(ofOpenMenu menu: AXUIElement) -> [MenuItem] {
-    AXUIElementSetMessagingTimeout(menu, 1.5)
-    return menuItems(menu.attributes([kAXChildrenAttribute])[kAXChildrenAttribute] as? [AXUIElement] ?? [], depth: 1)
-  }
-
-  /// Where `menu` is on screen, in global points with a top-left origin.
-  public func frame(ofOpenMenu menu: AXUIElement) -> CGRect? {
-    let values = menu.attributes([kAXPositionAttribute, kAXSizeAttribute])
-    var origin = CGPoint.zero
-    var size = CGSize.zero
-    guard let position = values[kAXPositionAttribute], let extent = values[kAXSizeAttribute],
-          AXValueGetValue(position as! AXValue, .cgPoint, &origin), AXValueGetValue(extent as! AXValue, .cgSize, &size)
-    else { return nil }
-    return CGRect(origin: origin, size: size)
-  }
-
-  /// Chooses the item at `path` in `menu`, an index into the menu, then into each submenu on the way down; with nil
-  /// closes the menu without choosing.
-  public func close(_ menu: AXUIElement, choosing path: [Int]?) throws(MenuBarError) {
-    guard let path else {
-      let error = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-      guard error == .success else { throw MenuBarError(error) }
-      return
-    }
-    let items = menu.attributes([kAXChildrenAttribute])[kAXChildrenAttribute] as? [AXUIElement] ?? []
-    let item = path.dropFirst().reduce(items.indices.contains(path.first ?? -1) ? items[path[0]] : nil) { element, index in
-      guard let children = element?.menuChildren, children.indices.contains(index) else { return nil }
-      return children[index]
-    }
-    guard let item else { throw .itemNotFound }
-    let error = AXUIElementPerformAction(item, kAXPressAction as CFString)
-    guard error == .success else { throw MenuBarError(error) }
-  }
-
   private func menuBarItems(of processIdentifier: pid_t) throws(MenuBarError) -> [AXUIElement] {
     let app = AXUIElementCreateApplication(processIdentifier)
-    // The default is 6 s; a hung app should fail fast instead of freezing the phone's menu.
-    AXUIElementSetMessagingTimeout(app, 1.5)
     var raw: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &raw)
     guard error == .success else { throw MenuBarError(error) }

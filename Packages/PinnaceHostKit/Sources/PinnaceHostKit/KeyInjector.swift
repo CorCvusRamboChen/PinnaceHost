@@ -36,6 +36,13 @@ public struct KeyInjector {
     type(Character(scalar), down: [down])
   }
 
+  /// Releases every modifier still held, as when the phone went with one down. Caps Lock is a toggle the phone set on
+  /// purpose, so it stays.
+  public mutating func releaseModifiers() {
+    Self.modifiers.filter { $0.value.flag != .maskAlphaShift && held.contains($0.value.flag) }
+      .forEach { key($0.key, down: false) }
+  }
+
   /// Types `text`, with the modifiers held.
   public mutating func type(_ text: String) {
     text.forEach { type($0, down: [true, false]) }

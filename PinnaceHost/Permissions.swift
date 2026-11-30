@@ -1,0 +1,103 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Observation
+import ScreenCaptureKit
+import ServiceManagement
+
+/// The privacy permissions the host needs, as they stand now, and the ways to ask for them. Nothing asks at launch:
+/// the setup window asks for each when someone presses its button, as Ice does, and both it and the menu bar panel
+/// look again every second while they show, since macOS tells no app when the user changes them in System Settings.
+@Observable
+final class HostPermissions {
+  enum Status {
+    case granted
+    case missing
+    /// Allowed in System Settings, but macOS gives the permission to this process only once it starts again.
+    case needsRelaunch
+  }
+
+  /// Moving the pointer, typing, reading menus and the Touch Bar, and placing windows on the phone's display.
+  private(set) var accessibility = Status.missing
+  /// Streaming the phone's display and capturing window previews.
+  private(set) var screenRecording = Status.missing
+  private(set) var launchesAtLogin = SMAppService.mainApp.status == .enabled
+  /// Permissions already asked for once. macOS shows its prompt only the first time, so asking again opens System
+  /// Settings instead.
+  @ObservationIgnored private var asked: Set<String> = []
+
+  init() {
+    refresh()
+  }
+
+  var allGranted: Bool { accessibility == .granted && screenRecording == .granted }
+
+  var missingCount: Int { [accessibility, screenRecording].filter { $0 != .granted }.count }
+
+  func refresh() {
+    accessibility = AXIsProcessTrusted() ? .granted : .missing
+    screenRecording = Self.screenRecordingStatus()
+    launchesAtLogin = SMAppService.mainApp.status == .enabled
+  }
+
+  /// Looks again every second until cancelled, as while a view that shows the permissions is on screen.
+  func watch() async {
+    while !Task.isCancelled {
+      refresh()
+      try? await Task.sleep(for: .seconds(1))
+    }
+  }
+
+  func requestAccessibility() {
+    guard asked.insert("accessibility").inserted else {
+      return openSettings("Privacy_Accessibility")
+    }
+    // The string value of kAXTrustedCheckOptionPrompt; the imported global is not concurrency-safe.
+    AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+  }
+
+  func requestScreenRecording() {
+    guard asked.insert("screenRecording").inserted else {
+      return openSettings("Privacy_ScreenCapture")
+    }
+    // CGRequestScreenCaptureAccess shows nothing since macOS 15; asking ScreenCaptureKit for content does.
+    SCShareableContent.getWithCompletionHandler { _, _ in }
+  }
+
+  func setLaunchesAtLogin(_ on: Bool) {
+    try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
+    launchesAtLogin = SMAppService.mainApp.status == .enabled
+  }
+
+  /// Quits and opens the app again, for a permission macOS gives only to a new process.
+  func relaunch() {
+    let process = Process()
+    process.executableURL = URL(filePath: "/bin/sh")
+    process.arguments = ["-c", "sleep 0.5; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
+    try? process.run()
+    NSApp.terminate(nil)
+  }
+
+  private func openSettings(_ pane: String) {
+    guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") else { return }
+    NSWorkspace.shared.open(url)
+  }
+
+  /// CGPreflightScreenCaptureAccess keeps answering what it did at launch, so a permission given since shows only in
+  /// the window list: macOS leaves other apps' window titles out of it for a process without the permission.
+  private static func screenRecordingStatus() -> Status {
+    if CGPreflightScreenCaptureAccess() { return .granted }
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    let ownPID = ProcessInfo.processInfo.processIdentifier
+    let seesTitles = windows.contains { window in
+      // The Window Server's and the Dock's own windows keep their titles either way.
+      guard let pid = window[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
+            window[kCGWindowOwnerName as String] as? String != "Window Server",
+            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier != "com.apple.dock"
+      else { return false }
+      return window[kCGWindowName as String] != nil
+    }
+    return seesTitles ? .needsRelaunch : .missing
+  }
+}

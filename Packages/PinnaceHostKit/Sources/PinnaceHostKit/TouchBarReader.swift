@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 /// entitlements; the items are then exposed through the public `AXFunctionRowTopLevelElements`
 /// attribute. Reading requires the Accessibility permission. Pixels are not available: the simulator's display stream
 /// delivers no frames on current macOS, so images are matched to SF Symbols by `TouchBarSymbols`.
-public final class TouchBarReader {
+public final class TouchBarReader: @unchecked Sendable {
+  /// Held only so the simulator lives as long as the reader; the reads use none of its state, so they run off the main actor.
   private let simulator: AnyObject
   private let invalidateSimulator: @convention(c) (AnyObject) -> Void
 
@@ -45,16 +46,17 @@ public final class TouchBarReader {
     AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
   }
 
-  public func snapshot(of app: NSRunningApplication) throws(TouchBarReadError) -> TouchBarSnapshot {
-    let root = AXUIElementCreateApplication(app.processIdentifier)
+  @concurrent
+  public func snapshot(of processIdentifier: pid_t, bundleIdentifier: String?) async throws(TouchBarReadError) -> TouchBarSnapshot {
+    let root = AXUIElementCreateApplication(processIdentifier)
     var raw: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(root, "AXFunctionRowTopLevelElements" as CFString, &raw)
     switch error {
     case .success:
-      let elements = (raw as? [AXUIElement] ?? []).map(\.touchBarElement)
-      return TouchBarSnapshot(bundleIdentifier: app.bundleIdentifier, elements: elements)
+      let elements = (raw as? [AXUIElement] ?? []).shownBars.map(\.touchBarElement)
+      return TouchBarSnapshot(bundleIdentifier: bundleIdentifier, elements: elements)
     case .noValue, .attributeUnsupported:
-      return TouchBarSnapshot(bundleIdentifier: app.bundleIdentifier, elements: [])
+      return TouchBarSnapshot(bundleIdentifier: bundleIdentifier, elements: [])
     case .apiDisabled:
       throw .notTrusted
     default:
@@ -63,13 +65,14 @@ public final class TouchBarReader {
   }
 
   /// Presses the item at `path`: an index into the top-level items, then into each one's children.
-  public func press(_ path: [Int], in processIdentifier: pid_t) throws(TouchBarReadError) {
+  @concurrent
+  public func press(_ path: [Int], in processIdentifier: pid_t) async throws(TouchBarReadError) {
     var raw: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(
       AXUIElementCreateApplication(processIdentifier), "AXFunctionRowTopLevelElements" as CFString, &raw
     )
     guard error == .success else { throw error == .apiDisabled ? .notTrusted : .accessibility(error) }
-    var items = raw as? [AXUIElement] ?? []
+    var items = (raw as? [AXUIElement] ?? []).shownBars
     var element: AXUIElement?
     for index in path {
       guard items.indices.contains(index) else { throw .itemNotFound }
@@ -87,12 +90,13 @@ public final class TouchBarReader {
   /// The app draws its previews into the Touch Bar's layers itself, and neither Accessibility nor any stream without a
   /// private entitlement hands out those pixels, so the selected tab's page is captured from its window instead. Nil
   /// when the bar has no selected scrubber item, the window shows no web page, or Screen Recording is not allowed.
+  @concurrent
   public func selectedTabPreview(
-    of app: NSRunningApplication, in snapshot: TouchBarSnapshot
-  ) -> (title: String, jpeg: Data)? {
+    of processIdentifier: pid_t, in snapshot: TouchBarSnapshot
+  ) async -> (title: String, jpeg: Data)? {
     guard CGPreflightScreenCaptureAccess(),
           let title = snapshot.elements.selectedScrubberItemTitle,
-          let window = AXUIElementCreateApplication(app.processIdentifier).attribute(kAXFocusedWindowAttribute),
+          let window = AXUIElementCreateApplication(processIdentifier).attribute(kAXFocusedWindowAttribute),
           CFGetTypeID(window) == AXUIElementGetTypeID()
     else { return nil }
     let element = window as! AXUIElement
@@ -134,6 +138,15 @@ public enum TouchBarReadError: Error {
   case itemNotFound
 }
 
+extension [AXUIElement] {
+  /// The bars shown to the client, and the ones `press` paths start from: without empty ones, nor the popover some apps,
+  /// such as Notes and WeChat in their search fields, open for an input method's candidates, which holds nothing but
+  /// its Dismiss Popover button once they are left out.
+  fileprivate var shownBars: [AXUIElement] {
+    filter { !$0.touchBarChildren.allSatisfy(\.isDismissPopoverButton) }
+  }
+}
+
 extension [TouchBarElement] {
   /// The title of the item a scrubber, such as Safari's tab scrubber, has selected.
   fileprivate var selectedScrubberItemTitle: String? {
@@ -168,17 +181,38 @@ extension AXUIElement {
 
   /// The children shown to the client, and the ones `press` paths index into: without AppKit's own text input items,
   /// which every focused text field adds to the app's bar.
+  ///
+  /// Accessibility carries no item identifiers, so the candidate bar is found by its Candidate Bar triangle. The bar
+  /// lists the triangle and the candidates flat among the app's items, but each reports the candidate bar's own group as
+  /// its parent, and that group lists them all, spelling corrections included, which are plain buttons.
   fileprivate var touchBarChildren: [AXUIElement] {
-    (attribute(kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { !$0.isTextInputItem }
+    let children = attribute(kAXChildrenAttribute) as? [AXUIElement] ?? []
+    let candidateBar = children.filter(\.isCandidateBarTriangle).flatMap { triangle in
+      triangle.attribute(kAXParentAttribute).flatMap { ($0 as! AXUIElement).attribute(kAXChildrenAttribute) } as? [AXUIElement]
+        ?? []
+    }
+    return children.filter { !candidateBar.contains($0) && !$0.isTextInputItem }
   }
 
-  /// The emoji picker, the candidate bar's disclosure triangle, or one of its candidates, which carry no role.
+  /// An input method's candidate, which AppKit alone leaves without a role (`NSInputMethodUICandidateAccessibilityElement`)
+  /// and also shows without a candidate bar, in a popover; or the emoji picker, known by its help in AppKit's strings.
   private var isTextInputItem: Bool {
     switch attribute(kAXRoleAttribute) as? String {
-    case nil, kAXDisclosureTriangleRole: true
+    case nil: true
     case kAXPopUpButtonRole: (attribute(kAXHelpAttribute) as? String).map(emojiPickerHelps.contains) ?? false
     default: false
     }
+  }
+
+  private var isCandidateBarTriangle: Bool {
+    attribute(kAXRoleAttribute) as? String == kAXDisclosureTriangleRole
+      && (attribute(kAXTitleAttribute) as? String).map(candidateBarTitles.contains) ?? false
+  }
+
+  /// The button that closes a Touch Bar popover, which AppKit adds to every one.
+  fileprivate var isDismissPopoverButton: Bool {
+    attribute(kAXRoleAttribute) as? String == kAXButtonRole
+      && (attribute(kAXDescriptionAttribute) as? String).map(dismissPopoverLabels.contains) ?? false
   }
 
   private var actions: [String] {
@@ -215,10 +249,14 @@ extension AXUIElement {
   }
 }
 
-/// The emoji picker's help text in every language AppKit has, since the app localizes it in its own language.
-private let emojiPickerHelps: Set<String> = {
-  guard let url = Bundle(identifier: "com.apple.AppKit")?.url(forResource: "TextTouchBar", withExtension: "loctable"),
+private let emojiPickerHelps = appKitStrings("Tap to choose special characters and emojis", in: "TextTouchBar")
+private let candidateBarTitles = appKitStrings("Candidate Bar", in: "TouchBar")
+private let dismissPopoverLabels = appKitStrings("Dismiss Popover", in: "TouchBar")
+
+/// AppKit's text for `key` in every language it has, since the app shows AppKit's items in its own language.
+private func appKitStrings(_ key: String, in table: String) -> Set<String> {
+  guard let url = Bundle(identifier: "com.apple.AppKit")?.url(forResource: table, withExtension: "loctable"),
         let tables = NSDictionary(contentsOf: url) as? [String: [String: Any]]
   else { return [] }
-  return Set(tables.values.compactMap { $0["Tap to choose special characters and emojis"] as? String })
-}()
+  return Set(tables.values.compactMap { $0[key] as? String })
+}

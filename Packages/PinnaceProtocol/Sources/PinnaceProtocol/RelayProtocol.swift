@@ -232,8 +232,14 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   /// Asks for a small picture of the Mac's screen as it is now, answered with `preview`. Heard once the phone is let
   /// in, with or without a session, so a phone can show its Macs' screens in its list.
   case fetchPreview
-  case beginSession(SessionOptions)
-  /// Resizes the session's display, for example when the phone turns. Answered with `display`.
+  /// Starts the session. Every session shows the same display, made at the size of the first one's phone; `role` says
+  /// whether this one operates the Mac or watches.
+  case beginSession(SessionOptions, role: SessionRole)
+  /// Makes this session the one that operates the Mac, the one that did watching from then on. Every session is told
+  /// with `controller`.
+  case takeControl
+  /// Resizes the display, for example when the phone turns; only the operating session's is heard. Every session is
+  /// sent `display`.
   case resizeDisplay(pixelWidth: Int, pixelHeight: Int)
   /// Asks for a keyframe, after the phone could not decode the stream.
   case requestKeyframe
@@ -241,10 +247,15 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   case receiverReport(ReceiverReport)
   /// Changes `SessionOptions.maxBitrate` while the session runs.
   case setMaxBitrate(Int)
+  /// Changes `SessionOptions.fitsContent` while the session runs.
+  case setFitsContent(Bool)
   /// Presses or releases the key for an X11 keysym (see `Keysym`). Modifiers stay held until released.
   case key(keysym: UInt32, down: Bool)
   /// Types `text` with the modifiers held, as if each character were typed on the Mac's keyboard.
   case text(String)
+  /// Takes keyboard focus out of the text input it is in, as the phone puts its keyboard away. The Mac tells where focus
+  /// went with `textInputFocus`, as for any move.
+  case leaveTextInput
   /// Asks for the frontmost app's menu bar once the session is ready; the host answers with `menuBar` and pushes it
   /// again whenever another app comes forward.
   case fetchMenuBar
@@ -266,6 +277,11 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   case openApp(path: String)
   /// Brings window `id` to the session's display and puts it full screen, like `openApp`.
   case showWindow(id: UInt32, processIdentifier: Int32)
+  /// Closes window `id` as its close button does. Answered with `launcher` once it closed, or `closeFailed`.
+  case closeWindow(id: UInt32, processIdentifier: Int32)
+  /// Unlocks the Mac's screen with its login password, typed into the lock screen once the Mac checked it. Answered
+  /// with `screenUnlocked`, or `unlockFailed`.
+  case unlock(password: String)
   /// Moves the pointer on the session's virtual display and holds `buttons` (bit 0 left, bit 1 right, bit 2 middle).
   /// `x` and `y` run from 0 at the display's top-left to 1 at its bottom-right.
   case pointer(x: Double, y: Double, buttons: UInt8)
@@ -273,9 +289,9 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   /// `dy`, fractions of the display's width and height, positive right and down. For `momentumBegan` they are the
   /// flick's velocity per second instead.
   case scroll(x: Double, y: Double, dx: Double, dy: Double, phase: ScrollGesturePhase)
-  /// Chooses the item at `path` in the menu `contextMenu` announced, an index into it, then into each submenu; with nil
-  /// closes it without choosing.
-  case closeContextMenu(path: [Int]?)
+  /// Pinches at a point given like `pointer`'s, the way a trackpad does: the content grows by `amount` since the last
+  /// one, 0.1 for a tenth bigger, negative for smaller.
+  case magnify(x: Double, y: Double, amount: Double, phase: MagnifyPhase)
 }
 
 /// Where a `scroll` falls in a trackpad-style gesture. Apps scroll smoothly and rubber-band only with phased events.
@@ -285,6 +301,11 @@ public enum ScrollGesturePhase: String, Codable, Hashable, Sendable {
   /// catches the glide; the host runs it in between, keeping 0.998 of the velocity every millisecond as UIScrollView does,
   /// and ends it once it slows to a stop.
   case momentumBegan, momentum, momentumEnded
+}
+
+/// Where a `magnify` falls in a pinch.
+public enum MagnifyPhase: String, Codable, Hashable, Sendable {
+  case began, changed, ended
 }
 
 public enum AuthenticationFailure: String, Codable, Hashable, Sendable {
@@ -308,9 +329,9 @@ public struct MacUser: Codable, Hashable, Sendable {
   public var picture: Data?
   /// The Mac's name, as `HostCapabilities.computerName`, so the phone can say whose password it asks for before
   /// `hello`.
-  public var computerName: String?
+  public var computerName: String
 
-  public init(name: String, picture: Data?, computerName: String? = nil) {
+  public init(name: String, picture: Data?, computerName: String) {
     self.name = name
     self.picture = picture
     self.computerName = computerName
@@ -323,6 +344,14 @@ public enum CodeRejection: String, Codable, Hashable, Sendable {
   case wrong
   /// Another attempt is running, or the last one began less than a second ago. Nothing was used up.
   case tooSoon
+}
+
+/// Why `ControlRequest.unlock` left the Mac locked.
+public enum UnlockFailure: String, Codable, Hashable, Sendable {
+  /// The password isn't the Mac's login password; nothing was typed.
+  case wrongPassword
+  /// The password was typed but the screen stayed locked, as when the lock screen didn't take the keystrokes.
+  case stillLocked
 }
 
 /// Host → client control messages carried on `RelayChannel.control`.
@@ -357,10 +386,13 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   /// captured, as without the Screen Recording permission.
   case preview(jpeg: Data)
   /// Sent once the session's display exists and its video is about to start.
-  case sessionReady(appliedPrivacyScreen: Bool, display: DisplayGeometry)
+  case sessionReady(display: DisplayGeometry)
+  /// Which session operates the Mac: sent right after `sessionReady`, and to every session whenever it changes.
+  /// `showsWindow` says whether the display shows a window, for a session that just came to operate the Mac.
+  case controller(Controller, showsWindow: Bool)
   /// Sent if the host cannot start the session, for example without the Screen Recording permission.
   case sessionFailed(String)
-  /// The session's display after `resizeDisplay`.
+  /// The display after the operating session's `resizeDisplay`, sent to every session.
   case display(DisplayGeometry)
   /// What the video is sent as now; it changes as the bitrate follows the network.
   case quality(StreamQuality)
@@ -385,6 +417,10 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   case awaitingWindow(appName: String)
   /// The app `awaitingWindow` announced opened no new window in time, or focus went back to the phone's window.
   case noWindowOpened
+  /// The window on the phone's display closed, or its app quit, and the display shows nothing.
+  case windowClosed
+  /// `closeWindow` could not be done, or the window is still open, as when its app asks whether to save it.
+  case closeFailed(String)
   /// App `processIdentifier`'s Touch Bar, empty when it has none or it can't be read.
   case touchBar(processIdentifier: Int32, snapshot: TouchBarSnapshot)
   /// A JPEG preview of the tab titled `title` in a tab scrubber, such as Safari's, sent apart from `touchBar` so many tabs
@@ -397,9 +433,11 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   case textInputFocus(TextInputState?)
   /// The insertion point of the focused input moved, as typing or a click moves it.
   case textInputMoved(TextInputState)
-  /// A menu opened on the phone's display, such as a context menu or a pop-up button's, with its top-left corner at
-  /// `x`, `y` in fractions of the display. Answered with `closeContextMenu`.
-  case contextMenu(items: [MenuItem], x: Double, y: Double)
-  /// The menu `contextMenu` announced closed on the Mac.
-  case contextMenuClosed
+  /// The Mac's screen is locked, and `user`'s password unlocks it: sent right after `sessionReady` if it is, and
+  /// whenever it locks.
+  case screenLocked(MacUser)
+  /// The Mac's screen unlocked, at the Mac or answering `unlock`.
+  case screenUnlocked
+  /// `unlock` didn't unlock the screen.
+  case unlockFailed(UnlockFailure)
 }

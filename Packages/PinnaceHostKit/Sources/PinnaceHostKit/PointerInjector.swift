@@ -14,9 +14,13 @@ public struct PointerInjector {
   private var clickCount: Int64 = 1
   private var lastDown: (location: CGPoint, time: ContinuousClock.Instant, button: CGMouseButton)?
   private var scrollResidual = CGVector.zero
-  private var isHidden = false
+  /// The scroll under way has moved since its fingers landed.
+  private var scrollHasMoved = false
 
   public init() {}
+
+  /// Whether any button is held, as in a drag.
+  public var isPressing: Bool { held != 0 }
 
   /// Moves the pointer to `location`, in global display points, and presses or releases buttons until exactly
   /// `pressed` (bit 0 left, bit 1 right, bit 2 middle) are held.
@@ -43,6 +47,12 @@ public struct PointerInjector {
     held = pressed
   }
 
+  /// Releases every button still held, where the pointer is now, as when the phone went mid-drag.
+  public mutating func releaseButtons() {
+    guard held != 0, let location = CGEvent(source: nil)?.location else { return }
+    move(to: location, pressed: 0)
+  }
+
   /// Scrolls the content under `location` by `delta` points, positive right and down, as one event of a trackpad
   /// gesture in `phase`.
   public mutating func scroll(at location: CGPoint, by delta: CGVector, phase: ScrollGesturePhase) {
@@ -52,48 +62,76 @@ public struct PointerInjector {
     let total = CGVector(dx: scrollResidual.dx + delta.dx, dy: scrollResidual.dy + delta.dy)
     let whole = CGVector(dx: total.dx.rounded(.towardZero), dy: total.dy.rounded(.towardZero))
     scrollResidual = CGVector(dx: total.dx - whole.dx, dy: total.dy - whole.dy)
-    let (scrollPhase, momentumPhase): (UInt32, UInt32) = switch phase {
-    case .began: (CGScrollPhase.began.rawValue, 0)
-    case .changed: (CGScrollPhase.changed.rawValue, 0)
-    case .ended: (CGScrollPhase.ended.rawValue, 0)
-    case .momentumBegan: (0, CGMomentumScrollPhase.begin.rawValue)
-    case .momentum: (0, CGMomentumScrollPhase.continuous.rawValue)
-    case .momentumEnded: (0, CGMomentumScrollPhase.end.rawValue)
+    // As a trackpad's: fingers landing may begin a scroll, which begins with the first that moves, and is cancelled if
+    // none did.
+    let (scrollPhase, momentumPhase): (CGScrollPhase?, UInt32) = switch phase {
+    case .began: (.mayBegin, 0)
+    case .changed: (scrollHasMoved ? .changed : .began, 0)
+    case .ended: (scrollHasMoved ? .ended : .cancelled, 0)
+    case .momentumBegan: (nil, CGMomentumScrollPhase.begin.rawValue)
+    case .momentum: (nil, CGMomentumScrollPhase.continuous.rawValue)
+    case .momentumEnded: (nil, CGMomentumScrollPhase.end.rawValue)
     }
+    scrollHasMoved = phase == .changed
     // Wheel deltas are positive when the content moves down or right, as on a trackpad with natural scrolling.
     let event = CGEvent(
       scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(whole.dy), wheel2: Int32(whole.dx),
       wheel3: 0
     )
     event?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-    event?.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(scrollPhase))
+    event?.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(scrollPhase?.rawValue ?? 0))
     event?.setIntegerValueField(.scrollWheelEventMomentumPhase, value: Int64(momentumPhase))
     // A new event is placed where the pointer was when it was made, before the move above has gone through, and the
     // whole gesture stays with the view its first event lands on: the last click's, not the finger's.
     event?.location = location
     event?.post(tap: .cghidEventTap)
+    // A trackpad follows each scroll event of its gesture with a gesture event of the same phase; without it AppKit
+    // takes the scroll for a wheel's, so swiping between pages or photos, which tracks the gesture, never starts.
+    guard let scrollPhase else { return }
+    postGesture(Self.hidScroll, phase: scrollPhase.rawValue, at: location) {
+      $0.setDoubleValueField(Self.gestureScrollX, value: whole.dx)
+      $0.setDoubleValueField(Self.gestureScrollY, value: whole.dy)
+    }
   }
 
-  /// Keeps the pointer hidden on every display, though this app is in the background. WindowServer shows it again
-  /// whenever another app comes forward or a display is added, so this is called again for as long as it should stay
-  /// hidden; it acts only while the pointer shows.
-  public mutating func keepHidden() {
-    guard cursorIsVisible() != 0 else { return }
-    let connection = defaultConnection()
-    // Without this, WindowServer hides the pointer only while this app is frontmost.
-    _ = setConnectionProperty(connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
-    // Hiding counts, and the count may or may not have been reset when the pointer came back, so it goes to zero and
-    // back to one.
-    if isHidden { CGDisplayShowCursor(CGMainDisplayID()) }
-    CGDisplayHideCursor(CGMainDisplayID())
-    isHidden = true
+  /// Zooms the content under `location` by `amount`, 0.1 for a tenth bigger, as one event of a trackpad pinch in
+  /// `phase`.
+  public func magnify(at location: CGPoint, by amount: Double, phase: MagnifyPhase) {
+    if held == 0, phase == .began { post(.mouseMoved, at: location, button: .left) }
+    let gesturePhase: CGScrollPhase = switch phase {
+    case .began: .began
+    case .changed: .changed
+    case .ended: .ended
+    }
+    postGesture(Self.hidZoom, phase: gesturePhase.rawValue, at: location) {
+      $0.setDoubleValueField(Self.gestureZoomValue, value: amount)
+    }
   }
 
-  public mutating func show() {
-    guard isHidden else { return }
-    CGDisplayShowCursor(CGMainDisplayID())
-    isHidden = false
+  /// Posts a trackpad gesture event of IOKit's HID event type `hidType`, which `fill` gives its values. The type and
+  /// its fields are private; their numbers are those Mac Mouse Fix and Hammerspoon post.
+  private func postGesture(_ hidType: Int64, phase: UInt32, at location: CGPoint, fill: (CGEvent) -> Void) {
+    guard let event = CGEvent(source: nil) else { return }
+    event.setIntegerValueField(Self.eventType, value: Self.gestureEventType)
+    event.setIntegerValueField(Self.gestureHIDType, value: hidType)
+    // IOHIDEventPhaseBits, which share their values with CGScrollPhase.
+    event.setIntegerValueField(Self.gesturePhase, value: Int64(phase))
+    fill(event)
+    event.location = location
+    event.post(tap: .cghidEventTap)
   }
+
+  private static let eventType = CGEventField(rawValue: 55)!
+  /// NSEventTypeGesture.
+  private static let gestureEventType: Int64 = 29
+  private static let gestureHIDType = CGEventField(rawValue: 110)!
+  private static let gestureZoomValue = CGEventField(rawValue: 113)!
+  private static let gestureScrollX = CGEventField(rawValue: 116)!
+  private static let gestureScrollY = CGEventField(rawValue: 119)!
+  private static let gesturePhase = CGEventField(rawValue: 132)!
+  /// kIOHIDEventTypeScroll and kIOHIDEventTypeZoom.
+  private static let hidScroll: Int64 = 6
+  private static let hidZoom: Int64 = 8
 
   private func post(_ type: CGEventType, at location: CGPoint, button: CGMouseButton) {
     let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: location, mouseButton: button)
@@ -101,10 +139,3 @@ public struct PointerInjector {
     event?.post(tap: .cghidEventTap)
   }
 }
-
-// Private WindowServer calls.
-@_silgen_name("_CGSDefaultConnection") private func defaultConnection() -> Int32
-@_silgen_name("CGSSetConnectionProperty")
-private func setConnectionProperty(_ connection: Int32, _ target: Int32, _ key: CFString, _ value: CFTypeRef) -> Int32
-/// The SDK marks `CGCursorIsVisible` unavailable, but it still reports WindowServer's pointer state.
-@_silgen_name("CGCursorIsVisible") private func cursorIsVisible() -> Int32

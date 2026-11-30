@@ -1,22 +1,38 @@
-/// What the host lets a client change, sent when a client connects.
+/// What the host tells a client about itself when the client connects.
 public struct HostCapabilities: Codable, Hashable, Sendable {
-  /// The Mac's owner allowed sessions that keep the physical displays on.
-  public var canDisablePrivacyScreen: Bool
   /// The Mac's name, as in its Sharing settings, such as "Ann's MacBook Pro"; what a phone calls it unless its person
-  /// named it. Nil from a host from before it was sent.
-  public var computerName: String?
+  /// named it.
+  public var computerName: String
+  /// The name of the device operating the Mac in another connection, which the phone asks its person about before
+  /// `beginSession`: watch, or take over. Nil when no device operates it, or the one that does is this same device, as
+  /// after a dropped connection.
+  public var controller: String?
 
-  public init(canDisablePrivacyScreen: Bool, computerName: String? = nil) {
-    self.canDisablePrivacyScreen = canDisablePrivacyScreen
+  public init(computerName: String, controller: String?) {
     self.computerName = computerName
+    self.controller = controller
   }
 }
 
-/// A client's choices for one session.
+/// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.
+public enum SessionRole: String, Codable, Hashable, Sendable {
+  /// Operates the Mac, taking over from the session that did.
+  case control
+  /// Watches; pointer, keys, launches, presses and unlocking are ignored until it sends `takeControl`.
+  case observe
+}
+
+/// Which session operates the Mac, as one session sees it.
+public enum Controller: Codable, Hashable, Sendable {
+  case you
+  /// Another device, by the name it paired with.
+  case other(name: String)
+  /// None does: the one that did left. Any session may `takeControl`.
+  case nobody
+}
+
+/// A client's choices for one session. The host always covers its own displays while a session runs.
 public struct SessionOptions: Codable, Hashable, Sendable {
-  /// Cover the Mac's physical displays while the session runs.
-  /// The host ignores `false` unless it advertised `HostCapabilities.canDisablePrivacyScreen`.
-  public var privacyScreen: Bool
   /// The display the host makes for the phone.
   public var display: DisplayGeometry
   /// The most the video may use, in bits per second. The host starts well below it and climbs while the network keeps
@@ -26,15 +42,22 @@ public struct SessionOptions: Codable, Hashable, Sendable {
   public var decodesFullChroma: Bool
   /// The phone's screen shows HDR, so the host sends HDR10 video: what the Mac shows brighter than white stays so.
   public var highDynamicRange: Bool
+  /// The most frames a second the video may have; nil leaves it to the host, which sends up to 60.
+  public var maxFrameRate: Int?
+  /// The host sends only what the picture needs rather than all the bitrate allows: text stops getting sharper once it
+  /// looks right, and a picture changing all over, as a video does, gets 30 frames a second instead of 60.
+  public var fitsContent: Bool
 
   public init(
-    privacyScreen: Bool, display: DisplayGeometry, maxBitrate: Int, decodesFullChroma: Bool, highDynamicRange: Bool
+    display: DisplayGeometry, maxBitrate: Int, decodesFullChroma: Bool, highDynamicRange: Bool, maxFrameRate: Int?,
+    fitsContent: Bool
   ) {
-    self.privacyScreen = privacyScreen
     self.display = display
     self.maxBitrate = maxBitrate
     self.decodesFullChroma = decodesFullChroma
     self.highDynamicRange = highDynamicRange
+    self.maxFrameRate = maxFrameRate
+    self.fitsContent = fitsContent
   }
 }
 

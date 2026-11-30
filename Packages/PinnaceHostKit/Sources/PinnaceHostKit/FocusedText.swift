@@ -4,7 +4,8 @@ import Foundation
 
 /// The text input keyboard focus is in, found through Accessibility, so the phone knows to bring up its keyboard and
 /// where to keep clear of it. What is typed reaches the input as keys.
-public struct FocusedText {
+/// `element` is only read, through Accessibility calls, which work from any thread; the struct crosses back to the main actor.
+public struct FocusedText: @unchecked Sendable {
   public struct Location: Equatable {
     /// The input, in global points with a top-left origin.
     public var frame: CGRect
@@ -15,7 +16,8 @@ public struct FocusedText {
   public let element: AXUIElement
 
   /// The text input keyboard focus is in now, in whichever app, or nil when it isn't in one.
-  public static func current() -> FocusedText? {
+  @concurrent
+  public static func current() async -> FocusedText? {
     AXUIElementCreateSystemWide().value(kAXFocusedUIElementAttribute)
       .flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? FocusedText($0 as! AXUIElement) : nil }
   }
@@ -26,13 +28,30 @@ public struct FocusedText {
     self.element = element
   }
 
-  public func locate() -> Location? {
+  @concurrent
+  public func locate() async -> Location? {
     guard let frame = element.frame else { return nil }
     let selection = element.range(kAXSelectedTextRangeAttribute) ?? CFRange(location: 0, length: 0)
     // Some fields, Safari's address field among them, report the insertion point somewhere outside themselves.
     let caret = element.bounds(of: CFRange(location: selection.location + selection.length, length: 0))
       .flatMap { frame.contains(CGPoint(x: $0.midX, y: $0.midY)) ? $0 : nil }
     return Location(frame: frame, caret: caret)
+  }
+
+  /// Takes keyboard focus out of `element`. Few inputs let go when asked, Safari's address field among those that don't,
+  /// so then focus goes to what fills the input's window instead, as a click there would: its page, or its main list.
+  @concurrent
+  public func leave() async {
+    AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanFalse)
+    guard element.value(kAXFocusedAttribute) as? Bool != false, let window = element.value(kAXWindowAttribute),
+      CFGetTypeID(window) == AXUIElementGetTypeID()
+    else { return }
+    // A page first: a web input lets go once its page has focus, and so does a browser's address field.
+    let roles = ["AXWebArea", kAXTableRole, kAXOutlineRole, kAXListRole, kAXBrowserRole]
+    let candidates = (window as! AXUIElement).descendants(depth: 8).filter { $0.isSettable(kAXFocusedAttribute) }
+    let target = roles.lazy.compactMap { role in candidates.first { $0.value(kAXRoleAttribute) as? String == role } }.first
+    guard let target else { return }
+    AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
   }
 }
 
@@ -46,6 +65,14 @@ extension AXUIElement {
   fileprivate func isSettable(_ name: String) -> Bool {
     var settable = DarwinBoolean(false)
     return AXUIElementIsAttributeSettable(self, name as CFString, &settable) == .success && settable.boolValue
+  }
+
+  /// What is inside, `depth` levels down; a page's insides are left out, being large and never what is looked for.
+  fileprivate func descendants(depth: Int) -> [AXUIElement] {
+    guard depth > 0, value(kAXRoleAttribute) as? String != "AXWebArea",
+      let children = value(kAXChildrenAttribute) as? [AXUIElement]
+    else { return [] }
+    return children + children.flatMap { $0.descendants(depth: depth - 1) }
   }
 
   fileprivate func range(_ name: String) -> CFRange? {

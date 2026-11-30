@@ -13,13 +13,12 @@ public final class FocusWatcher {
     case focus
     /// The text or the selection of `element` changed.
     case text(AXUIElement)
-    /// A menu opened, such as a context menu or a pop-up button's.
-    case menuOpened(AXUIElement)
-    case menuClosed(AXUIElement)
   }
 
   private let onEvent: @MainActor (Event) -> Void
   private var observer: AXObserver?
+  /// Making the observer of the app now in front, which waits for that app, until another app comes forward.
+  private var registration: Task<Void, Never>?
   private var notifications: [Task<Void, Never>] = []
 
   public init(onEvent: @escaping @MainActor (Event) -> Void) {
@@ -43,12 +42,14 @@ public final class FocusWatcher {
     stopObserving()
   }
 
-  /// Follows `processIdentifier`, the app now in front, instead of the one before.
+  /// Follows `processIdentifier`, the app now in front, instead of the one before. Registering with it waits for the app,
+  /// so that runs off the main actor, and the observer joins the main run loop, where its callbacks come, once it is made.
   private func watch(_ processIdentifier: pid_t) {
     stopObserving()
-    var created: AXObserver?
-    // AX calls the callback on the run loop the source is added to, the main one here.
-    let callback: AXObserverCallback = { _, element, notification, context in
+    // Focus moving within the app is reported from now on, but where it already is when the app comes forward is not.
+    onEvent(.focus)
+    // A C function pointer that captures nothing, which the main run loop calls, where `assumeIsolated` checks it is.
+    nonisolated(unsafe) let callback: AXObserverCallback = { _, element, notification, context in
       guard let context else { return }
       MainActor.assumeIsolated {
         let watcher = Unmanaged<FocusWatcher>.fromOpaque(context).takeUnretainedValue()
@@ -56,34 +57,55 @@ public final class FocusWatcher {
         case kAXTitleChangedNotification: watcher.onEvent(.title)
         case kAXFocusedUIElementChangedNotification: watcher.onEvent(.focus)
         case kAXValueChangedNotification, kAXSelectedTextChangedNotification: watcher.onEvent(.text(element))
-        case kAXMenuOpenedNotification: watcher.onEvent(.menuOpened(element))
-        case kAXMenuClosedNotification: watcher.onEvent(.menuClosed(element))
         default: watcher.onEvent(.window)
         }
       }
     }
-    guard AXObserverCreate(processIdentifier, callback, &created) == .success, let created else { return }
-    let app = AXUIElementCreateApplication(processIdentifier)
-    // Chromium and Electron apps build their Accessibility tree, text inputs included, only once a client asks for it.
-    AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    // Focus moving within the app is reported from now on, but where it already is when the app comes forward is not.
-    onEvent(.focus)
-    let context = Unmanaged.passUnretained(self).toOpaque()
-    // A cold-launched app's first window may arrive already focused, so its creation counts too.
-    [
-      kAXFocusedWindowChangedNotification, kAXWindowCreatedNotification, kAXTitleChangedNotification,
-      kAXFocusedUIElementChangedNotification, kAXValueChangedNotification, kAXSelectedTextChangedNotification,
-      kAXMenuOpenedNotification, kAXMenuClosedNotification,
-    ].forEach {
-      AXObserverAddNotification(created, app, $0 as CFString, context)
+    let context = WatcherContext(watcher: self)
+    registration = Task {
+      guard let created = await makeObserver(of: processIdentifier, callback: callback, context: context), !Task.isCancelled
+      else { return }
+      observer = created
+      CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
     }
-    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
-    observer = created
   }
 
   private func stopObserving() {
+    registration?.cancel()
+    registration = nil
     guard let observer else { return }
     CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
     self.observer = nil
   }
 }
+
+/// A FocusWatcher's address for the callbacks of observers made off the main actor. The watcher outlives them: it stops
+/// its observer before it goes.
+private struct WatcherContext: @unchecked Sendable {
+  let pointer: UnsafeMutableRawPointer
+
+  init(watcher: FocusWatcher) {
+    pointer = Unmanaged.passUnretained(watcher).toOpaque()
+  }
+}
+
+/// Creates `processIdentifier`'s observer and registers the notifications FocusWatcher reports, each call waiting for the app.
+@concurrent
+private func makeObserver(
+  of processIdentifier: pid_t, callback: AXObserverCallback, context: WatcherContext
+) async -> AXObserver? {
+  var created: AXObserver?
+  guard AXObserverCreate(processIdentifier, callback, &created) == .success, let created else { return nil }
+  let app = AXUIElementCreateApplication(processIdentifier)
+  // Chromium and Electron apps build their Accessibility tree, text inputs included, only once a client asks for it.
+  AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+  // A cold-launched app's first window may arrive already focused, so its creation counts too.
+  [
+    kAXFocusedWindowChangedNotification, kAXWindowCreatedNotification, kAXTitleChangedNotification,
+    kAXFocusedUIElementChangedNotification, kAXValueChangedNotification, kAXSelectedTextChangedNotification,
+  ].forEach {
+    AXObserverAddNotification(created, app, $0 as CFString, context.pointer)
+  }
+  return created
+}
+

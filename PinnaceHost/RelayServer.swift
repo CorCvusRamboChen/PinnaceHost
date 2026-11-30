@@ -14,17 +14,24 @@ private nonisolated let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? 
 /// `trust` doesn't know has to pair first: see `PinnacePairing` and `DeviceTrust`.
 final class RelayServer {
   struct SessionStart: Sendable {
-    var appliedPrivacyScreen: Bool
     var displayID: CGDirectDisplayID
+    var menuBarHeight: Int
     var display: DisplayGeometry
+    /// The display shows HDR, which a phone that shows HDR is then sent.
+    var highDynamicRange: Bool
+    var controller: Controller
+    var showsWindow: Bool
   }
 
   private let listener: NWListener
   private let queue = DispatchQueue(label: "PinnaceHost.relay.listener")
   private let trust: DeviceTrust
-  private let capabilities: () -> HostCapabilities
-  private let onBeginSession: @MainActor (UUID, SessionOptions) async throws -> SessionStart
-  private let onResize: @MainActor (UUID, DisplayGeometry) async -> DisplayGeometry
+  /// What the host tells the client with `key`.
+  private let capabilities: @MainActor @Sendable (String) -> HostCapabilities
+  /// Begins a session with a role, for the client with the key given.
+  private let onBeginSession: @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart
+  /// Resizes the display; `displayResized(to:)` tells every session.
+  private let onResize: @MainActor (UUID, DisplayGeometry) async -> Void
   private let onEndSession: @MainActor (UUID) async -> Void
   private let onControl: @MainActor (UUID, ControlRequest, @escaping @Sendable (ControlResponse) -> Void) async -> Void
   private let onStateChange: (UInt16?, String?) -> Void
@@ -32,9 +39,9 @@ final class RelayServer {
 
   init(
     trust: DeviceTrust,
-    capabilities: @escaping () -> HostCapabilities,
-    onBeginSession: @escaping @MainActor (UUID, SessionOptions) async throws -> SessionStart,
-    onResize: @escaping @MainActor (UUID, DisplayGeometry) async -> DisplayGeometry,
+    capabilities: @escaping @MainActor @Sendable (String) -> HostCapabilities,
+    onBeginSession: @escaping @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart,
+    onResize: @escaping @MainActor (UUID, DisplayGeometry) async -> Void,
     onEndSession: @escaping @MainActor (UUID) async -> Void,
     onControl: @escaping @MainActor (UUID, ControlRequest, @escaping @Sendable (ControlResponse) -> Void) async -> Void,
     onStateChange: @escaping (UInt16?, String?) -> Void
@@ -118,6 +125,16 @@ final class RelayServer {
     sessions[id]?.send(response)
   }
 
+  /// Tells every stream that the display's points changed, so it crops the display anew.
+  func displayChanged() {
+    sessions.values.forEach { $0.displayChanged() }
+  }
+
+  /// Tells every stream, and every client, the display's new size.
+  func displayResized(to geometry: DisplayGeometry) {
+    sessions.values.forEach { $0.displayResized(to: geometry) }
+  }
+
   private func accept(_ incoming: NWConnection) {
     let id = UUID()
     // The address without the port, which changes with every connection, so refusals from one machine add up.
@@ -130,12 +147,12 @@ final class RelayServer {
       source: source,
       hostKey: trust.identity.key,
       trust: trust,
-      capabilities: capabilities(),
-      onBeginSession: { [weak self] options in
+      capabilities: capabilities,
+      onBeginSession: { [weak self] options, role, key in
         guard let self else { throw CancellationError() }
-        return try await self.onBeginSession(id, options)
+        return try await self.onBeginSession(id, options, role, key)
       },
-      onResize: { [weak self] geometry in await self?.onResize(id, geometry) ?? geometry },
+      onResize: { [weak self] geometry in await self?.onResize(id, geometry) },
       onControl: { [weak self] request, reply in await self?.onControl(id, request, reply) },
       onFinished: { [weak self] started in
         Task { @MainActor [weak self] in
@@ -184,11 +201,11 @@ private nonisolated final class RelaySession: @unchecked Sendable {
   private let source: String
   /// This Mac's key, which goes into the pairing commitments.
   private let hostKey: String
-  private let capabilities: HostCapabilities
+  private let capabilities: @MainActor @Sendable (String) -> HostCapabilities
   /// Which phones may connect, and pairing with the ones that may not yet.
   private let trust: DeviceTrust
-  private let onBeginSession: @MainActor @Sendable (SessionOptions) async throws -> RelayServer.SessionStart
-  private let onResize: @MainActor @Sendable (DisplayGeometry) async -> DisplayGeometry
+  private let onBeginSession: @MainActor @Sendable (SessionOptions, SessionRole, String) async throws -> RelayServer.SessionStart
+  private let onResize: @MainActor @Sendable (DisplayGeometry) async -> Void
   /// Handles a request after the session is ready; replies may come any number of times, and are dropped once the
   /// client has gone.
   private let onControl: @MainActor @Sendable (ControlRequest, @escaping @Sendable (ControlResponse) -> Void) async -> Void
@@ -220,9 +237,9 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     source: String,
     hostKey: String,
     trust: DeviceTrust,
-    capabilities: HostCapabilities,
-    onBeginSession: @escaping @MainActor @Sendable (SessionOptions) async throws -> RelayServer.SessionStart,
-    onResize: @escaping @MainActor @Sendable (DisplayGeometry) async -> DisplayGeometry,
+    capabilities: @escaping @MainActor @Sendable (String) -> HostCapabilities,
+    onBeginSession: @escaping @MainActor @Sendable (SessionOptions, SessionRole, String) async throws -> RelayServer.SessionStart,
+    onResize: @escaping @MainActor @Sendable (DisplayGeometry) async -> Void,
     onControl: @escaping @MainActor @Sendable (ControlRequest, @escaping @Sendable (ControlResponse) -> Void) async -> Void,
     onFinished: @escaping @Sendable (Bool) -> Void
   ) {
@@ -256,10 +273,11 @@ private nonisolated final class RelaySession: @unchecked Sendable {
           guard let key = PinnaceRelay.peerKey(of: client) else { return stop() }
           peerKey = key
           receive()
-          Task { [weak self, trust] in
+          Task { [weak self, trust, capabilities] in
             let standing = await trust.standing(of: key)
             let mayPair = await trust.isPairingOpen
-            self?.queue.async { [weak self] in self?.greet(standing: standing, mayPair: mayPair) }
+            let told = await capabilities(key)
+            self?.queue.async { [weak self] in self?.greet(standing: standing, mayPair: mayPair, capabilities: told) }
           }
         case .failed(let error):
           log.info("Client \(self.id.uuidString, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
@@ -283,6 +301,18 @@ private nonisolated final class RelaySession: @unchecked Sendable {
 
   func cancel() {
     queue.async { [self] in stop() }
+  }
+
+  func displayChanged() {
+    queue.async { [self] in streamer?.displayChanged() }
+  }
+
+  func displayResized(to geometry: DisplayGeometry) {
+    queue.async { [self] in
+      guard sessionReady else { return }
+      streamer?.displayResized(to: geometry)
+      sendControl(.display(geometry))
+    }
   }
 
   /// Ends a pairing still going in this connection, since its window closed: by itself, at the Mac, or because another
@@ -322,9 +352,11 @@ private nonisolated final class RelaySession: @unchecked Sendable {
   }
 
   private func handle(_ frame: RelayFrame) {
-    // Skipped rather than fatal, so a newer phone keeps working with an older host.
     guard frame.channel == .control, let request = try? JSONDecoder().decode(ControlRequest.self, from: frame.payload)
-    else { return log.info("Ignoring unknown frame (\(frame.payload.count) bytes)") }
+    else {
+      log.error("Unreadable frame from \(self.id.uuidString, privacy: .public) (\(frame.payload.count) bytes)")
+      return stop()
+    }
     switch admission {
     case .checking, .finishing:
       return
@@ -349,7 +381,7 @@ private nonisolated final class RelaySession: @unchecked Sendable {
       break
     }
     if case .requestPairing = request, !sessionStarted { return pairAnyway() }
-    if case .beginSession(let options) = request { return beginSession(options) }
+    if case .beginSession(let options, let role) = request { return beginSession(options, role: role) }
     if case .fetchPreview = request {
       Task { [weak self] in
         let jpeg = await ScreenPreview.capture()
@@ -360,20 +392,16 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     guard sessionReady else { return }
     switch request {
     case .resizeDisplay(let pixelWidth, let pixelHeight):
-      Task { [weak self, onResize] in
-        let geometry = await onResize(DisplayGeometry(pixelWidth: pixelWidth, pixelHeight: pixelHeight))
-        self?.queue.async { [weak self] in
-          self?.streamer?.displayResized(to: geometry)
-          self?.sendControl(.display(geometry))
-        }
-      }
+      Task { [onResize] in await onResize(DisplayGeometry(pixelWidth: pixelWidth, pixelHeight: pixelHeight)) }
     case .requestKeyframe:
       streamer?.requestKeyframe()
     case .receiverReport(let report):
       streamer?.report(report)
     case .setMaxBitrate(let bitrate):
       streamer?.setMaxBitrate(bitrate)
-    case .pointer, .scroll, .key, .text, .closeContextMenu:
+    case .setFitsContent(let fits):
+      streamer?.setFitsContent(fits)
+    case .pointer, .scroll, .magnify, .key, .text:
       input.yield(request)
     default:
       Task { [weak self, onControl] in
@@ -382,7 +410,7 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  private func greet(standing: DeviceTrust.Standing, mayPair: Bool) {
+  private func greet(standing: DeviceTrust.Standing, mayPair: Bool, capabilities: HostCapabilities) {
     guard !stopped else { return }
     switch standing {
     case .approved:
@@ -536,17 +564,18 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     guard let key = peerKey else { return stop() }
     admission = .finishing
     log.info("Client \(self.id.uuidString, privacy: .public) gave the password as \(deviceName, privacy: .public) from \(self.source, privacy: .public)")
-    pairingTask = Task { [weak self, trust, source] in
+    pairingTask = Task { [weak self, trust, source, capabilities] in
       let failure = await trust.admit(
         key: key, source: source, deviceName: deviceName, password: password, paired: paired
       )
+      let told = await capabilities(key)
       self?.queue.async { [weak self] in
         guard let self, !stopped else { return }
         pairingTask = nil
         switch failure {
         case nil:
           admission = .admitted
-          sendControl(.hello(capabilities))
+          sendControl(.hello(told))
         case .wrongPassword:
           admission = .awaitingPassword(paired: paired)
           sendControl(.passwordRejected)
@@ -559,13 +588,13 @@ private nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  private func beginSession(_ options: SessionOptions) {
-    guard !sessionStarted else { return }
+  private func beginSession(_ options: SessionOptions, role: SessionRole) {
+    guard !sessionStarted, let key = peerKey else { return }
     sessionStarted = true
-    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.pixelWidth)x\(options.display.pixelHeight) max \(options.maxBitrate) bps, 4:4:4 \(options.decodesFullChroma), HDR \(options.highDynamicRange)")
+    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.pixelWidth)x\(options.display.pixelHeight) max \(options.maxBitrate) bps, \(options.maxFrameRate ?? 60) fps, 4:4:4 \(options.decodesFullChroma), HDR \(options.highDynamicRange), fits content \(options.fitsContent), \(role.rawValue, privacy: .public)")
     Task { [weak self, onBeginSession] in
       do {
-        let start = try await onBeginSession(options)
+        let start = try await onBeginSession(options, role, key)
         self?.queue.async { [weak self] in self?.startStreaming(start, options: options) }
       } catch {
         self?.queue.async { [weak self] in self?.sendControl(.sessionFailed("\(error)"), closesAfter: true) }
@@ -576,13 +605,24 @@ private nonisolated final class RelaySession: @unchecked Sendable {
   private func startStreaming(_ start: RelayServer.SessionStart, options: SessionOptions) {
     guard !stopped else { return }
     sessionReady = true
-    sendControl(.sessionReady(appliedPrivacyScreen: start.appliedPrivacyScreen, display: start.display))
+    sendControl(.sessionReady(display: start.display))
+    sendControl(.controller(start.controller, showsWindow: start.showsWindow))
+    if ScreenLock.isLocked {
+      Task { [weak self] in
+        let user = await DeviceTrust.currentUser()
+        // Unlocked meanwhile, its `screenUnlocked` may be out already.
+        self?.queue.async { [weak self] in if ScreenLock.isLocked { self?.sendControl(.screenLocked(user)) } }
+      }
+    }
     let streamer = ScreenStreamer(
       displayID: start.displayID,
+      menuBarHeight: start.menuBarHeight,
       geometry: start.display,
       maxBitrate: options.maxBitrate,
+      maxFrameRate: options.maxFrameRate ?? 60,
+      fitsContent: options.fitsContent,
       fullChromaAllowed: options.decodesFullChroma,
-      highDynamicRange: options.highDynamicRange,
+      highDynamicRange: options.highDynamicRange && start.highDynamicRange,
       queue: queue,
       send: { [weak self] channel, data in
         self?.enqueue(RelayFrame(channel: channel, payload: data).encode(), kind: channel == .video ? .video : .audio)

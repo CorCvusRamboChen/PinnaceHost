@@ -14,11 +14,15 @@ public struct DeviceDirectory: Sendable {
     public var key: String
     public var role: Role
     public var name: String
+    /// Where a Mac answers on its own network, each a name or IP address on the relay's usual port: its local name,
+    /// such as `studio.local`, then its IP addresses there. Empty for a phone.
+    public var addresses: [String]
 
-    public init(key: String, role: Role, name: String) {
+    public init(key: String, role: Role, name: String, addresses: [String]) {
       self.key = key
       self.role = role
       self.name = name
+      self.addresses = addresses
     }
   }
 
@@ -37,6 +41,7 @@ public struct DeviceDirectory: Sendable {
     let record = CKRecord(recordType: "Device", recordID: CKRecord.ID(recordName: own.key, zoneID: Self.zone))
     record["role"] = own.role.rawValue
     record["name"] = own.name
+    record["addresses"] = own.addresses
     _ = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys)
     var entries: [Entry] = []
     var token: CKServerChangeToken?
@@ -47,7 +52,10 @@ public struct DeviceDirectory: Sendable {
         guard let record = try? result.get().record, let role = (record["role"] as? String).flatMap(Role.init) else {
           return nil
         }
-        return Entry(key: id.recordName, role: role, name: record["name"] as? String ?? "")
+        return Entry(
+          key: id.recordName, role: role, name: record["name"] as? String ?? "",
+          addresses: record["addresses"] as? [String] ?? []
+        )
       }
       token = changes.changeToken
       moreComing = changes.moreComing

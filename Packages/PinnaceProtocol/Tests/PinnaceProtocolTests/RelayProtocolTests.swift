@@ -18,7 +18,7 @@ import Testing
 }
 
 @Test func relayFrameParserHandlesFragmentedInput() throws {
-  let encoded = try RelayFrame.control(ControlResponse.hello(HostCapabilities(canDisablePrivacyScreen: true)))
+  let encoded = try RelayFrame.control(ControlResponse.hello(HostCapabilities(computerName: "Mac", controller: nil)))
     + RelayFrame(channel: .video, payload: Data(repeating: 0xAB, count: 1200)).encode()
 
   var parser = RelayFrameParser()
@@ -36,7 +36,7 @@ import Testing
   #expect(frames.count == 2)
   #expect(frames[0].channel == .control)
   let response = try JSONDecoder().decode(ControlResponse.self, from: frames[0].payload)
-  #expect(response == .hello(HostCapabilities(canDisablePrivacyScreen: true)))
+  #expect(response == .hello(HostCapabilities(computerName: "Mac", controller: nil)))
   #expect(frames[1] == RelayFrame(channel: .video, payload: Data(repeating: 0xAB, count: 1200)))
 }
 
@@ -63,13 +63,15 @@ import Testing
 
   let requests: [ControlRequest] = [
     .beginSession(SessionOptions(
-      privacyScreen: false, display: DisplayGeometry(pixelWidth: 1200, pixelHeight: 2622), maxBitrate: 20_000_000,
-      decodesFullChroma: true, highDynamicRange: true
-    )),
+      display: DisplayGeometry(pixelWidth: 1200, pixelHeight: 2622), maxBitrate: 20_000_000,
+      decodesFullChroma: true, highDynamicRange: true, maxFrameRate: 30, fitsContent: true
+    ), role: .observe),
+    .takeControl,
     .resizeDisplay(pixelWidth: 2622, pixelHeight: 1200),
     .requestKeyframe,
     .receiverReport(ReceiverReport(receivedBytes: 120_000, milliseconds: 250, queueDelay: 4, capacity: 180_000_000)),
     .setMaxBitrate(3_000_000),
+    .setFitsContent(true),
     .key(keysym: Keysym.commandLeft, down: true),
     .text("你好"),
     .fetchMenuBar,
@@ -78,8 +80,10 @@ import Testing
     .fetchLauncher(cachedIcons: ["/System/Applications/Notes.app"]),
     .openApp(path: "/System/Applications/Notes.app"),
     .showWindow(id: 4242, processIdentifier: 501),
+    .closeWindow(id: 4242, processIdentifier: 501),
     .pointer(x: 0.25, y: 1, buttons: 1),
     .scroll(x: 0.5, y: 0.5, dx: 0, dy: -0.0125, phase: .changed),
+    .magnify(x: 0.5, y: 0.5, amount: -0.04, phase: .changed),
   ]
   for request in requests {
     #expect(try decoder.decode(ControlRequest.self, from: encoder.encode(request)) == request)
@@ -92,9 +96,12 @@ import Testing
     MenuItem(title: "显示边栏", mark: "✓", shortcut: "⌃⌘S"),
   ]
   let responses: [ControlResponse] = [
-    .hello(HostCapabilities(canDisablePrivacyScreen: true)),
-    .hello(HostCapabilities(canDisablePrivacyScreen: false, computerName: "苹果盒子")),
-    .sessionReady(appliedPrivacyScreen: false, display: DisplayGeometry(pixelWidth: 1200, pixelHeight: 2622)),
+    .hello(HostCapabilities(computerName: "Mac", controller: nil)),
+    .hello(HostCapabilities(computerName: "苹果盒子", controller: "Ann 的 iPhone")),
+    .sessionReady(display: DisplayGeometry(pixelWidth: 1200, pixelHeight: 2622)),
+    .controller(.you, showsWindow: true),
+    .controller(.other(name: "Ann 的 iPhone"), showsWindow: false),
+    .controller(.nobody, showsWindow: false),
     .sessionFailed("需要录屏权限"),
     .display(DisplayGeometry(pixelWidth: 2622, pixelHeight: 1200)),
     .quality(StreamQuality(bitrate: 16_000_000, framesPerSecond: 60, fullChroma: true, scale: 1, highDynamicRange: true)),
@@ -102,13 +109,16 @@ import Testing
     .menu(processIdentifier: 501, index: 2, items: items),
     .menuFailed("需要辅助功能权限"),
     .launcher(LauncherContents(
-      windows: [LauncherWindow(id: 4242, processIdentifier: 501, title: "下载", appName: "访达", appPath: "/System/Library/CoreServices/Finder.app")],
+      windows: [LauncherWindow(id: 4242, processIdentifier: 501, title: "下载", appName: "访达", appPath: "/System/Library/CoreServices/Finder.app", width: 920, height: 436)],
+      dock: [LauncherApp(path: "/System/Applications/Mail.app", name: "邮件", fileName: "Mail", isRunning: true, badge: "447")],
       apps: [LauncherApp(path: "/System/Applications/Notes.app", name: "备忘录", fileName: "Notes", isRunning: false)],
       notice: "需要屏幕录制权限才能显示窗口"
     )),
     .appIcon(path: "/System/Applications/Notes.app", png: Data([0x89, 0x50, 0x4E, 0x47])),
     .windowThumbnail(id: 4242, jpeg: Data([0xFF, 0xD8, 0xFF])),
     .launchFailed("找不到 Pinnace 显示器"),
+    .windowClosed,
+    .closeFailed("App 没有关闭这个窗口"),
   ]
   for response in responses {
     #expect(try decoder.decode(ControlResponse.self, from: encoder.encode(response)) == response)
