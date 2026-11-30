@@ -86,6 +86,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private var outboxBusy = false
   private var pendingVideoBytes = 0
 
+  /// When a frame last came in, and when one was last queued to go out, for the liveness pings (`Relay.pingAfter`).
+  private var lastHeard = ContinuousClock.now
+  private var lastSent = ContinuousClock.now
+  private var heartbeat: DispatchSourceTimer?
+
   init(
     id: UUID,
     client: NWConnection,
@@ -127,6 +132,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
           guard let key = Relay.peerKey(of: client) else { return stop() }
           peerKey = key
           receive()
+          startHeartbeat()
           Task { [weak self, trust, capabilities] in
             let standing = await trust.standing(of: key)
             let mayPair = await trust.isPairingOpen
@@ -214,9 +220,10 @@ nonisolated final class RelaySession: @unchecked Sendable {
   }
 
   private func handle(_ frame: RelayFrame) {
+    lastHeard = ContinuousClock.now
     switch frame.channel {
     case .control:
-      guard let request = try? JSONDecoder().decode(ControlRequest.self, from: frame.payload) else {
+      guard let request = try? ControlRequest.decode(frame.payload) else {
         return unreadable(frame)
       }
       return handleControl(request)
@@ -231,6 +238,27 @@ nonisolated final class RelaySession: @unchecked Sendable {
       return
     case .video, .audio, .blob:
       return unreadable(frame)
+    }
+  }
+
+  /// Pings the phone when nothing has gone out for `Relay.pingAfter`, and closes the connection when nothing has come in
+  /// for `Relay.deadAfter`: the phone answers each ping with a pong, so a silent phone is gone.
+  private func startHeartbeat() {
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: .now() + 1, repeating: 1)
+    timer.setEventHandler { [weak self] in self?.heartbeatTick() }
+    timer.resume()
+    heartbeat = timer
+  }
+
+  private func heartbeatTick() {
+    let now = ContinuousClock.now
+    if lastHeard.duration(to: now) >= .seconds(Relay.deadAfter) {
+      log.info("Client \(self.id.uuidString, privacy: .public) silent for \(Relay.deadAfter) s; closing")
+      return stop()
+    }
+    if lastSent.duration(to: now) >= .seconds(Relay.pingAfter) {
+      enqueue(RelayFrame(channel: .ping, payload: Pairing.random(count: 8)).encode(), kind: .control)
     }
   }
 
@@ -539,6 +567,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
 
   private func enqueue(_ data: Data, kind: Kind, closesAfter: Bool = false) {
     guard !stopped else { return }
+    lastSent = ContinuousClock.now
     if kind == .video { pendingVideoBytes += data.count }
     outbox.append((data, kind, closesAfter))
     pump()
@@ -572,6 +601,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
     if case .passkey = admission { Task { [trust, id] in _ = await trust.codeAttemptFailed(connection: id) } }
     if case .checking = admission { Task { [trust, id] in _ = await trust.codeAttemptFailed(connection: id) } }
     if case .awaitingPassword(paired: true) = admission { Task { [trust] in await trust.passwordAbandoned() } }
+    heartbeat?.cancel()
+    heartbeat = nil
     streamer?.stop()
     streamer = nil
     client.stateUpdateHandler = nil

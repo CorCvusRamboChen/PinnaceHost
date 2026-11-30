@@ -38,9 +38,9 @@ private let vectorsFile = URL(filePath: #filePath)
     let json = Data(message.json.utf8)
     switch message.direction {
     case "request":
-      #expect(try canonical(JSONDecoder().decode(ControlRequest.self, from: json)) == message.json)
+      #expect(try canonical(ControlRequest.decode(json)) == message.json)
     case "response":
-      #expect(try canonical(JSONDecoder().decode(ControlResponse.self, from: json)) == message.json)
+      #expect(try canonical(ControlResponse.decode(json)) == message.json)
     default:
       Issue.record("unknown direction \(message.direction)")
     }
