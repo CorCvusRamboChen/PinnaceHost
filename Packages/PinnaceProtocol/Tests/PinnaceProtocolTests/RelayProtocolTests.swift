@@ -48,11 +48,11 @@ import Testing
   }
 
   var oversized = RelayFrameParser()
-  let tooBig = UInt32(PinnaceRelay.maxFrameSize + 1)
+  let tooBig = UInt32(Relay.maxFrameSize + 1)
   var header = Data([RelayChannel.video.rawValue])
   withUnsafeBytes(of: tooBig.bigEndian) { header.append(contentsOf: $0) }
   oversized.append(header)
-  #expect(throws: RelayFrameError.frameTooLarge(PinnaceRelay.maxFrameSize + 1)) {
+  #expect(throws: RelayFrameError.frameTooLarge(Relay.maxFrameSize + 1)) {
     _ = try oversized.next()
   }
 }

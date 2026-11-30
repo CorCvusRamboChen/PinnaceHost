@@ -1,2 +1,9 @@
 # Per-developer signing settings; see Config/PinnaceHost.xcconfig.
 Config/Local.xcconfig
+
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.build/
+.swiftpm/

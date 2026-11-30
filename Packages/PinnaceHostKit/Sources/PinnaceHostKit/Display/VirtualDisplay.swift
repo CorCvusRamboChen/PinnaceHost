@@ -1,0 +1,173 @@
+import AppKit
+import CGVirtualDisplay
+// Its key constants are C globals Swift takes for mutable state; ColorSync never changes them.
+@preconcurrency import ColorSync
+import CoreGraphics
+import Foundation
+import OSLog
+import PinnaceProtocol
+
+private let log = Logger.host("VirtualDisplay")
+
+/// A HiDPI display that exists only for the phone, made with CoreGraphics' private virtual display API.
+///
+/// It goes away when this object does, except while the Mac's own displays sleep: WindowServer then puts off removing
+/// it until they wake. So the host keeps them awake until it lets its last display go.
+@MainActor
+public final class VirtualDisplay {
+  private let display: CGVirtualDisplay
+  public private(set) var geometry: DisplayGeometry
+  /// HDR only when the phone shows it: apps draw differently on an HDR display, and pay for it, as Mail's web views do
+  /// moving onto one, even when the stream would show none of it.
+  public let highDynamicRange: Bool
+  /// Points at the bottom of the display that no window and no pointer uses and the stream leaves out. The Dock comes
+  /// up on a display when the pointer reaches its bottom edge, which the pointer then can't.
+  public nonisolated static let dockStrip = 8
+  /// The menu bar's height in points when macOS puts one on the display, 0 when it doesn't. The display is that much
+  /// taller, and its top is left out of `area` and of the stream.
+  public private(set) var menuBarHeight = 0
+
+  public var id: CGDirectDisplayID { display.displayID }
+
+  public init?(_ geometry: DisplayGeometry, highDynamicRange: Bool) async {
+    let descriptor = CGVirtualDisplayDescriptor()
+    descriptor.queue = .main
+    descriptor.name = "Pinnace"
+    descriptor.maxPixelsWide = 4096
+    descriptor.maxPixelsHigh = 4096
+    descriptor.sizeInMillimeters = CGSize(width: 70, height: 150)
+    descriptor.vendorID = 0x5049
+    descriptor.productID = 0x4E41
+    // Display P3, an iPhone screen's gamut.
+    descriptor.redPrimary = CGPoint(x: 0.680, y: 0.320)
+    descriptor.greenPrimary = CGPoint(x: 0.265, y: 0.690)
+    descriptor.bluePrimary = CGPoint(x: 0.150, y: 0.060)
+    descriptor.whitePoint = CGPoint(x: 0.3127, y: 0.3290)
+    descriptor.terminationHandler = { _, _ in }
+    // ColorSync registers a device for good for every serial it sees, and after any display change reads its whole
+    // registry once per device. Input methods wait for that, and every app coming forward waits for its input method:
+    // 10 s and more with a couple of hundred devices. So displays share the lowest serials, each taking the first that
+    // no other display holds, one still held being refused, and the host never adds more than 4 devices: one phone's,
+    // the spare, and one of each still going away.
+    guard let display = (1...4).lazy.compactMap({ (serial: UInt32) -> CGVirtualDisplay? in
+      descriptor.serialNum = serial
+      return CGVirtualDisplay(descriptor: descriptor)
+    }).first else { return nil }
+    log.notice("Display \(display.displayID) made with serial \(descriptor.serialNum)")
+    self.display = display
+    self.geometry = geometry
+    self.highDynamicRange = highDynamicRange
+    // The first mode a new display gets is its 1x one, however HiDPI its settings; only a later change picks the
+    // HiDPI mode. So it starts a point wider and then takes its real size.
+    await apply(width: geometry.pixelWidth / 2 + 1, height: geometry.pixelHeight / 2)
+    menuBarHeight = await measureMenuBar()
+    await resize(to: geometry)
+  }
+
+  /// How many displays ColorSync keeps registered that aren't connected. Each one slows every app coming forward after
+  /// a display change (see `init`); other tools that make virtual displays with new serials each time add them, and
+  /// only root can take them out, with `scripts/forget-displays.swift`. Takes seconds when there are hundreds.
+  public nonisolated static func disconnectedColorSyncDisplays() -> Int {
+    final class Found { var ids: Set<String> = [] }
+    let found = Found()
+    ColorSyncIterateDeviceProfiles({ info, context in
+      let entry = info! as NSDictionary
+      guard (entry[kColorSyncDeviceClass.takeUnretainedValue()] as? String)
+        == (kColorSyncDisplayDeviceClass.takeUnretainedValue() as String),
+        let id = entry[kColorSyncDeviceID.takeUnretainedValue()]
+      else { return true }
+      Unmanaged<Found>.fromOpaque(context!).takeUnretainedValue().ids.insert(CFUUIDCreateString(nil, (id as! CFUUID)) as String)
+      return true
+    }, Unmanaged.passUnretained(found).toOpaque())
+    var online = [CGDirectDisplayID](repeating: 0, count: 32)
+    var count: UInt32 = 0
+    CGGetOnlineDisplayList(32, &online, &count)
+    let connected = online.prefix(Int(count)).compactMap { CGDisplayCreateUUIDFromDisplayID($0)?.takeRetainedValue() }
+      .map { CFUUIDCreateString(nil, $0) as String }
+    return found.ids.subtracting(connected).count
+  }
+
+  /// How many points the display has for each it has at the phone's size: above 1 while it makes room for a window
+  /// that can't be made as small as the phone's screen, which shows all of it, smaller. The stream stays the phone's
+  /// size either way. Set by `fit(_:)` for each window placed on the display.
+  public private(set) var pointScale = 1.0
+
+  /// The part of the display where windows go, in global coordinates, top-left origin, as `CGDisplayBounds` gives
+  /// them: below the menu bar and above the strip. The stream shows the same part.
+  public var area: CGRect {
+    let bounds = CGDisplayBounds(id)
+    let menuBar = CGFloat(menuBarHeight)
+    let strip = CGFloat(Self.dockStrip)
+    return CGRect(x: bounds.minX, y: bounds.minY + menuBar, width: bounds.width, height: bounds.height - menuBar - strip)
+  }
+
+  /// Gives the display a new size, at the phone's own scale, HiDPI's two of its pixels to a point, and returns once it
+  /// has it.
+  public func resize(to geometry: DisplayGeometry) async {
+    self.geometry = geometry
+    pointScale = 1
+    await apply(
+      width: geometry.pixelWidth / 2, height: geometry.pixelHeight / 2 + menuBarHeight + Self.dockStrip
+    )
+  }
+
+  /// Gives `area` just the room for `size` in points, keeping the display's shape, and no less than the phone's own size,
+  /// and returns once the display has it: larger for a window that can't be made as small as the phone's screen, back
+  /// to the phone's size for one that can. Returns whether the display's points changed.
+  @discardableResult
+  public func fit(_ size: CGSize) async -> Bool {
+    let width = Double(geometry.pixelWidth / 2)
+    let height = Double(geometry.pixelHeight / 2)
+    let chrome = menuBarHeight + Self.dockStrip
+    // The descriptor allows 4096 pixels a side, 2048 points, menu bar and strip included.
+    let scale = min(max(size.width / width, size.height / height, 1), 2048 / width, (2048 - Double(chrome)) / height)
+    guard scale != pointScale else { return false }
+    pointScale = scale
+    await apply(width: Int((width * scale).rounded(.up)), height: Int((height * scale).rounded(.up)) + chrome)
+    return true
+  }
+
+  /// The mode's transfer function that makes the display HDR, with five times SDR white's headroom, so apps draw
+  /// highlights brighter than white on it; 0 is SDR. Found by trying: the private API names neither.
+  private static let perceptualQuantizer: UInt32 = 1
+
+  /// Gives the display one HiDPI mode `width` by `height` points, and returns once it has it.
+  private func apply(width: Int, height: Int) async {
+    let settings = CGVirtualDisplaySettings()
+    settings.hiDPI = 1
+    settings.modes = [
+      CGVirtualDisplayMode(
+        width: UInt(width), height: UInt(height), refreshRate: 60,
+        transferFunction: highDynamicRange ? Self.perceptualQuantizer : 0
+      )
+    ]
+    display.apply(settings)
+    await settle { $0.pixelWidth == width * 2 && $0.pixelHeight == height * 2 }
+  }
+
+  /// Waits up to two seconds for the display's mode to match.
+  private func settle(until matches: (DisplayGeometry) -> Bool) async {
+    for _ in 0..<40 {
+      if let mode = CGDisplayCopyDisplayMode(id),
+         matches(DisplayGeometry(pixelWidth: mode.pixelWidth, pixelHeight: mode.pixelHeight)) {
+        return
+      }
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+  }
+
+  /// The menu bar's height from its screen's frame and visible frame, which differ at the top by the bar. AppKit learns
+  /// of a new display a moment after CoreGraphics does, so it is waited for.
+  private func measureMenuBar() async -> Int {
+    for _ in 0..<20 {
+      if let screen = NSScreen.screens.first(where: { $0.displayID == id }) {
+        let height = Int((screen.frame.maxY - screen.visibleFrame.maxY).rounded())
+        log.notice("Menu bar on display \(self.id): \(height) points")
+        return height
+      }
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    log.error("Display \(self.id) not in AppKit's screens after 1 s; taken to have no menu bar")
+    return 0
+  }
+}
