@@ -127,9 +127,9 @@ extension [AXUIElement] {
 extension [TouchBarElement] {
   /// The title of the item a scrubber, such as Safari's tab scrubber, has selected.
   fileprivate var selectedScrubberItemTitle: String? {
-    lazy.compactMap { element in
+    firstNonNil { element in
       element.role == "AXScrubberItem" && element.isSelected ? element.title : element.children.selectedScrubberItemTitle
-    }.first
+    }
   }
 }
 
@@ -197,7 +197,7 @@ extension AXUIElement {
     let children = value(kAXChildrenAttribute) as? [AXUIElement] ?? []
     if children.contains(where: { $0.value(kAXRoleAttribute) as? String == "AXWebArea" }) { return self }
     guard depth > 0 else { return nil }
-    return children.lazy.compactMap { $0.pageViewport(depth: depth - 1) }.first
+    return children.firstNonNil { $0.pageViewport(depth: depth - 1) }
   }
 }
 

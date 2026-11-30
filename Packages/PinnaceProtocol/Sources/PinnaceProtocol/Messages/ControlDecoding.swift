@@ -15,8 +15,8 @@ extension ControlResponse {
 }
 
 /// The synthesized decoders skip keys they don't read. So the message is encoded again, and every key that came in
-/// must come back out: a key without a field behind it is missing from the encoding. An optional field sent as `null`
-/// is refused too, since the encoding leaves an absent field out.
+/// must come back out: a key without a field behind it is missing from the encoding. A `null` is let through, since the
+/// encoding leaves an absent optional out; one for a field that isn't optional already failed to decode.
 private func decodeControl<T: Codable>(_ type: T.Type, from payload: Data) throws(WireError) -> T {
   guard let value = try? JSONDecoder().decode(type, from: payload) else { throw .malformed(.control) }
   let encoder = JSONEncoder()
@@ -35,7 +35,9 @@ private func decodeControl<T: Codable>(_ type: T.Type, from payload: Data) throw
 private func keysWereWritten(_ received: Any, in written: Any) -> Bool {
   if let object = received as? [String: Any] {
     guard let writtenObject = written as? [String: Any] else { return false }
-    return object.allSatisfy { key, value in writtenObject[key].map { keysWereWritten(value, in: $0) } ?? false }
+    return object.allSatisfy { key, value in
+      writtenObject[key].map { keysWereWritten(value, in: $0) } ?? (value is NSNull)
+    }
   }
   if let array = received as? [Any] {
     guard let writtenArray = written as? [Any], writtenArray.count == array.count else { return false }

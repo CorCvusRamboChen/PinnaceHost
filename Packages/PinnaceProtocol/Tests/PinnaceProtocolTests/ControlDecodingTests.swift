@@ -39,11 +39,17 @@ private let sessionOptions = #""options":{"display":{"pixelWidth":1180,"pixelHei
   #expect(throws: WireError.malformed(.control)) { try ControlRequest.decode(json(nested)) }
 }
 
-@Test func nullForAnAbsentOptionalIsRefused() {
+@Test func nullIsReadAsAnAbsentOptional() throws {
   let withNull = #"{"beginSession":{"options":{"display":{"pixelWidth":1180,"pixelHeight":2556},"maxBitrate":20000000,"#
     + #""decodesFullChroma":true,"highDynamicRange":false,"maxFrameRate":null,"fitsContent":true,"#
     + #""videoCodecs":["hevc"],"audioCodecs":["aac-eld"]},"role":"control"}}"#
-  #expect(throws: WireError.malformed(.control)) { try ControlRequest.decode(json(withNull)) }
+  let withoutNull = #"{"beginSession":{\#(sessionOptions),"role":"control"}}"#
+  #expect(try ControlRequest.decode(json(withNull)) == ControlRequest.decode(json(withoutNull)))
+  #expect(try ControlResponse.decode(json(#"{"textInputFocus":{"state":null}}"#)) == .textInputFocus(state: nil))
+}
+
+@Test func nullForARequiredFieldIsRefused() {
+  #expect(throws: WireError.malformed(.control)) { try ControlRequest.decode(json(#"{"openApp":{"path":null}}"#)) }
 }
 
 @Test func unknownFieldInAResponseIsRefused() {

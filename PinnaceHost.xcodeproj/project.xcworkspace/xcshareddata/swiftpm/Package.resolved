@@ -1,0 +1,15 @@
+{
+  "originHash" : "71b2e4d7fbb47f2d11bc684e3195652057df2c50071abc8ffa7d5310479d9928",
+  "pins" : [
+    {
+      "identity" : "permissionflow",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jaywcjlove/PermissionFlow.git",
+      "state" : {
+        "revision" : "65434c9ae04dba97cf52c1dffbe3e4e62b547c82",
+        "version" : "2.11.4"
+      }
+    }
+  ],
+  "version" : 3
+}

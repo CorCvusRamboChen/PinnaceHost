@@ -27,7 +27,7 @@ public enum RelayFrameError: Error, Equatable, CustomStringConvertible {
 
   public var description: String {
     switch self {
-    case .badPreamble: "对方不是 Pinnace，或前导无效"
+    case .badPreamble: "无法与目标设备建立友好的连接"
     case .unsupportedVersion(let version): "协议版本不支持：\(version)"
     case .unknownChannel(let raw): "未知中继通道：\(raw)"
     case .frameTooLarge(let size): "中继帧过大（\(size) 字节）"

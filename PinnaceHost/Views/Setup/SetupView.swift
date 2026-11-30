@@ -99,7 +99,7 @@ struct SetupView: View {
         )
       }
       .background(.background.secondary, in: .rect(cornerRadius: 12))
-      Text("没有弹出系统提示时，再点一次「授权」会打开「系统设置 → 隐私与安全性」，在列表中打开 Pinnace Host 即可。这里会自动更新。")
+      Text("没有弹出系统提示时，再点一次「授权」会打开「系统设置」里对应的一页，把旁边浮窗里的 Pinnace Host 拖进列表并打开即可。这里会自动更新。")
         .font(.callout)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)

@@ -131,6 +131,10 @@ nonisolated final class RelaySession: @unchecked Sendable {
           // Required by the listener's TLS, so only a broken handshake leaves it out.
           guard let key = Relay.peerKey(of: client) else { return stop() }
           peerKey = key
+          // First in the outbox, so ahead of the greeting: the preamble, then the bottle (`Host/Protocol/v1.md`, 3 and 4).
+          enqueue(
+            Relay.preamble + RelayFrame(channel: .bottle, payload: Data(Relay.bottleText.utf8)).encode(), kind: .control
+          )
           receive()
           startHeartbeat()
           Task { [weak self, trust, capabilities] in

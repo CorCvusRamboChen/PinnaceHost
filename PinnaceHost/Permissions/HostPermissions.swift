@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Observation
+import PermissionFlow
 import ScreenCaptureKit
 import ServiceManagement
 
@@ -25,6 +26,11 @@ final class HostPermissions {
   /// Permissions already asked for once. macOS shows its prompt only the first time, so asking again opens System
   /// Settings instead.
   @ObservationIgnored private var asked: Set<String> = []
+  /// Opens the permission's pane in System Settings with a panel beside it, from which Pinnace Host can be dragged into
+  /// the list.
+  @ObservationIgnored private let settingsGuide = PermissionFlow.makeController(
+    configuration: .init(requiredAppURLs: [Bundle.main.bundleURL], localeIdentifier: "zh-Hans")
+  )
 
   init() {
     refresh()
@@ -50,7 +56,7 @@ final class HostPermissions {
 
   func requestAccessibility() {
     guard asked.insert("accessibility").inserted else {
-      return openSettings("Privacy_Accessibility")
+      return settingsGuide.authorize(pane: .accessibility, suggestedAppURLs: [Bundle.main.bundleURL])
     }
     // The string value of kAXTrustedCheckOptionPrompt; the imported global is not concurrency-safe.
     AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
@@ -58,7 +64,7 @@ final class HostPermissions {
 
   func requestScreenRecording() {
     guard asked.insert("screenRecording").inserted else {
-      return openSettings("Privacy_ScreenCapture")
+      return settingsGuide.authorize(pane: .screenRecording, suggestedAppURLs: [Bundle.main.bundleURL])
     }
     // CGRequestScreenCaptureAccess shows nothing since macOS 15; asking ScreenCaptureKit for content does.
     SCShareableContent.getWithCompletionHandler { _, _ in }
@@ -76,11 +82,6 @@ final class HostPermissions {
     process.arguments = ["-c", "sleep 0.5; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
     try? process.run()
     NSApp.terminate(nil)
-  }
-
-  private func openSettings(_ pane: String) {
-    guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") else { return }
-    NSWorkspace.shared.open(url)
   }
 
   /// CGPreflightScreenCaptureAccess keeps answering what it did at launch, so a permission given since shows only in

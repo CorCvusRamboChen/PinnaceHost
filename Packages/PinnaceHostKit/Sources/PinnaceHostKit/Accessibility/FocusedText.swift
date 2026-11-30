@@ -47,8 +47,8 @@ public struct FocusedText: @unchecked Sendable {
     // A page first: a web input lets go once its page has focus, and so does a browser's address field.
     let roles = ["AXWebArea", kAXTableRole, kAXOutlineRole, kAXListRole, kAXBrowserRole]
     let candidates = window.descendants(depth: 8).filter { $0.isSettable(kAXFocusedAttribute) == true }
-    let target = roles.lazy.compactMap { role in candidates.first { $0.value(kAXRoleAttribute) as? String == role } }.first
-    guard let target else { return }
+    guard let target = roles.firstNonNil({ role in candidates.first { $0.value(kAXRoleAttribute) as? String == role } })
+    else { return }
     target.set(kAXFocusedAttribute, kCFBooleanTrue)
   }
 }

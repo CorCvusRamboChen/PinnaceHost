@@ -49,10 +49,10 @@ public final class VirtualDisplay {
     // 10 s and more with a couple of hundred devices. So displays share the lowest serials, each taking the first that
     // no other display holds, one still held being refused, and the host never adds more than 4 devices: one phone's,
     // the spare, and one of each still going away.
-    guard let display = (1...4).lazy.compactMap({ (serial: UInt32) -> CGVirtualDisplay? in
+    guard let display = (1...4).firstNonNil({ (serial: UInt32) -> CGVirtualDisplay? in
       descriptor.serialNum = serial
       return CGVirtualDisplay(descriptor: descriptor)
-    }).first else { return nil }
+    }) else { return nil }
     log.notice("Display \(display.displayID) made with serial \(descriptor.serialNum)")
     self.display = display
     self.geometry = geometry
