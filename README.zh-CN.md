@@ -4,7 +4,7 @@
 
 # Pinnace Host
 
-**专为掌上触控重塑的远程桌面：[Pinnace](https://pinnace.app) 的 Mac 端。**
+**Mac 远程桌面服务端，[Pinnace](https://pinnace.app) 背后的那台 Mac。**
 
 [English](README.md) | 简体中文
 
@@ -16,79 +16,36 @@
 
 </div>
 
-Pinnace Host 是一个菜单栏 app。它不把 Mac 的屏幕缩小塞进手机，而是给每台配对的手机一块专属的显示器，大小按手机来，
-推流过去，再把手机上的触摸、键盘和指针操作传回 Mac。你的 app 窗口可以挪到这块显示器上，菜单和 Touch Bar 也会变成
-适合触控的样子一起过去。
+Pinnace Host 是 [Pinnace App](https://pinnace.app) 的桌面服务端。
 
-这个仓库包含 Mac 端、它使用的线上协议（规范、测试向量、Swift 实现和 Rust 核心）以及摄像头扩展。
-**手机客户端请到 [pinnace.app](https://pinnace.app) 下载。**
+Pinnace 是一款重塑触控体验的远程桌面软件，精心设计的交互与界面，为你带来在移动设备上更舒适的操作体验。
+
+我们开源了 Pinnace Host 服务端及协议，我们希望让你用的安心，得知我们没有，也绝不会截取、收集你的屏幕信息及操作。你可以尽情审计，也欢迎一起添砖加瓦。
 
 ## 功能
 
-- **手机专属显示器。** 一块和手机尺寸、比例一致的虚拟显示器，用 HEVC 推流；任意窗口都能挪上去，也能直接在上面打开
-  app。
-- **原生菜单、键盘和 Touch Bar。** 通过辅助功能读取前台 app 的菜单栏和 Touch Bar，以触控控件的形式显示；打字直接输入到
-  当前的文本框，键盘布局也一并照顾到。
-- **声音。** Mac 本机的声音用 AAC-ELD 编码后在手机上播放。
-- **从手机解锁。** 知道登录密码的手机可以解锁一台锁屏的 Mac。
-- **隐私屏幕。** 手机使用 Mac 时，Mac 自己的显示器会被遮住，坐在电脑前的人看不到会话内容。
-- **iPhone 当摄像头。** 可选的摄像头扩展会在 FaceTime、Zoom 等所有摄像头 app 里加入「Pinnace 摄像头」，画面来自手机。
-- **随处连接。** 在局域网内手机通过 Bonjour 找到 Mac；在外面两端直接打洞穿透 NAT，失败时退回到你自己 Cloudflare
-  账号里的中继。
+- **1:1 视网膜专属显示器。** Mac 端按你设备的尺寸和比例新建一块虚拟显示器，用 HEVC 推流：文字不用双指放大也清晰，
+  终端按手机的宽度换行，桌上的显示器布局纹丝不动。
+- **侧边快捷栏与修饰键。** ⌘C、⌘V 一点即用，还有完整的 ⌃ ⌥ ⌘ 一排：按快捷键、在终端里 ⌃C，或批准 Claude Code
+  的工具调用都很顺手。
+- **原生菜单与 Touch Bar。** 前台 app 的菜单栏和 Touch Bar 变成触控控件：文件、编辑、审阅以及每个 app 自己的命令，
+  手指一点就到。
+- **原生输入与听写。** 直接用设备自己的键盘、自动纠错、语音听写和输入法，中文与日本語都行；文字直接输入到 Mac 上
+  当前的文本框。
+- **窗口与程序坞总览抽屉。** 所有窗口的实时缩略图按 app 分组，程序坞就在旁边；点一下，它就铺满你的屏幕。
+- **声音。** Mac 本机的声音在你的设备上播放。
+- **从设备解锁。** 知道登录密码的设备可以解锁一台锁屏的 Mac。
+- **隐私屏幕。** 你连接期间，Mac 自己的显示器会被遮住，坐在电脑前的人看不到会话内容。
+- **iPhone 当摄像头。** 可选的「Pinnace 摄像头」让 Mac 上的 FaceTime、Zoom 等所有摄像头 app 都能用上 iPhone 的摄像头。
+- **随处连接。** 同一网络下设备会自己找到 Mac；在外面两端直接穿透 NAT 连接，不行时退回到你自己 Cloudflare 账号里的中继。
 
 ## 安装
 
-### 环境要求
+1. 从 [Releases](https://github.com/hiouttime/PinnaceHost/releases) 下载 `PinnaceHost-<版本>.dmg`，打开后把
+   Pinnace Host 拖到「应用程序」。
+2. 打开 Pinnace Host，按设置窗口的引导完成设置（见[快速开始](#快速开始)）。
 
-- Apple 芯片的 Mac，macOS 26 或更高版本。
-- Xcode 27.2 或更高版本。
-- 通过 [rustup](https://rustup.rs) 安装的 Rust stable，以及这些 Apple 目标：
-
-  ```sh
-  rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
-  ```
-
-  需要 iOS 目标，是因为同一个 `PinnaceCore` 包也给手机 app 用。
-
-### 从源码构建
-
-```sh
-git clone https://github.com/hiouttime/PinnaceHost.git
-cd PinnaceHost
-scripts/install.sh
-```
-
-`install.sh` 会编译 Rust 核心和 app，放到 `/Applications/PinnaceHost.app` 并打开。再次运行会原地替换并保持签名不变，
-已经授予的权限不用重新给。想在 `.build/` 里得到 Developer ID 签名并公证过的 DMG，运行 `scripts/package.sh`。
-
-要在 Xcode 里开发，先运行一次 `Core/ffi/build-apple.sh`（改了 `Core/` 之后也要重新运行）：`PinnaceCore` 包的二进制
-和生成的 Swift 是构建产物，不在 git 里。然后打开 `PinnaceHost.xcodeproj`。
-
-如果 `xcode-select` 指向 Command Line Tools，Xcode 和 SwiftPM 命令前要加上
-`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`；脚本里已经加了。
-
-### 签名
-
-`Config/PinnaceHost.xcconfig` 里只有占位值：没有 team、bundle id 前缀是 `com.example`、没有 entitlements，也没有
-Cloudflare 客户端。要用自己的 Apple team 签名，新建 `Config/Local.xcconfig`（已被 gitignore）：
-
-```
-DEVELOPMENT_TEAM = ABCDE12345
-PINNACE_BUNDLE_ID_PREFIX = com.yourname
-PINNACE_HOST_ENTITLEMENTS = $(SRCROOT)/Config/Local.entitlements
-```
-
-`PINNACE_HOST_ENTITLEMENTS` 是可选的。不设置的话 Mac 端照样能运行，只是没有摄像头，也只信任在这台 Mac 上配对过的
-手机。可能需要写进去的 entitlements：
-
-- `com.apple.developer.system-extension.install`，用于摄像头扩展。需要付费的 Apple Developer team，并且描述文件包含
-  System Extension 能力；`install.sh` 带了 `-allowProvisioningUpdates`，Xcode 可以自动加上。
-- 带 CloudKit 的 iCloud 容器（`com.apple.developer.icloud-container-identifiers` 和
-  `com.apple.developer.icloud-services`），用于不经配对直接信任同一 iCloud 账号下的设备。Mac 端从自己的签名里读出
-  容器，手机端必须使用同一个容器。
-
-`PINNACE_CLOUDFLARE_CLIENT_ID` 用于开启远程连接，填你自己 Cloudflare 账号里的 OAuth 客户端；客户端需要什么配置，见
-`Config/PinnaceHost.xcconfig`。
+需要 Apple 芯片的 Mac，macOS 26 或更高版本。目前发布的都是预览版，可能还有问题。
 
 ## 快速开始
 
@@ -96,38 +53,75 @@ PINNACE_HOST_ENTITLEMENTS = $(SRCROOT)/Config/Local.entitlements
 
 1. **授予权限。**
    - **辅助功能**：用于点击、滚动和打字，读取菜单和 Touch Bar，以及摆放窗口。
-   - **屏幕录制**：用于推流手机的显示器和显示窗口预览。
-   - **录制音频**：用于把 Mac 的声音传到手机上。
+   - **屏幕录制**：用于推流你设备的显示器和显示窗口预览。
+   - **录制音频**：用于把 Mac 的声音传到你的设备上。
 
-   如果没有弹出授权窗口，请在「系统设置」›「隐私与安全性」里手动添加 Pinnace Host。
-   这一步还可以安装**可选的摄像头扩展**：点「安装」，然后在「系统设置」›「通用」›「登录项与扩展」里允许它。
-2. **添加客户端。** 在手机上从 [pinnace.app](https://pinnace.app) 安装 Pinnace，与这台 Mac 配对。手机只需输入一次
-   Mac 的登录密码；登录了同一 iCloud 账号的手机无需配对即被信任。
+   设置窗口会打开每项权限在「系统设置」里对应的面板，旁边附一个小窗，把 Pinnace Host 拖进列表即可。
+   这一步还可以安装**可选的摄像头**：点「安装」，然后在「系统设置」›「通用」›「登录项与扩展」里允许它。
+2. **添加设备。** 从 [pinnace.app](https://pinnace.app) 安装 Pinnace，与这台 Mac 配对。只需输入一次 Mac 的登录密码；
+   登录了同一 iCloud 账号的设备无需配对即被信任。
 3. **配置连接方式。** 局域网开箱即用。要从别处连接，登录你的 Cloudflare 账号；登录之前，Mac 端会先告诉你它会在账号里
    创建哪些资源。
 
-之后 Pinnace Host 常驻菜单栏，你可以在那里看到连接情况、配对新手机或重新打开设置。
+之后 Pinnace Host 常驻菜单栏，你可以在那里看到连接情况、配对新设备或重新打开设置。
 
 ## 隐私保护
 
-Pinnace Host 没有账号体系、没有统计分析、没有遥测，中间也没有任何 Pinnace 的服务器。
+你的设备之间直接通信，其余用到的都是你自己的账号。
 
 - **端到端加密。** 手机和 Mac 在 5988 端口上用 TLS 1.3 或 QUIC 通信，只凭配对时固定下来的设备密钥互相认可。屏幕、
   声音、输入和摄像头的每个字节都在这条加密通道里传输，经不经中继都一样。
-- **密码只在你的设备之间。** 手机在加密通道里把 Mac 的登录密码发送一次，以便之后解锁 Mac；Mac 像登录窗口那样校验它，
-  不会保存。只有输入了 Mac 上显示的配对码、或在同一 iCloud 账号下的手机才能走到这一步，并且每 15 分钟最多接受三次
+- **密码只在你的设备之间。** 设备在加密通道里把 Mac 的登录密码发送一次，以便之后解锁 Mac；Mac 像登录窗口那样校验它，
+  不会保存。只有输入了 Mac 上显示的配对码、或在同一 iCloud 账号下的设备才能走到这一步，并且每 15 分钟最多接受三次
   错误密码。
 - **你自己的 iCloud。** 受信任的设备列表存放在你 iCloud 账号的 CloudKit **私有**数据库中，只有你能读取。
 - **你自己的 Cloudflare。** 远程连接使用的是**你**的 Cloudflare 账号里的资源（一个作为连接请求信箱的 D1 数据库，
   以及一个 Realtime TURN 密钥），通过 OAuth 和 PKCE 登录，令牌保存在 Mac 的钥匙串里。寻找直连路径时，还会向公共
   STUN 服务器查询 Mac 的公网地址。
-- **摄像头只在使用时开启。** 只有 Mac 上有 app 正在使用「Pinnace 摄像头」时，手机的摄像头才会打开。
-- **Mac 前不藏事。** 手机连接期间，隐私屏幕会遮住 Mac 自己的显示器并提示它正在被远程使用，菜单栏也会显示有几台设备
-  已连接。
-
-一切都在这个仓库里：读代码、自己编译、亲自验证。
+- **摄像头只在使用时开启。** 只有 Mac 上有 app 正在使用「Pinnace 摄像头」时，iPhone 的摄像头才会打开。
+- **Mac 前一目了然。** 设备连接期间，隐私屏幕会提示坐在 Mac 前的人它正在被远程使用，菜单栏也会显示有几台设备已连接。
 
 ## 开发
+
+### 从源码构建
+
+需要 Xcode 27.2 或更高版本，以及通过 [rustup](https://rustup.rs) 安装的 Rust stable 和这些 Apple 目标（需要 iOS 目标，
+是因为同一个 `PinnaceCore` 包也给手机 app 用）：
+
+```sh
+rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+git clone https://github.com/hiouttime/PinnaceHost.git
+cd PinnaceHost
+scripts/install.sh
+```
+
+`install.sh` 会编译 Rust 核心和 app，放到 `/Applications/PinnaceHost.app` 并打开。再次运行会原地替换并保持签名不变，
+已经授予的权限不用重新给。`scripts/package.sh` 则在 `.build/` 里生成 Developer ID 签名并公证过的 DMG。
+
+要在 Xcode 里开发，先运行一次 `Core/ffi/build-apple.sh`（改了 `Core/` 之后也要重新运行），因为 `PinnaceCore` 包的
+二进制和生成的 Swift 是构建产物。然后打开 `PinnaceHost.xcodeproj`。如果 `xcode-select` 指向 Command Line Tools，
+Xcode 和 SwiftPM 命令前要加上 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`；脚本里已经加了。
+
+### 签名
+
+把你自己的 Apple team 写进 `Config/Local.xcconfig`（已被 gitignore）：
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+PINNACE_BUNDLE_ID_PREFIX = com.yourname
+PINNACE_HOST_ENTITLEMENTS = $(SRCROOT)/Config/Local.entitlements
+PINNACE_CLOUDFLARE_CLIENT_ID = …
+```
+
+后两项是可选的，用来开启需要你自己的能力才能用的功能：
+
+- entitlements 里加上 `com.apple.developer.system-extension.install`，就能安装摄像头。需要付费的 Apple Developer team，
+  并且描述文件包含 System Extension 能力；`install.sh` 带了 `-allowProvisioningUpdates`，Xcode 可以自动加上。
+- 带 CloudKit 的 iCloud 容器（`com.apple.developer.icloud-container-identifiers` 和
+  `com.apple.developer.icloud-services`），用于不经配对直接信任同一 iCloud 账号下的设备。Mac 端从自己的签名里读出
+  容器，手机端必须使用同一个容器。
+- `PINNACE_CLOUDFLARE_CLIENT_ID` 开启远程连接，填你自己 Cloudflare 账号里的 OAuth 客户端；客户端需要什么配置，见
+  `Config/PinnaceHost.xcconfig`。
 
 ### 测试
 
@@ -187,7 +181,7 @@ Packages/PinnaceHostKit/      Mac 端在系统上做的事，不含界面
 Core/                         pinnace-core，协议的 Rust 实现：帧、消息、密钥、配对，以及各种承载方式
                               （基于流的 TLS、QUIC、ICE）；vendor/ 里是两个打过补丁的 crate，见 Core/Cargo.toml
 Protocol/                     线上协议 v1：规范和共用的测试向量
-Config/                       构建设置、Info.plist 和 entitlements；签名占位值
+Config/                       构建设置、Info.plist 和 entitlements
 scripts/                      install.sh、package.sh、forget-displays.swift
 ```
 
@@ -224,6 +218,11 @@ Mac 端用到了几个 macOS 未公开的接口，因此不能沙盒化，也不
 <a href="https://github.com/hiouttime/PinnaceHost/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=hiouttime/PinnaceHost" alt="贡献者">
 </a>
+
+## 致谢
+
+- [snug](https://github.com/zephyr4123/snug)：特别感谢此项目为我带来的灵感，作者重新定义了我的远程体验。
+- [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow)：优雅，直观的权限授权，非常好用！
 
 ## 许可证
 

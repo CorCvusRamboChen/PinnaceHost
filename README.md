@@ -4,7 +4,7 @@
 
 # Pinnace Host
 
-**Remote desktop, reshaped for the hand: the Mac side of [Pinnace](https://pinnace.app).**
+**The remote desktop server for the Mac behind [Pinnace](https://pinnace.app).**
 
 English | [简体中文](README.zh-CN.md)
 
@@ -16,82 +16,44 @@ English | [简体中文](README.zh-CN.md)
 
 </div>
 
-Pinnace Host is a menu bar app. Instead of shrinking your Mac's screen onto a phone, it gives each paired phone a
-display of its own, sized for the phone, streams it, and takes the phone's touch, keyboard and pointer back. Your
-apps' windows move onto that display, and their menus and Touch Bar come along in a form made for touch.
+Pinnace Host is the desktop server for the [Pinnace App](https://pinnace.app).
 
-This repository is the host, the wire protocol it speaks (spec, test vectors, a Swift implementation and a Rust core)
-and its camera extension. **Get the phone app at [pinnace.app](https://pinnace.app).**
+Pinnace is remote desktop software that reshapes the touch experience. Its carefully designed interactions and
+interface make using your computer from a mobile device far more comfortable.
+
+We open-sourced the Pinnace Host server and its protocol so you can use it with peace of mind, knowing that we don't,
+and never will, capture or collect your screen or what you do. Audit it as much as you like, and you're welcome to help
+build it too.
 
 ## Features
 
-- **A display for the phone.** A virtual display at the phone's size and shape, streamed in HEVC; move any window onto
-  it, or open apps right there.
-- **Native menus, keys and Touch Bar.** The front app's menu bar and Touch Bar are read through Accessibility and shown
-  as touch controls; typing goes into the focused text field, keyboard layout and all.
-- **Sound.** The Mac's own audio plays on the phone, encoded in AAC-ELD.
-- **Unlock from the phone.** A locked Mac can be unlocked from a phone that knows its login password.
-- **Privacy screen.** While a phone uses the Mac, its own displays are covered, so no one at the desk sees the session.
-- **iPhone as a camera.** An optional camera extension adds "Pinnace 摄像头" to FaceTime, Zoom and every other camera
-  app, fed by the phone's camera.
-- **Connects from anywhere.** On the local network the phone finds the Mac over Bonjour. From afar the two punch
-  through NATs directly, with a relay of your own Cloudflare account as a fallback.
+- **A 1:1 Retina display for your device.** The host makes a virtual display at your device's size and shape and
+  streams it in HEVC, so text is sharp without pinch-zooming, terminal columns wrap at the phone's width, and your desk
+  monitors keep their arrangement.
+- **Quick rail and modifier keys.** ⌘C and ⌘V a tap away, plus the full ⌃ ⌥ ⌘ row for shortcuts, ⌃C in a terminal, or
+  approving a Claude Code tool call.
+- **Native menus and Touch Bar.** The front app's menu bar and Touch Bar come across as touch controls: File, Edit,
+  Review and every app's own commands, a finger away.
+- **Native input and dictation.** Type with your device's own keyboard, autocorrect, dictation and input methods,
+  中文 and 日本語 included; the text goes straight into the focused field on the Mac.
+- **Windows and Dock in one drawer.** Live thumbnails of every window, grouped by app, and the Dock beside them; tap
+  one and it fills your screen.
+- **Sound.** The Mac's own audio plays on your device.
+- **Unlock from your device.** A locked Mac can be unlocked from a device that knows its login password.
+- **Privacy screen.** While you are connected, the Mac's own displays are covered, so no one at the desk sees the
+  session.
+- **iPhone as a camera.** The optional "Pinnace 摄像头" camera puts your iPhone's camera in FaceTime, Zoom and every
+  other camera app on the Mac.
+- **Connects from anywhere.** On the same network your device finds the Mac by itself. From afar the two connect
+  directly through NATs, with a relay in your own Cloudflare account to fall back on.
 
 ## Install
 
-### Requirements
+1. Download `PinnaceHost-<version>.dmg` from [Releases](https://github.com/hiouttime/PinnaceHost/releases), open it,
+   and drag Pinnace Host to Applications.
+2. Open Pinnace Host and follow its setup window (see [Getting started](#getting-started)).
 
-- An Apple silicon Mac with macOS 26 or later.
-- Xcode 27.2 or later.
-- Rust stable from [rustup](https://rustup.rs), with the Apple targets:
-
-  ```sh
-  rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
-  ```
-
-  The iOS targets are there because the same `PinnaceCore` package also serves the phone app.
-
-### Build from source
-
-```sh
-git clone https://github.com/hiouttime/PinnaceHost.git
-cd PinnaceHost
-scripts/install.sh
-```
-
-`install.sh` builds the Rust core and the app, puts it in `/Applications/PinnaceHost.app` and opens it. Running it
-again replaces the app in place and keeps its signature, so the permissions you granted carry over. To build a
-Developer ID signed, notarized DMG in `.build/` instead, run `scripts/package.sh`.
-
-To work in Xcode, run `Core/ffi/build-apple.sh` once first (and again after changing `Core/`): the `PinnaceCore`
-package's binary and generated Swift are build output, not in git. Then open `PinnaceHost.xcodeproj`.
-
-If `xcode-select` points at the Command Line Tools, prefix Xcode and SwiftPM commands with
-`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`; the scripts already do this.
-
-### Signing
-
-`Config/PinnaceHost.xcconfig` holds only placeholders: no team, the bundle id prefix `com.example`, no entitlements
-and no Cloudflare client. To sign with your own Apple team, create `Config/Local.xcconfig` (it is gitignored):
-
-```
-DEVELOPMENT_TEAM = ABCDE12345
-PINNACE_BUNDLE_ID_PREFIX = com.yourname
-PINNACE_HOST_ENTITLEMENTS = $(SRCROOT)/Config/Local.entitlements
-```
-
-`PINNACE_HOST_ENTITLEMENTS` is optional. Without it the host still runs, but it has no camera and trusts only phones
-paired at the Mac. Entitlements you may want there:
-
-- `com.apple.developer.system-extension.install`, for the camera extension. This needs a paid Apple Developer team
-  whose provisioning profile includes the System Extension capability; `install.sh` passes
-  `-allowProvisioningUpdates` so Xcode can add it.
-- An iCloud container with CloudKit (`com.apple.developer.icloud-container-identifiers` and
-  `com.apple.developer.icloud-services`), to trust the devices of your own iCloud account without pairing. The host
-  reads the container back from its own signature; the phone must name the same container.
-
-`PINNACE_CLOUDFLARE_CLIENT_ID` turns on remote connections. It names an OAuth client of your own Cloudflare account;
-`Config/PinnaceHost.xcconfig` says what the client needs.
+It needs an Apple silicon Mac with macOS 26 or later. Releases are previews for now, and may still have rough edges.
 
 ## Getting started
 
@@ -99,42 +61,83 @@ The first time Pinnace Host opens, its setup window walks through three steps:
 
 1. **Grant permissions.**
    - **Accessibility**, to click, scroll and type, read menus and the Touch Bar, and place windows.
-   - **Screen Recording**, to stream the phone's display and show window previews.
-   - **Audio capture**, to send the Mac's sound to the phone.
+   - **Screen Recording**, to stream your device's display and show window previews.
+   - **Audio capture**, to send the Mac's sound to your device.
 
-   If no prompt appears, add Pinnace Host by hand under System Settings › Privacy & Security.
-   The same step offers the **optional camera extension**: click Install, then allow it in System Settings › General ›
+   The setup window opens each one's pane in System Settings, with a panel to drag Pinnace Host into the list from.
+   The same step offers the **optional camera**: click Install, then allow it in System Settings › General ›
    Login Items & Extensions.
-2. **Add a client.** Install Pinnace from [pinnace.app](https://pinnace.app) on your phone and pair it with this Mac.
-   The phone asks for the Mac's login password once; phones signed in to the same iCloud account are trusted without
-   pairing.
+2. **Add a device.** Install Pinnace from [pinnace.app](https://pinnace.app) and pair it with this Mac. It asks for
+   the Mac's login password once; devices signed in to the same iCloud account are trusted without pairing.
 3. **Choose how to connect.** The local network works out of the box. To connect from elsewhere, sign in to your
    Cloudflare account; before you do, the host shows what it will create there.
 
-After that Pinnace Host lives in the menu bar, where you can see who is connected, pair another phone, or reopen setup.
+After that Pinnace Host lives in the menu bar, where you can see who is connected, pair another device, or reopen
+setup.
 
 ## Privacy
 
-Pinnace Host has no accounts, no analytics and no telemetry, and there is no Pinnace server in the middle.
+Your devices talk to each other directly, and everything else the host uses is an account of your own.
 
 - **Encrypted end to end.** Phone and Mac talk TLS 1.3 or QUIC on port 5988 and accept each other only by device key,
   pinned at pairing. Every byte of screen, sound, input and camera travels inside that channel, relayed or not.
-- **Your password stays between your devices.** A phone sends the Mac's login password once, inside the encrypted
+- **Your password stays between your devices.** A device sends the Mac's login password once, inside the encrypted
   channel, so it can unlock the Mac later; the Mac checks it the way the login window does and doesn't store it.
-  Only a phone that typed the code the Mac shows, or is on its iCloud account, gets that far, and the Mac takes at
+  Only a device that typed the code the Mac shows, or is on its iCloud account, gets that far, and the Mac takes at
   most three wrong passwords every 15 minutes.
 - **Your own iCloud.** Trusted devices are listed in the CloudKit *private* database of your iCloud account, which
   only you can read.
 - **Your own Cloudflare.** Remote connections use resources in *your* Cloudflare account (a D1 database as a mailbox
   for connection requests, and a Realtime TURN key), signed in to with OAuth and PKCE. The tokens stay in the Mac's
   keychain. Finding a direct path also asks public STUN servers for the Mac's public address.
-- **Camera only when used.** The phone's camera is on only while an app on the Mac is using "Pinnace 摄像头".
-- **Nothing hidden at the Mac.** While a phone is connected, the privacy screen covers the Mac's own displays with a
-  notice that it is in use remotely, and the menu bar shows how many devices are connected.
-
-It is all in this repository: read it, build it, and check.
+- **Camera only when used.** The iPhone's camera is on only while an app on the Mac is using "Pinnace 摄像头".
+- **Visible at the Mac.** While a device is connected, the privacy screen tells anyone at the Mac that it is in use
+  remotely, and the menu bar shows how many devices are connected.
 
 ## Development
+
+### Build from source
+
+You need Xcode 27.2 or later and Rust stable from [rustup](https://rustup.rs), with the Apple targets (the iOS ones
+because the same `PinnaceCore` package also serves the phone app):
+
+```sh
+rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+git clone https://github.com/hiouttime/PinnaceHost.git
+cd PinnaceHost
+scripts/install.sh
+```
+
+`install.sh` builds the Rust core and the app, puts it in `/Applications/PinnaceHost.app` and opens it. Running it
+again replaces the app in place and keeps its signature, so the permissions you granted carry over.
+`scripts/package.sh` builds a Developer ID signed, notarized DMG in `.build/` instead.
+
+To work in Xcode, run `Core/ffi/build-apple.sh` once first (and again after changing `Core/`), as the `PinnaceCore`
+package's binary and generated Swift are build output. Then open `PinnaceHost.xcodeproj`. If `xcode-select` points at
+the Command Line Tools, prefix Xcode and SwiftPM commands with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`;
+the scripts already do this.
+
+### Signing
+
+Put your own Apple team in `Config/Local.xcconfig` (gitignored):
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+PINNACE_BUNDLE_ID_PREFIX = com.yourname
+PINNACE_HOST_ENTITLEMENTS = $(SRCROOT)/Config/Local.entitlements
+PINNACE_CLOUDFLARE_CLIENT_ID = …
+```
+
+The last two are optional, and turn on what needs a capability of your own:
+
+- `com.apple.developer.system-extension.install` in your entitlements installs the camera. It needs a paid Apple
+  Developer team whose provisioning profile includes the System Extension capability; `install.sh` passes
+  `-allowProvisioningUpdates` so Xcode can add it.
+- An iCloud container with CloudKit (`com.apple.developer.icloud-container-identifiers` and
+  `com.apple.developer.icloud-services`) trusts the devices of your iCloud account without pairing. The host reads the
+  container back from its own signature; the phone must name the same container.
+- `PINNACE_CLOUDFLARE_CLIENT_ID` turns on remote connections, with an OAuth client of your own Cloudflare account;
+  `Config/PinnaceHost.xcconfig` says what the client needs.
 
 ### Tests
 
@@ -197,7 +200,7 @@ Packages/PinnaceHostKit/      what the host does on the Mac, without any UI
 Core/                         pinnace-core, the protocol in Rust: frames, messages, keys, pairing, and the carriers
                               (TLS over a stream, QUIC, ICE); vendor/ holds two patched crates, see Core/Cargo.toml
 Protocol/                     the wire protocol, v1: the spec and the shared test vectors
-Config/                       build settings, Info.plists and entitlements; signing placeholders
+Config/                       build settings, Info.plists and entitlements
 scripts/                      install.sh, package.sh, forget-displays.swift
 ```
 
@@ -237,6 +240,13 @@ Thanks to everyone who has helped build Pinnace Host.
 <a href="https://github.com/hiouttime/PinnaceHost/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=hiouttime/PinnaceHost" alt="Contributors">
 </a>
+
+## Acknowledgements
+
+- [snug](https://github.com/zephyr4123/snug): special thanks for the inspiration this project gave me. Its author
+  redefined what remote access means to me.
+- [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow): elegant, intuitive permission onboarding, and a joy
+  to use!
 
 ## License
 
