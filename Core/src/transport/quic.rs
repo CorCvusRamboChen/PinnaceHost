@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::time::Duration;
 
 use bytes::Bytes;
 use quinn::crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig};
 use quinn::congestion::BbrConfig;
-use quinn::{IdleTimeout, RecvStream, SendStream, TransportConfig, VarInt};
+use quinn::{AckFrequencyConfig, IdleTimeout, RecvStream, SendStream, TransportConfig, VarInt};
 use rustls::pki_types::CertificateDer;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
@@ -85,10 +86,18 @@ pub(super) fn server_config(config: Arc<rustls::ServerConfig>) -> Result<quinn::
 /// its one control stream and its camera's video streams, a host its video streams and no bidirectional one. It paces with BBR: a relayed path from
 /// mainland China to Cloudflare loses a few percent of packets at 200 ms or more each way, which Cubic takes for
 /// congestion and backs off to well under 1 Mbps.
+///
+/// It also asks the peer to acknowledge every tenth packet, or 10 ms after the last, instead of every other packet.
+/// A phone receiving video otherwise sends an ACK for every two packets it gets. That is about 300 a second at 5 Mbps.
+/// Each one is a system call, and over cellular each one is also a radio transmission. A packet that arrives out of
+/// order is still acknowledged at once, so losses are found as quickly as before.
 fn transport(peer: Peer) -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(DEAD_AFTER.as_millis() as u32))));
     transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
+    let mut acks = AckFrequencyConfig::default();
+    acks.ack_eliciting_threshold(VarInt::from_u32(9)).max_ack_delay(Some(Duration::from_millis(10)));
+    transport.ack_frequency_config(Some(acks));
     match peer {
         Peer::Client => {
             transport.max_concurrent_bidi_streams(VarInt::from_u32(1));
@@ -190,7 +199,7 @@ impl Route {
         self.pong.send_replace(Some(pong));
     }
 
-    pub(super) fn rtt(&self) -> std::time::Duration {
+    pub(super) fn rtt(&self) -> Duration {
         self.connection.rtt()
     }
 
