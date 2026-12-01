@@ -79,6 +79,7 @@ pub enum Carrier {
 pub struct Connection {
     carrier: Carrier,
     peer_key: String,
+    address: SocketAddr,
     sender: Sender,
     frames: mpsc::Receiver<Result<Frame, Error>>,
     link: Arc<Link>,
@@ -93,6 +94,11 @@ impl Connection {
     /// The key the peer's certificate holds (section 1). A host decides admission by it.
     pub fn peer_key(&self) -> &str {
         &self.peer_key
+    }
+
+    /// The address the peer's packets came from. Its port is the one the carrier used, not one that listens.
+    pub fn address(&self) -> SocketAddr {
+        self.address
     }
 
     /// Which end the peer is: a `Listener`'s connections hear from clients, a `connect`'s from a host.
@@ -113,15 +119,13 @@ impl Connection {
     /// `wire::MAX_CLIENT_CONTROL` long from here on, where before they were held to `wire::MAX_ADMISSION_CONTROL`.
     /// Changes nothing on a client's connection.
     pub fn admit(&self) {
-        self.link.admitted.store(true, Ordering::Relaxed);
+        self.sender.admit();
     }
 
     /// Either end calls this as the `session` phase begins, with `sessionReady`: pings go out after
     /// `wire::SESSION_PING_AFTER` and the peer is dead after `wire::SESSION_DEAD_AFTER`, counted from now.
     pub fn enter_session(&self) {
-        self.link.in_session.store(true, Ordering::Relaxed);
-        self.link.received.touch();
-        self.link.phase_changed.notify_one();
+        self.sender.enter_session();
     }
 
     /// The next frame from the peer, whichever stream or datagram it came by. Pings are answered and not returned;
@@ -178,6 +182,19 @@ impl Sender {
     /// rather than queue them: what the client sees stays current.
     pub fn video_backlog(&self) -> usize {
         self.inner.link.video_backlog.load(Ordering::Relaxed)
+    }
+
+    /// `Connection::admit`, for a task that sends while another waits in `recv`.
+    pub fn admit(&self) {
+        self.inner.link.admitted.store(true, Ordering::Relaxed);
+    }
+
+    /// `Connection::enter_session`, for a task that sends while another waits in `recv`.
+    pub fn enter_session(&self) {
+        let link = &self.inner.link;
+        link.in_session.store(true, Ordering::Relaxed);
+        link.received.touch();
+        link.phase_changed.notify_one();
     }
 
     /// Answers `ping`. A pong still waiting to go out gives way to this one, so a peer that pings without reading
@@ -267,13 +284,14 @@ impl Drop for Tasks {
 fn connection(
     carrier: Carrier,
     peer_key: String,
+    address: SocketAddr,
     sender: Sender,
     frames: mpsc::Receiver<Result<Frame, Error>>,
     mut tasks: Tasks,
 ) -> Connection {
     tasks.handles.push(tokio::spawn(keepalive(sender.clone())));
     let link = sender.inner.link.clone();
-    Connection { carrier, peer_key, sender, frames, link, _tasks: tasks }
+    Connection { carrier, peer_key, address, sender, frames, link, _tasks: tasks }
 }
 
 async fn keepalive(sender: Sender) {

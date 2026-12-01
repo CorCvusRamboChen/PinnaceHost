@@ -44,8 +44,8 @@ async fn stream_pair(buffer: usize) -> (Connection, Connection) {
     let (host, client) = host_and_client();
     let (host_io, client_io) = tokio::io::duplex(buffer);
     let (accepted, connected) = tokio::join!(
-        accept_stream(host_io, host_config(&host, AcceptedKeys::only([client.key()]))),
-        connect_stream(client_io, client_side(&client, &host))
+        accept_stream(host_io, loopback(), host_config(&host, AcceptedKeys::only([client.key()]))),
+        connect_stream(client_io, loopback(), client_side(&client, &host))
     );
     (accepted.unwrap(), connected.unwrap())
 }
@@ -117,8 +117,8 @@ async fn stream_carrier_runs_over_any_byte_stream() {
     let server = host_config(&host, AcceptedKeys::only([client.key()]));
 
     let (accepted, connected) = tokio::join!(
-        accept_stream(host_io, server),
-        connect_stream(client_io, client_side(&client, &host))
+        accept_stream(host_io, loopback(), server),
+        connect_stream(client_io, loopback(), client_side(&client, &host))
     );
     let (mut accepted, connected) = (accepted.unwrap(), connected.unwrap());
     connected.send(control(b"tunnel")).await.unwrap();
@@ -211,8 +211,9 @@ async fn a_session_pings_after_two_idle_seconds() {
     accepted.enter_session();
     connected.enter_session();
     let entered = Instant::now();
-    // Neither end sends anything, so each pings, and the pong to the client's ping is the first frame it is given.
-    let pong = tokio::time::timeout(SESSION_PING_AFTER * 2, after_bottle(&mut connected)).await.expect("a pong in time");
+    // Neither end sends anything, so each pings. A pong counts as sending, so when the host's ping arrives first the
+    // client's own ping waits a full period more: its pong can take up to two periods.
+    let pong = tokio::time::timeout(SESSION_PING_AFTER * 3, after_bottle(&mut connected)).await.expect("a pong in time");
     assert_eq!(pong.channel, Channel::Pong);
     assert!(entered.elapsed() >= SESSION_PING_AFTER - Duration::from_millis(100), "{:?}", entered.elapsed());
 }
@@ -301,10 +302,12 @@ async fn connect_falls_back_to_the_stream_carrier_when_only_tcp_answers() {
     let address = raw.local_addr().unwrap();
 
     let serve = async {
-        let (tcp, _) = raw.accept().await.unwrap();
-        accept_stream(tcp, server).await
+        let (tcp, peer) = raw.accept().await.unwrap();
+        accept_stream(tcp, peer, server).await
     };
     let (accepted, connected) = tokio::join!(serve, connect(address, client_side(&client, &host)));
-    assert_eq!(connected.unwrap().carrier(), Carrier::Stream);
+    let connected = connected.unwrap();
+    assert_eq!(connected.carrier(), Carrier::Stream);
+    assert_eq!(connected.address(), address);
     assert_eq!(accepted.unwrap().peer_key(), client.key());
 }

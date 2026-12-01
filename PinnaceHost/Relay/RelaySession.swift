@@ -1,8 +1,8 @@
 import AppKit
 import Dispatch
 import Foundation
-import Network
 import os
+import PinnaceCore
 import PinnaceHostKit
 import PinnaceProtocol
 
@@ -22,17 +22,19 @@ nonisolated struct Reply: Sendable {
   func callAsFunction(_ response: ControlResponse) { control(response) }
 }
 
-/// Queue-confined relay for one connected client.
+/// Queue-confined relay for one connected client. The core carries the connection: it answers pings, judges silence,
+/// and sends the preamble and the bottle. This takes what the phone sends and queues what the Mac sends.
 nonisolated final class RelaySession: @unchecked Sendable {
+  /// Outbound frames go in this order, so a reply never waits behind the video backlog.
   private enum Kind: Int, Comparable {
-    case pong, control, audio, video
+    case control, audio, video
 
     static func < (lhs: Kind, rhs: Kind) -> Bool { lhs.rawValue < rhs.rawValue }
   }
 
   private let id: UUID
   private let queue: DispatchQueue
-  private let client: NWConnection
+  private let connection: Connection
   /// How far the phone is in being let in. Nothing but the next step of pairing is heard before `admitted`, and
   /// `checking` hears nothing while the Mac decides what comes next: a request then is a violation.
   private enum Admission {
@@ -71,7 +73,6 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// edit the one before it; a slow request like the launcher's never holds it up.
   private let input: AsyncStream<RelayInput>.Continuation
 
-  private var parser = RelayFrameParser(from: .client)
   private var stopped = false
   private var admission = Admission.checking
   /// The key the client presented, once connected.
@@ -85,24 +86,19 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private var closingSince: ContinuousClock.Instant?
   private var streamer: ScreenStreamer?
 
-  /// Outbound frames waiting for the connection. One is handed over at a time, control before sound before video, so
-  /// a reply never waits behind the video backlog.
-  private var outbox: [(data: Data, kind: Kind, closesAfter: Bool)] = []
+  /// Outbound frames waiting for the connection. One is handed over at a time, the most urgent first.
+  private var outbox: [(frame: Frame, kind: Kind)] = []
   private var outboxBusy = false
   private var pendingVideoBytes = 0
 
-  /// When the connection came in, which its handshake and its being let in are timed from.
+  /// When the connection came in, which its admission is timed from.
   private let began = ContinuousClock.now
-  /// When a frame last came in, and when one was last queued to go out, for the liveness pings (`Relay.pingAfter`).
-  private var lastHeard = ContinuousClock.now
-  private var lastSent = ContinuousClock.now
-  private var heartbeat: DispatchSourceTimer?
+  private var deadlines: DispatchSourceTimer?
 
   init(
     id: UUID,
-    client: NWConnection,
+    connection: Connection,
     source: String,
-    hostKey: String,
     trust: DeviceTrust,
     capabilities: @escaping @MainActor @Sendable (String) async -> HostInfo,
     onBeginSession: @escaping @MainActor @Sendable (SessionOptions, SessionRole, String) async throws -> RelayServer.SessionStart,
@@ -114,11 +110,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
   ) {
     self.id = id
     queue = DispatchQueue(label: "PinnaceHost.relay.\(id.uuidString.prefix(8))", qos: .userInteractive)
-    self.client = client
+    self.connection = connection
     self.source = source
-    self.hostKey = hostKey
-    self.capabilities = capabilities
+    hostKey = trust.identity.key
     self.trust = trust
+    self.capabilities = capabilities
     self.onBeginSession = onBeginSession
     self.onResize = onResize
     self.onControl = onControl
@@ -133,36 +129,16 @@ nonisolated final class RelaySession: @unchecked Sendable {
 
   func start() {
     queue.async { [self] in
-      client.stateUpdateHandler = { [weak self] state in
-        guard let self else { return }
-        switch state {
-        case .ready:
-          // Required by the listener's TLS, so only a broken handshake leaves it out.
-          guard let key = Relay.peerKey(of: client) else { return stop() }
-          peerKey = key
-          // First in the outbox, so ahead of the greeting: the preamble, then the bottle (`Host/Protocol/v1.md`, 3 and 4).
-          enqueue(
-            Relay.preamble + RelayFrame(channel: .bottle, payload: Data(Relay.bottleText.utf8)).encode(), kind: .control
-          )
-          receive()
-          Task { [weak self, trust, capabilities] in
-            let standing = await trust.standing(of: key)
-            let mayPair = await trust.isPairingOpen
-            let told = await capabilities(key)
-            self?.queue.async { [weak self] in self?.greet(standing: standing, mayPair: mayPair, capabilities: told) }
-          }
-        case .failed(let error):
-          log.info("Client \(self.id.uuidString, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-          stop()
-        case .cancelled:
-          stop()
-        default:
-          break
-        }
+      let key = connection.peerKey()
+      peerKey = key
+      receive()
+      startDeadlines()
+      Task { [weak self, trust, capabilities] in
+        let standing = await trust.standing(of: key)
+        let mayPair = await trust.isPairingOpen
+        let told = await capabilities(key)
+        self?.queue.async { [weak self] in self?.greet(standing: standing, mayPair: mayPair, capabilities: told) }
       }
-      client.start(queue: queue)
-      // From the start, so a connection that never finishes its handshake is timed too.
-      startHeartbeat()
     }
   }
 
@@ -213,29 +189,24 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
+  /// Takes frames from the core one at a time, in order, and hands each to the queue. The core ends the connection
+  /// when the phone goes silent or breaks the protocol, and `recv` then fails.
   private func receive() {
-    guard !stopped else { return }
-    client.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] data, _, isComplete, error in
-      guard let self, !stopped else { return }
-      if let data {
-        parser.append(data)
-        do throws(RelayFrameError) {
-          // Nothing more is handled once a frame ended the connection, though it came in the same read.
-          while !stopped, let frame = try parser.next() {
-            handle(frame)
-          }
-        } catch {
-          log.error("Relay frame error from \(self.id.uuidString, privacy: .public): \(error.description, privacy: .public)")
-          return stop()
+    Task { [self] in
+      do {
+        while true {
+          let frame = try await connection.recv()
+          queue.async { [self] in handle(frame) }
         }
+      } catch {
+        log.info("Client \(self.id.uuidString, privacy: .public) ended: \(error.localizedDescription, privacy: .public)")
+        queue.async { [self] in stop() }
       }
-      if isComplete || error != nil { return stop() }
-      receive()
     }
   }
 
-  private func handle(_ frame: RelayFrame) {
-    lastHeard = ContinuousClock.now
+  private func handle(_ frame: Frame) {
+    guard !stopped else { return }
     switch frame.channel {
     case .control:
       guard let request = try? ControlRequest.decode(frame.payload) else {
@@ -249,53 +220,33 @@ nonisolated final class RelaySession: @unchecked Sendable {
     case .report:
       guard sessionReady, let report = try? ReceiverReport(frame.payload) else { return unreadable(frame) }
       streamer?.report(report)
-    case .ping:
-      // One pong waits at most, so a phone that pings without reading can't pile them up.
-      let pong = RelayFrame(channel: .pong, payload: frame.payload).encode()
-      guard let waiting = outbox.firstIndex(where: { $0.kind == .pong }) else { return enqueue(pong, kind: .pong) }
-      outbox[waiting].data = pong
     case .pong, .bottle:
       return
-    case .video, .videoPart, .audio, .blob:
-      // The parser refuses these from a phone.
+    case .ping, .video, .videoPart, .audio, .blob:
+      // The core answers pings and refuses these from a phone.
       return unreadable(frame)
     }
   }
 
-  /// Pings the phone when nothing has gone out for `Relay.pingAfter`, and closes the connection when nothing has come in
-  /// for `Relay.deadAfter`: the phone answers each ping with a pong, so a silent phone is gone. Both are shorter once
-  /// the session is ready. It also ends a connection that outstays a limit (`Host/Protocol/v1.md`, section 6).
-  private func startHeartbeat() {
+  /// Ends a connection that outstays its closing limit, or that isn't let in within the admission limit
+  /// (`Host/Protocol/v1.md`, section 6). Silence is the core's to judge.
+  private func startDeadlines() {
     let timer = DispatchSource.makeTimerSource(queue: queue)
     timer.schedule(deadline: .now() + 1, repeating: 1)
-    timer.setEventHandler { [weak self] in self?.heartbeatTick() }
+    timer.setEventHandler { [weak self] in self?.checkDeadlines() }
     timer.resume()
-    heartbeat = timer
+    deadlines = timer
   }
 
-  private func heartbeatTick() {
+  private func checkDeadlines() {
     let now = ContinuousClock.now
-    guard peerKey != nil else {
-      guard began.duration(to: now) >= .seconds(Relay.handshakeTimeout) else { return }
-      log.info("Client \(self.id.uuidString, privacy: .public) didn't finish its handshake; closing")
-      return stop()
-    }
     if let closingSince, closingSince.duration(to: now) >= .seconds(Relay.closingTimeout) { return stop() }
-    if phase == .admission, began.duration(to: now) >= .seconds(Relay.admissionTimeout) {
-      log.info("Client \(self.id.uuidString, privacy: .public) wasn't let in in time; closing")
-      return stop()
-    }
-    let deadAfter = sessionReady ? Relay.sessionDeadAfter : Relay.deadAfter
-    if lastHeard.duration(to: now) >= .seconds(deadAfter) {
-      log.info("Client \(self.id.uuidString, privacy: .public) silent for \(deadAfter) s; closing")
-      return stop()
-    }
-    if lastSent.duration(to: now) >= .seconds(sessionReady ? Relay.sessionPingAfter : Relay.pingAfter) {
-      enqueue(RelayFrame(channel: .ping, payload: Pairing.random(count: 8)).encode(), kind: .control)
-    }
+    guard phase == .admission, began.duration(to: now) >= .seconds(Relay.admissionTimeout) else { return }
+    log.info("Client \(self.id.uuidString, privacy: .public) wasn't let in in time; closing")
+    stop()
   }
 
-  private func unreadable(_ frame: RelayFrame) {
+  private func unreadable(_ frame: Frame) {
     log.error("Unexpected or unreadable frame from \(self.id.uuidString, privacy: .public) (\(frame.payload.count) bytes)")
     stop()
   }
@@ -393,7 +344,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// connection the Mac hasn't let in.
   private func letIn(_ capabilities: HostInfo) {
     admission = .admitted
-    parser.controlLimit = Relay.clientControlLimit
+    connection.admit()
     onAdmitted()
     sendControl(.hello(host: capabilities))
   }
@@ -583,6 +534,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
 
   private func startStreaming(_ start: RelayServer.SessionStart, options: SessionOptions) {
     guard !stopped else { return }
+    connection.enterSession()
     sessionReady = true
     sendControl(.sessionReady(display: start.display, videoCodec: .hevc, audioCodec: .aacELD))
     sendControl(.controller(start.controller, showsWindow: start.showsWindow))
@@ -607,11 +559,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
       highDynamicRange: options.hdr && start.highDynamicRange,
       audio: options.audio,
       queue: queue,
+      // Pictures go out whole: the core splits each into parts, so sound and replies go between them.
       send: { [weak self] channel, data in
         guard let self else { return }
-        // A picture goes out in parts, so sound and replies go between them rather than after a whole keyframe.
-        guard channel == .video else { return enqueue(RelayFrame(channel: channel, payload: data).encode(), kind: .audio) }
-        RelayFrame.video(data).forEach { enqueue($0, kind: .video) }
+        guard channel == .video else { return enqueue(Frame(channel: .audio, payload: data), kind: .audio) }
+        enqueue(Frame(channel: .video, payload: data), kind: .video)
       },
       onQuality: { [weak self] in self?.sendControl(.quality($0)) },
       backlog: { [weak self] in self?.pendingVideoBytes ?? 0 }
@@ -627,42 +579,49 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
+  /// A refusal that closes the connection starts `closingSince`: the core may drop frames it hasn't written when it is
+  /// closed, so the connection is left open for the phone to take the refusal, or until `Relay.closingTimeout`.
   private func sendControl(_ response: ControlResponse, closesAfter: Bool = false) {
-    guard let encoded = try? RelayFrame.control(response) else { return }
+    guard let payload = try? RelayFrame.controlPayload(response) else { return }
     if closesAfter, closingSince == nil { closingSince = .now }
-    enqueue(encoded, kind: .control, closesAfter: closesAfter)
+    enqueue(Frame(channel: .control, payload: payload), kind: .control)
   }
 
   /// Blobs ride the control lane, so a picture never waits behind the video backlog.
   private func sendBlob(_ blob: Blob) {
-    enqueue(RelayFrame(channel: .blob, payload: blob.encode()).encode(), kind: .control)
+    enqueue(Frame(channel: .blob, payload: blob.encode()), kind: .control)
   }
 
-  private func enqueue(_ data: Data, kind: Kind, closesAfter: Bool = false) {
+  private func enqueue(_ frame: Frame, kind: Kind) {
     guard !stopped else { return }
-    lastSent = ContinuousClock.now
-    if kind == .video { pendingVideoBytes += data.count }
-    outbox.append((data, kind, closesAfter))
+    if kind == .video { pendingVideoBytes += frame.payload.count }
+    outbox.append((frame, kind))
     pump()
   }
 
+  /// Hands the most urgent queued frame to the core. The core takes it on as it is sent, so the next one goes once it
+  /// has.
   private func pump() {
     guard !outboxBusy, !stopped,
           let index = outbox.indices.min(by: { outbox[$0].kind < outbox[$1].kind })
     else { return }
-    let frame = outbox.remove(at: index)
+    let item = outbox.remove(at: index)
     outboxBusy = true
-    client.send(content: frame.data, completion: .contentProcessed { [weak self] error in
-      guard let self else { return }
-      outboxBusy = false
-      if frame.kind == .video { pendingVideoBytes -= frame.data.count }
-      if let error {
+    Task { [self] in
+      do {
+        try await connection.send(frame: item.frame)
+        queue.async { [self] in sent(item.kind, item.frame) }
+      } catch {
         log.info("Relay send failed: \(error.localizedDescription, privacy: .public)")
-        return stop()
+        queue.async { [self] in stop() }
       }
-      if frame.closesAfter { return stop() }
-      pump()
-    })
+    }
+  }
+
+  private func sent(_ kind: Kind, _ frame: Frame) {
+    outboxBusy = false
+    if kind == .video { pendingVideoBytes -= frame.payload.count }
+    pump()
   }
 
   private func stop() {
@@ -677,12 +636,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
     if case .passkey = admission { Task { [trust, id] in _ = await trust.codeAttemptFailed(connection: id) } }
     if case .checking = admission { Task { [trust, id] in _ = await trust.codeAttemptFailed(connection: id) } }
     if case .awaitingPassword(paired: true) = admission { Task { [trust] in await trust.passwordAbandoned() } }
-    heartbeat?.cancel()
-    heartbeat = nil
+    deadlines?.cancel()
+    deadlines = nil
     streamer?.stop()
     streamer = nil
-    client.stateUpdateHandler = nil
-    client.cancel()
+    connection.close()
     onFinished(sessionStarted)
   }
 }

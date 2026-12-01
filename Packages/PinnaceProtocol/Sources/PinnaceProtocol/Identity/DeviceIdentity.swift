@@ -29,6 +29,31 @@ public struct DeviceIdentity: @unchecked Sendable {
     return storedIdentity(tag: tagData)
   }
 
+  /// The certificate and the private key as the Rust core's `Identity` takes them: the certificate as DER, and the key
+  /// as PKCS #8 DER. The Keychain gives the key out as `0x04 || X || Y || K`, which PKCS #8 wraps. Nil if the Keychain
+  /// won't give the key out.
+  public var transportDER: (certificate: Data, privateKey: Data)? {
+    var certificate: SecCertificate?
+    var privateKey: SecKey?
+    guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
+          SecIdentityCopyPrivateKey(identity, &privateKey) == errSecSuccess,
+          let certificate, let privateKey,
+          let point = SecKeyCopyExternalRepresentation(privateKey, nil) as Data?,
+          point.count == 97, point.first == 0x04
+    else { return nil }
+    let scalar = Array(point[65...])
+    let ecPrivateKey = Self.sequence(
+      Self.der(0x02, [1]), Self.der(0x04, scalar), Self.der(0xA1, Self.der(0x03, [0] + Array(point[0..<65])))
+    )
+    let privateKeyInfo = Self.sequence(
+      Self.der(0x02, [0]),
+      // id-ecPublicKey, prime256v1
+      Self.sequence([0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01], [0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07]),
+      Self.der(0x04, ecPrivateKey)
+    )
+    return (SecCertificateCopyData(certificate) as Data, Data(privateKeyInfo))
+  }
+
   /// The key in `certificate`: the SHA-256 of its public key, in hex. Nil unless that is a P-256 key, whose form is
   /// the 65-byte uncompressed point, so every device is known by one kind of key.
   public static func key(of certificate: SecCertificate) -> String? {

@@ -10,6 +10,8 @@
 		0C000000000000000000000B /* PinnaceHostKit in Frameworks */ = {isa = PBXBuildFile; productRef = 0C000000000000000000000A /* PinnaceHostKit */; };
 		0C000000000000000000000D /* PinnaceProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 0C000000000000000000000C /* PinnaceProtocol */; };
 		0C000000000000000000000F /* PermissionFlow in Frameworks */ = {isa = PBXBuildFile; productRef = 0C000000000000000000000E /* PermissionFlow */; };
+		0C0000000000000000000011 /* PinnaceCloudflare in Frameworks */ = {isa = PBXBuildFile; productRef = 0C0000000000000000000010 /* PinnaceCloudflare */; };
+		0C0000000000000000000012 /* PinnaceCore in Frameworks */ = {isa = PBXBuildFile; productRef = 0C0000000000000000000013 /* PinnaceCore */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -29,6 +31,8 @@
 				0C000000000000000000000B /* PinnaceHostKit in Frameworks */,
 				0C000000000000000000000D /* PinnaceProtocol in Frameworks */,
 				0C000000000000000000000F /* PermissionFlow in Frameworks */,
+				0C0000000000000000000011 /* PinnaceCloudflare in Frameworks */,
+				0C0000000000000000000012 /* PinnaceCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -83,6 +87,8 @@
 				0C000000000000000000000A /* PinnaceHostKit */,
 				0C000000000000000000000C /* PinnaceProtocol */,
 				0C000000000000000000000E /* PermissionFlow */,
+				0C0000000000000000000010 /* PinnaceCloudflare */,
+				0C0000000000000000000013 /* PinnaceCore */,
 			);
 			productName = PinnaceHost;
 			productReference = 0C0000000000000000000002 /* PinnaceHost.app */;
@@ -115,6 +121,7 @@
 			packageReferences = (
 				0A0000000000000000000007 /* XCLocalSwiftPackageReference "Packages/PinnaceProtocol" */,
 				0A0000000000000000000008 /* XCLocalSwiftPackageReference "Packages/PinnaceHostKit" */,
+				0A0000000000000000000012 /* XCLocalSwiftPackageReference "Packages/PinnaceCore" */,
 				0A0000000000000000000009 /* XCRemoteSwiftPackageReference "PermissionFlow" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -287,6 +294,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/PinnaceHostKit;
 		};
+		0A0000000000000000000012 /* XCLocalSwiftPackageReference "Packages/PinnaceCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/PinnaceCore;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -315,6 +326,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 0A0000000000000000000009 /* XCRemoteSwiftPackageReference "PermissionFlow" */;
 			productName = PermissionFlow;
+		};
+		0C0000000000000000000010 /* PinnaceCloudflare */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 0A0000000000000000000007 /* XCLocalSwiftPackageReference "Packages/PinnaceProtocol" */;
+			productName = PinnaceCloudflare;
+		};
+		0C0000000000000000000013 /* PinnaceCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 0A0000000000000000000012 /* XCLocalSwiftPackageReference "Packages/PinnaceCore" */;
+			productName = PinnaceCore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -111,7 +111,12 @@ public struct RelayFrame: Sendable, Equatable {
 
   /// A control frame carrying `message` as CBOR.
   public static func control(_ message: some Encodable) throws -> Data {
-    RelayFrame(channel: .control, payload: try CBOREncoder().encode(message)).encode()
+    RelayFrame(channel: .control, payload: try controlPayload(message)).encode()
+  }
+
+  /// `message` as the CBOR a control frame carries. The core frames it, deflating it when big.
+  public static func controlPayload(_ message: some Encodable) throws -> Data {
+    try CBOREncoder().encode(message)
   }
 
   /// The frames an encoded `VideoPacket` goes out as on a stream: `videoPart` frames of `Relay.videoPartSize`, then a

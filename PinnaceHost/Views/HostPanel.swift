@@ -22,6 +22,10 @@ struct HostPanel: View {
       Divider()
       addresses
       Divider()
+      if let remote = model.remote {
+        RemoteSection(remote: remote)
+        Divider()
+      }
       if let trust = model.trust { devices(trust) }
       Divider()
       footer

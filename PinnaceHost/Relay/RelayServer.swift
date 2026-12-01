@@ -1,16 +1,16 @@
 import AppKit
 import Dispatch
 import Foundation
-import Network
 import os
+import PinnaceCore
 import PinnaceHostKit
 import PinnaceProtocol
 
 private nonisolated let log = Logger.host("RelayServer")
 
-/// Listens on TCP 5988, behind TLS with this Mac's key and the phone's, advertised over Bonjour, and runs one session
-/// per connected phone: control messages both ways, and the session display's video and the Mac's sound out. A phone
-/// `trust` doesn't know has to pair first: see `Pairing` and `DeviceTrust`.
+/// Listens on UDP and TCP 5988 through the Rust core, behind TLS with this Mac's key and the phone's, advertised over
+/// Bonjour, and runs one session per connected phone: control messages both ways, and the session display's video and
+/// the Mac's sound out. A phone `trust` doesn't know has to pair first: see `Pairing` and `DeviceTrust`.
 final class RelayServer {
   struct SessionStart: Sendable {
     var displayID: CGDirectDisplayID
@@ -22,8 +22,6 @@ final class RelayServer {
     var showsWindow: Bool
   }
 
-  private let listener: NWListener
-  private let queue = DispatchQueue(label: "PinnaceHost.relay.listener")
   private let trust: DeviceTrust
   /// What the host tells the client with `key`.
   private let capabilities: @MainActor @Sendable (String) async -> HostInfo
@@ -35,6 +33,10 @@ final class RelayServer {
   private let onInput: @MainActor (UUID, RelayInput) async -> Void
   private let onControl: @MainActor (UUID, ControlRequest, Reply) async -> Void
   private let onStateChange: (UInt16?, String?) -> Void
+  private var listener: Listener?
+  /// Takes connections in until the listener is closed.
+  private var serving: Task<Void, Never>?
+  private var service: NetService?
   private var sessions: [UUID: RelaySession] = [:]
   /// The connections not let in yet, oldest first, and where each came from: see `accept(_:)`.
   private var unadmitted: [(id: UUID, source: String)] = []
@@ -48,11 +50,7 @@ final class RelayServer {
     onInput: @escaping @MainActor (UUID, RelayInput) async -> Void,
     onControl: @escaping @MainActor (UUID, ControlRequest, Reply) async -> Void,
     onStateChange: @escaping (UInt16?, String?) -> Void
-  ) throws {
-    listener = try NWListener(
-      using: Relay.parameters(identity: trust.identity, asHost: true),
-      on: NWEndpoint.Port(rawValue: Relay.defaultPort)!
-    )
+  ) {
     self.trust = trust
     self.capabilities = capabilities
     self.onBeginSession = onBeginSession
@@ -64,58 +62,63 @@ final class RelayServer {
   }
 
   func start() {
-    advertise(pairing: trust.isPairingOpen)
     trust.onPairingWindowChanged = { [weak self] isOpen in
       self?.advertise(pairing: isOpen)
       if !isOpen { self?.sessions.values.forEach { $0.pairingWindowClosed() } }
     }
-    listener.stateUpdateHandler = { [weak self] state in
-      Task { @MainActor [weak self] in
-        guard let self else { return }
-        switch state {
-        case .ready:
-          let port = self.listener.port?.rawValue
-          log.info("Relay listener ready on port \(port ?? 0, privacy: .public)")
-          self.onStateChange(port, nil)
-        case .failed(let error), .waiting(let error):
-          log.error("Relay listener: \(error.localizedDescription, privacy: .public)")
-          self.onStateChange(nil, error.localizedDescription)
-        case .cancelled:
-          self.onStateChange(nil, nil)
-        default:
-          break
-        }
-      }
-    }
-    listener.newConnectionHandler = { [weak self] incoming in
-      Task { @MainActor [weak self] in self?.accept(incoming) }
-    }
-    listener.start(queue: queue)
+    serving = Task { await listen() }
   }
 
   func stop() {
     trust.onPairingWindowChanged = nil
-    listener.stateUpdateHandler = nil
-    listener.newConnectionHandler = nil
-    listener.cancel()
+    serving?.cancel()
+    serving = nil
+    listener?.close()
+    listener = nil
+    advertise(pairing: false)
     sessions.values.forEach { $0.cancel() }
     sessions.removeAll()
+  }
+
+  /// Binds the port and takes connections in until the listener closes. Bonjour is advertised only once it is bound,
+  /// so a phone never finds a Mac that isn't listening.
+  private func listen() async {
+    guard let der = trust.identity.transportDER else {
+      return onStateChange(nil, "This Mac's device key can't be read from the Keychain.")
+    }
+    do {
+      let identity = try Identity.fromDer(certificate: der.certificate, privateKey: der.privateKey)
+      let bound = try await Listener.bind(identity: identity, port: Relay.defaultPort)
+      listener = bound
+      log.info("Relay listener ready on port \(bound.port(), privacy: .public)")
+      advertise(pairing: trust.isPairingOpen)
+      onStateChange(bound.port(), nil)
+      // `accept` fails only once the listener is closed, which ends the loop.
+      while let connection = try? await bound.accept() {
+        accept(connection)
+      }
+      onStateChange(nil, nil)
+    } catch {
+      log.error("Relay listener: \(error.localizedDescription, privacy: .public)")
+      onStateChange(nil, error.localizedDescription)
+    }
   }
 
   /// Advertises this Mac over Bonjour while its pairing window is open, and stops when it closes: phones that saved it
   /// connect by address, so only a phone about to pair lists it. The key tells Macs apart in a phone's list, though a
   /// phone trusts it only once it paired; the name is what it saves as the address.
   private func advertise(pairing: Bool) {
-    guard pairing else {
-      listener.service = nil
-      return
-    }
-    listener.service = NWListener.Service(
-      type: Relay.bonjourType,
-      txtRecord: NWTXTRecord(
-        [Relay.txtKey: trust.identity.key, Relay.txtHost: LocalMac.localName].compactMapValues { $0 }
-      )
-    )
+    service?.stop()
+    service = nil
+    guard pairing else { return }
+    let service = NetService(domain: "local.", type: "\(Relay.bonjourType).", name: "", port: Int32(Relay.defaultPort))
+    let txt: [String: Data?] = [
+      Relay.txtKey: Data(trust.identity.key.utf8),
+      Relay.txtHost: LocalMac.localName.map { Data($0.utf8) },
+    ]
+    service.setTXTRecord(NetService.data(fromTXTRecord: txt.compactMapValues { $0 }))
+    service.publish()
+    self.service = service
   }
 
   /// Sends a control message to every client whose session is ready.
@@ -143,11 +146,10 @@ final class RelayServer {
     sessions.values.forEach { $0.displayResized(to: geometry) }
   }
 
-  private func accept(_ incoming: NWConnection) {
+  private func accept(_ incoming: Connection) {
     let id = UUID()
     // The address without the port, which changes with every connection, so refusals from one machine add up.
-    let source: String
-    if case .hostPort(let host, _) = incoming.endpoint { source = "\(host)" } else { source = "\(incoming.endpoint)" }
+    let source = incoming.peerIp()
     log.info("Accepted relay connection \(id.uuidString, privacy: .public) from \(source, privacy: .public)")
     // Anyone who reaches the port can open connections, so those not let in are few, and the oldest makes room for a
     // new one: a phone this Mac knows is let in at once and is never the one closed (`Host/Protocol/v1.md`, section 6).
@@ -162,9 +164,8 @@ final class RelayServer {
     unadmitted.append((id, source))
     let session = RelaySession(
       id: id,
-      client: incoming,
+      connection: incoming,
       source: source,
-      hostKey: trust.identity.key,
       trust: trust,
       capabilities: capabilities,
       onBeginSession: { [weak self] options, role, key in

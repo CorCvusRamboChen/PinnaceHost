@@ -8,6 +8,8 @@ cd "$(dirname "$0")/.."
 
 # xcode-select may point at the Command Line Tools, which can't build an app.
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+# The Rust core the app links, built into the PinnaceCore package it depends on.
+Core/ffi/build-apple.sh
 set -- -project PinnaceHost.xcodeproj -scheme PinnaceHost -configuration Debug -destination 'platform=macOS'
 xcodebuild "$@" -quiet build
 products=$(xcodebuild "$@" -showBuildSettings 2>/dev/null | sed -n 's/^[[:space:]]*BUILT_PRODUCTS_DIR = //p' | head -n 1)

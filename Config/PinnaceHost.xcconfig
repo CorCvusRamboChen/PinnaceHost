@@ -13,6 +13,11 @@ PRODUCT_BUNDLE_IDENTIFIER = $(PINNACE_BUNDLE_ID_PREFIX).pinnace.host
 // iCloud container sets this to entitlements naming it, which the host reads back from its own signature.
 PINNACE_HOST_ENTITLEMENTS =
 CODE_SIGN_ENTITLEMENTS = $(PINNACE_HOST_ENTITLEMENTS)
+// The Cloudflare OAuth client for remote connections. None by default: the host then offers no remote connections.
+// The client needs the authorization code grant with PKCE and token authentication "none", the refresh_token grant,
+// the redirect http://127.0.0.1, and the scopes HostModel's RemoteAccess asks for.
+PINNACE_CLOUDFLARE_CLIENT_ID =
+INFOPLIST_FILE = Config/PinnaceHost-Info.plist
 
 // Settings from a checkout that contains this directory, kept beside Host/ in Config/Signing.xcconfig.
 #include? "../../Config/Signing.xcconfig"

@@ -1,0 +1,27 @@
+[package]
+name = "pinnace-ffi"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "UniFFI bindings of pinnace-core for the Swift and Kotlin apps"
+publish = false
+
+[lib]
+name = "pinnace_ffi"
+# A static library for the Apple apps, a dynamic one for uniffi-bindgen to read the interface from, and an rlib for
+# the tests.
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+pinnace-core = { path = ".." }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "sync", "macros"] }
+uniffi = "0.33.0"

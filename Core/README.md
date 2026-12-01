@@ -37,7 +37,14 @@ cargo clippy --all-targets
 
 ## Bindings
 
-The Swift and Kotlin apps will call this crate through UniFFI. The plan is one UDL-free proc-macro interface
-covering `Identity`, `Connection`, `Listener`, and the message and input types, with `Frame` and the messages
-crossing as bytes or records. Errors become a single flat enum per module. The binding crate will be a separate
-`cdylib` crate that depends on this one, so the core stays free of FFI code.
+The apps call this crate through UniFFI, by the proc-macro interface in `ffi/` (crate `pinnace-ffi`, a member of this
+workspace), so the core stays free of FFI code. It offers `Identity`, the host's `Listener`, a client's `connect`, and
+`Connection`, with frames crossing as a `Frame` record of channel and payload bytes; each app encodes and decodes
+payloads itself. Errors are one flat `PinnaceError`. The core's futures run on a tokio runtime of the binding's own,
+entered around every poll, so any executor can await them. `ffi/tests/bindings.rs` drives it from threads with no
+tokio runtime, as an app does.
+
+For the Apple apps, `ffi/build-apple.sh` builds a static library for the Mac, iPhone and iPhone simulator into
+`../Packages/PinnaceCore/pinnace_ffiFFI.xcframework`, and the Swift that calls it into that package's sources. Both
+are build output, outside git: run it after changing this crate, and before the first Xcode build of a fresh
+checkout. `swift test` in that package checks the binding from Swift.

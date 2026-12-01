@@ -1,6 +1,4 @@
 import Foundation
-import Network
-import Security
 
 public enum Relay {
   public static let defaultPort: UInt16 = 5988
@@ -51,46 +49,4 @@ public enum Relay {
   public static let txtKey = "key"
   /// The host's local name, such as `studio.local`, to save as its address.
   public static let txtHost = "host"
-
-  /// TCP wrapped in TLS 1.3 where each end presents its device's key, so the screen and keystrokes cross the network
-  /// encrypted, to a peer known by its key. `acceptsPeer` decides on the other end's key during the handshake. A host
-  /// takes every phone there and decides once connected, so it can tell a phone it doesn't know why: see
-  /// `ControlResponse.pairingRequired`.
-  public static func parameters(
-    identity: DeviceIdentity,
-    asHost: Bool = false,
-    acceptsPeer: @escaping @Sendable (String) -> Bool = { _ in true }
-  ) -> NWParameters {
-    let tls = NWProtocolTLS.Options()
-    let options = tls.securityProtocolOptions
-    sec_protocol_options_set_local_identity(options, sec_identity_create(identity.identity)!)
-    sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
-    sec_protocol_options_add_tls_application_protocol(options, alpn)
-    if asHost { sec_protocol_options_set_peer_authentication_required(options, true) }
-    // Self-signed, so the system's own evaluation would refuse every peer.
-    sec_protocol_options_set_verify_block(options, { _, trust, complete in
-      let leaf = (SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate])?.first
-      complete(leaf.flatMap(DeviceIdentity.key(of:)).map(acceptsPeer) ?? false)
-    }, .global(qos: .userInitiated))
-    let tcp = NWProtocolTCP.Options()
-    tcp.noDelay = true
-    tcp.connectionTimeout = 10
-    tcp.enableKeepalive = true
-    tcp.keepaliveIdle = 10
-    tcp.keepaliveInterval = 5
-    tcp.keepaliveCount = 3
-    return NWParameters(tls: tls, tcp: tcp)
-  }
-
-  /// The key the other end of `connection` presented, once it is ready.
-  public static func peerKey(of connection: NWConnection) -> String? {
-    guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else {
-      return nil
-    }
-    var leaf: SecCertificate?
-    _ = sec_protocol_metadata_access_peer_certificate_chain(metadata.securityProtocolMetadata) { certificate in
-      if leaf == nil { leaf = sec_certificate_copy_ref(certificate).takeRetainedValue() }
-    }
-    return leaf.flatMap(DeviceIdentity.key(of:))
-  }
 }

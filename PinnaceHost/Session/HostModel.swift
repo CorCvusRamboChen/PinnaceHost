@@ -58,6 +58,8 @@ final class HostModel {
   @ObservationIgnored private var keyboardLayout: KeyboardLayoutHold?
   @ObservationIgnored private var focusWatcher: FocusWatcher?
   private var relayServer: RelayServer?
+  /// Connecting from afar through Cloudflare; nil without this Mac's key or a Cloudflare OAuth client in the build.
+  @ObservationIgnored private(set) var remote: RemoteAccess?
 
   init() {
     trust = DeviceIdentity.load(tag: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
@@ -82,6 +84,9 @@ final class HostModel {
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
     relayFailure = trust == nil ? "无法在钥匙串中读取或创建这台 Mac 的密钥" : nil
     if let trust { startRelay(trust: trust) }
+    remote = trust.flatMap { trust in
+      RemoteAccess(deviceKey: trust.identity.key, hasSessions: { [weak self] in (self?.activeSessionCount ?? 0) > 0 })
+    }
     Task {
       let count = await Task.detached(priority: .utility) { VirtualDisplay.disconnectedColorSyncDisplays() }.value
       // The host's own displays account for at most 4, real ones a few more. With 4 an app coming forward right after
@@ -365,37 +370,34 @@ final class HostModel {
   }
 
   private func startRelay(trust: DeviceTrust) {
-    do {
-      let server = try RelayServer(
-        trust: trust,
-        capabilities: { [weak self] key in
-          // A device coming back, as after a dropped connection, takes over from itself without being asked.
-          let operating = self?.controller.flatMap { self?.viewers[$0] }
-          return HostInfo(
-            computerName: LocalMac.name, platform: .macos,
-            features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio],
-            controller: operating?.key == key ? nil : operating?.name,
-            locked: ScreenLock.isLocked ? await LocalMac.user() : nil
-          )
-        },
-        onBeginSession: { [weak self] id, options, role, key in
-          guard let self else { throw CancellationError() }
-          return try await self.beginSession(id: id, options: options, role: role, key: key)
-        },
-        onResize: { [weak self] id, geometry in await self?.resize(session: id, to: geometry) },
-        onEndSession: { [weak self] id in await self?.endSession(id: id) },
-        onInput: { [weak self] id, input in self?.handleInput(input, from: id) },
-        onControl: { [weak self] id, request, reply in await self?.handleControl(request, from: id, reply: reply) },
-        onStateChange: { [weak self] port, failure in
-          self?.relayPort = port
-          self?.relayFailure = failure
-        }
-      )
-      relayServer = server
-      server.start()
-    } catch {
-      relayFailure = "中继服务启动失败：\(error.localizedDescription)"
-    }
+    // A relay that can't start says why through onStateChange.
+    let server = RelayServer(
+      trust: trust,
+      capabilities: { [weak self] key in
+        // A device coming back, as after a dropped connection, takes over from itself without being asked.
+        let operating = self?.controller.flatMap { self?.viewers[$0] }
+        return HostInfo(
+          computerName: LocalMac.name, platform: .macos,
+          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio],
+          controller: operating?.key == key ? nil : operating?.name,
+          locked: ScreenLock.isLocked ? await LocalMac.user() : nil
+        )
+      },
+      onBeginSession: { [weak self] id, options, role, key in
+        guard let self else { throw CancellationError() }
+        return try await self.beginSession(id: id, options: options, role: role, key: key)
+      },
+      onResize: { [weak self] id, geometry in await self?.resize(session: id, to: geometry) },
+      onEndSession: { [weak self] id in await self?.endSession(id: id) },
+      onInput: { [weak self] id, input in self?.handleInput(input, from: id) },
+      onControl: { [weak self] id, request, reply in await self?.handleControl(request, from: id, reply: reply) },
+      onStateChange: { [weak self] port, failure in
+        self?.relayPort = port
+        self?.relayFailure = failure
+      }
+    )
+    relayServer = server
+    server.start()
   }
 }
 

@@ -1,0 +1,17 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+// The Rust core (Host/Core) for Swift: the static libraries Core/ffi/build-apple.sh builds, and the Swift UniFFI
+// generates to call them. Run that script before the first build.
+let package = Package(
+  name: "PinnaceCore",
+  platforms: [.iOS(.v26), .macOS(.v26)],
+  products: [
+    .library(name: "PinnaceCore", targets: ["PinnaceCore"]),
+  ],
+  targets: [
+    .binaryTarget(name: "pinnace_ffiFFI", path: "pinnace_ffiFFI.xcframework"),
+    .target(name: "PinnaceCore", dependencies: ["pinnace_ffiFFI"]),
+    .testTarget(name: "PinnaceCoreTests", dependencies: ["PinnaceCore"]),
+  ]
+)

@@ -60,16 +60,16 @@ pub async fn connect_tcp(address: SocketAddr, config: Arc<rustls::ClientConfig>)
 }
 
 /// Connects to a host over `io`, any byte stream to it (a tunnel's, for example).
-pub async fn connect_stream<S>(io: S, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error>
+pub async fn connect_stream<S>(io: S, address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    tls_handshake(io, config).await?.finish().await
+    tls_handshake(io, address, config).await?.finish().await
 }
 
-/// Takes a client in over `io`, any byte stream from it. How long the handshake may take is the caller's to limit
-/// (`HANDSHAKE_TIMEOUT`, as a `Listener` does).
-pub async fn accept_stream<S>(io: S, config: Arc<rustls::ServerConfig>) -> Result<Connection, Error>
+/// Takes a client in over `io`, any byte stream from it, which came from `address`. How long the handshake may take is
+/// the caller's to limit (`HANDSHAKE_TIMEOUT`, as a `Listener` does).
+pub async fn accept_stream<S>(io: S, address: SocketAddr, config: Arc<rustls::ServerConfig>) -> Result<Connection, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -79,20 +79,21 @@ where
     let key = peer_key(session.peer_certificates())?;
     let (mut reader, mut writer) = tokio::io::split(tls);
     host_preamble(&mut reader, &mut writer).await?;
-    Ok(start(reader, writer, key, Peer::Client))
+    Ok(start(reader, writer, key, address, Peer::Client))
 }
 
 /// A client's TLS session that has finished its handshake but not yet exchanged preambles.
 pub(super) struct Handshake<S> {
     tls: client::TlsStream<S>,
     key: String,
+    address: SocketAddr,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Handshake<S> {
     pub(super) async fn finish(self) -> Result<Connection, Error> {
         let (mut reader, mut writer) = tokio::io::split(self.tls);
         client_preamble(&mut reader, &mut writer).await?;
-        Ok(start(reader, writer, self.key, Peer::Host))
+        Ok(start(reader, writer, self.key, self.address, Peer::Host))
     }
 }
 
@@ -102,10 +103,10 @@ pub(super) async fn tcp_handshake(
 ) -> Result<Handshake<TcpStream>, Error> {
     let tcp = TcpStream::connect(address).await?;
     tcp.set_nodelay(true)?;
-    tls_handshake(tcp, config).await
+    tls_handshake(tcp, address, config).await
 }
 
-async fn tls_handshake<S>(io: S, config: Arc<rustls::ClientConfig>) -> Result<Handshake<S>, Error>
+async fn tls_handshake<S>(io: S, address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Handshake<S>, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -114,23 +115,23 @@ where
     let (_, session) = tls.get_ref();
     check_alpn(session.alpn_protocol())?;
     let key = peer_key(session.peer_certificates())?;
-    Ok(Handshake { tls, key })
+    Ok(Handshake { tls, key, address })
 }
 
 /// Serves TCP clients until the socket fails.
 pub(super) async fn serve(listener: TcpListener, config: Arc<rustls::ServerConfig>, connections: mpsc::Sender<Connection>) {
     loop {
-        let Ok((tcp, _)) = listener.accept().await else {
+        let Ok((tcp, address)) = listener.accept().await else {
             continue;
         };
         if tcp.set_nodelay(true).is_err() {
             continue;
         }
-        tokio::spawn(take_in(accept_stream(tcp, config.clone()), connections.clone()));
+        tokio::spawn(take_in(accept_stream(tcp, address, config.clone()), connections.clone()));
     }
 }
 
-fn start<S>(reader: ReadHalf<S>, writer: WriteHalf<S>, key: String, peer: Peer) -> Connection
+fn start<S>(reader: ReadHalf<S>, writer: WriteHalf<S>, key: String, address: SocketAddr, peer: Peer) -> Connection
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -144,7 +145,7 @@ where
         QueueReceivers { pong: pong_receiver, urgent: urgent_receiver, audio: audio_receiver, bulk: bulk_receiver };
     let (frames, frames_receiver) = mpsc::channel(QUEUE);
     let task = tokio::spawn(run(reader, writer, queues, sender.clone(), frames, link));
-    connection(Carrier::Stream, key, sender, frames_receiver, Tasks { handles: vec![task], quic: None })
+    connection(Carrier::Stream, key, address, sender, frames_receiver, Tasks { handles: vec![task], quic: None })
 }
 
 /// Reads and writes in one task, so that when either side fails both halves drop and the stream closes.

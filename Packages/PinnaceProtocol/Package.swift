@@ -14,9 +14,14 @@ let package = Package(
   platforms: [.iOS(.v26), .macOS(.v26)],
   products: [
     .library(name: "PinnaceProtocol", targets: ["PinnaceProtocol"]),
+    .library(name: "PinnaceCloudflare", targets: ["PinnaceCloudflare"]),
   ],
   targets: [
     .target(name: "PinnaceProtocol", swiftSettings: swiftSettings),
     .testTarget(name: "PinnaceProtocolTests", dependencies: ["PinnaceProtocol"], swiftSettings: swiftSettings),
+    // Connecting from afar through the person's own Cloudflare account: OAuth sign-in, a D1 mailbox the devices
+    // exchange addresses through, and Realtime TURN for when no direct path works.
+    .target(name: "PinnaceCloudflare", swiftSettings: swiftSettings),
+    .testTarget(name: "PinnaceCloudflareTests", dependencies: ["PinnaceCloudflare"], swiftSettings: swiftSettings),
   ]
 )

@@ -125,6 +125,7 @@ fn start(
     peer: Peer,
 ) -> Connection {
     let _ = control.set_priority(CONTROL_PRIORITY);
+    let address = connection.remote_address();
     let link = Link::new(peer);
     let (pong, pongs) = watch::channel(None);
     let route = Route {
@@ -148,7 +149,7 @@ fn start(
         handles.push(tokio::spawn(read_videos(connection.clone(), frames, link)));
     }
     let tasks = Tasks { handles, quic: Some((connection, endpoint)) };
-    super::connection(Carrier::Quic, key, sender, frames_receiver, tasks)
+    super::connection(Carrier::Quic, key, address, sender, frames_receiver, tasks)
 }
 
 pub(super) struct Route {
