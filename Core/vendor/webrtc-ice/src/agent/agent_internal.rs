@@ -340,6 +340,30 @@ impl AgentInternal {
 
         if let Some(p) = p {
             p.nominated.store(true, Ordering::SeqCst);
+            // Pinnace: the sprayed sockets (see add_pair) the selected pair doesn't use close, as there are hundreds.
+            let spare: Vec<_> = {
+                let mut local_candidates = self.local_candidates.lock().await;
+                local_candidates
+                    .values_mut()
+                    .flat_map(|cands| {
+                        let (spare, kept): (Vec<_>, Vec<_>) = std::mem::take(cands).into_iter().partition(|c| {
+                            c.candidate_type() == CandidateType::PeerReflexive && !c.equal(&*p.local)
+                        });
+                        *cands = kept;
+                        spare
+                    })
+                    .collect()
+            };
+            if !spare.is_empty() {
+                self.agent_conn
+                    .checklist
+                    .lock()
+                    .await
+                    .retain(|pair| !spare.iter().any(|c| c.equal(&*pair.local)));
+                for c in spare {
+                    let _ = c.close().await;
+                }
+            }
             self.agent_conn.selected_pair.store(Some(p));
 
             self.update_connection_state(ConnectionState::Connected)
@@ -405,8 +429,17 @@ impl AgentInternal {
             }
         }
 
+        // Pinnace: a sprayed socket's checks go about 4 a millisecond, not in one burst: some home gateways take a burst
+        // of new UDP flows for a flood and drop them.
+        let mut sprayed = 0;
         for (local, remote) in pairs {
             self.ping_candidate(&local, &remote).await;
+            if local.candidate_type() == CandidateType::PeerReflexive {
+                sprayed += 1;
+                if sprayed % 4 == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
         }
     }
 
@@ -420,6 +453,14 @@ impl AgentInternal {
         // server refuses a permission for a private address, each refusal holding the relayed connection for a round
         // trip while replies to checks that can work queue behind it.
         if (local.candidate_type() == CandidateType::Relay) != (remote.candidate_type() == CandidateType::Relay) {
+            return;
+        }
+        // Pinnace: a local peer-reflexive candidate is a socket the app sprays from behind a NAT that maps each
+        // destination to a port of its own (v1.md section 11), only to open a mapping toward the other end's
+        // server-reflexive candidate, which probes for it. Paired with anything else, its hundreds of checks are waste.
+        if local.candidate_type() == CandidateType::PeerReflexive
+            && remote.candidate_type() != CandidateType::ServerReflexive
+        {
             return;
         }
         let p = Arc::new(CandidatePair::new(

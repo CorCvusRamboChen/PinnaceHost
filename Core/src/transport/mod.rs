@@ -23,7 +23,7 @@ use crate::wire::{
     SESSION_PING_AFTER,
 };
 
-pub use ice::{IceAgent, IceServer};
+pub use ice::{IceAgent, IceServer, Mapping};
 pub use quic::connect_quic;
 pub use stream::{accept_stream, connect_stream, connect_tcp};
 

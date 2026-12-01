@@ -18,7 +18,7 @@ private let log = Logger.host("ScreenStreamer")
 /// a second without the first frames swamping a slower link. It holds while the screen is still, drops in one step to
 /// the link's measured speed once frames queue, and climbs back whenever a large frame or steady motion shows room. The
 /// frame rate follows the bitrate; the video's size and chroma only step down once it has stayed low. For a phone with
-/// an HDR screen the video is HDR10, 10-bit Display P3 with PQ, as ScreenCaptureKit's canonical HDR capture gives it.
+/// an HDR screen the video is 10-bit Display P3 with HLG throughout, from ScreenCaptureKit's canonical HDR capture.
 /// Everything runs on `queue`, the session's own, which callers must be on too.
 public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   private static let minimumBitrate = 400_000
@@ -46,13 +46,16 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var sent = (start: ContinuousClock.now, bytes: 0)
   /// The phone decodes 4:4:4.
   private let fullChromaAllowed: Bool
+  /// The phone's screen shows HDR.
   private let highDynamicRange: Bool
   private var quality: StreamQuality
   private var encoder: VTCompressionSession?
   private var encoderFormat: (width: Int, height: Int, pixelFormat: OSType)?
   private var audio: AudioEncoder?
-  /// Whether the Mac's sound is encoded and sent; see `SessionOptions.audio`. Off, the sound is still captured with the
-  /// screen, which costs little, but nothing is encoded.
+  /// The Mac's sound, tapped for as long as the stream runs, which also keeps the Mac's own output muted.
+  private var systemAudio: SystemAudioTap?
+  /// Whether the Mac's sound is encoded and sent; see `SessionOptions.audio`. Off, the sound is still tapped, so the
+  /// Mac stays muted, but nothing is encoded.
   private var sendsAudio: Bool
   /// The newest captured frame not yet encoded, held back while the network catches up.
   private var pending: CVPixelBuffer?
@@ -149,17 +152,24 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let wallpaper = shared.content.applications.filter {
       ["com.apple.WindowManager", "com.apple.wallpaper.agent"].contains($0.bundleIdentifier)
     }
-    let stream = SCStream(
-      filter: SCContentFilter(display: shared.display, excludingApplications: wallpaper, exceptingWindows: []),
-      configuration: configuration(), delegate: self
-    )
+    // Made before the capture, so a tap that fails stops the start, and one that is freed with the start unmutes the Mac.
+    let tap = SystemAudioTap(queue: queue) { [weak self] buffer in
+      guard let self, self.sendsAudio else { return }
+      self.audio?.encode(buffer).forEach { self.send(.audio, $0) }
+    }
+    try tap.start()
+    let filter = SCContentFilter(display: shared.display, excludingApplications: wallpaper, exceptingWindows: [])
+    let stream = SCStream(filter: filter, configuration: configuration(), delegate: self)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-    try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
     try await stream.startCapture()
     queue.async { [self] in
       // The phone went while the capture started: nothing else would stop it, and the Mac would go on recording.
-      guard !isStopped else { return stream.stopCapture { _ in } }
+      guard !isStopped else {
+        tap.stop()
+        return stream.stopCapture { _ in }
+      }
       self.stream = stream
+      systemAudio = tap
       audio = AudioEncoder()
       onQuality(quality)
       let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -177,6 +187,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     timer = nil
     stream?.stopCapture { _ in }
     stream = nil
+    systemAudio?.stop()
+    systemAudio = nil
     encoder.map(VTCompressionSessionInvalidate)
     encoder = nil
   }
@@ -216,7 +228,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     change(bitrate: quality.bitrate, because: "fitting content turned \(fits ? "on" : "off")")
   }
 
-  /// Changes `SessionOptions.audio`: the sound is sent again from the next sample on, or not at all.
+  /// Changes `SessionOptions.audio`: the sound is sent again from the next buffer on, or not at all.
   public func setAudio(_ on: Bool) {
     sendsAudio = on
   }
@@ -283,9 +295,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       if pending != nil { second.skipped[held, default: 0] += 1 }
       pending = frame
       encodePending()
-    case .audio:
-      guard sendsAudio else { return }
-      audio?.encode(sample).forEach { send(.audio, $0) }
     default:
       break
     }
@@ -412,7 +421,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       kVTCompressionPropertyKey_ColorPrimaries: highDynamicRange
         ? kCVImageBufferColorPrimaries_P3_D65 : kCVImageBufferColorPrimaries_ITU_R_709_2,
       kVTCompressionPropertyKey_TransferFunction: highDynamicRange
-        ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_709_2,
+        ? kCVImageBufferTransferFunction_ITU_R_2100_HLG : kCVImageBufferTransferFunction_ITU_R_709_2,
       kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
     ].forEach { VTSessionSetProperty(session, key: $0.key, value: $0.value as CFTypeRef) }
     // Text at QP 22 already looks right; below it the encoder only spends more. On a still screen and on scrolling text
@@ -527,15 +536,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     case (false, false): kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     }
     configuration.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
-    configuration.colorSpaceName = highDynamicRange ? CGColorSpace.displayP3_PQ : CGColorSpace.sRGB
+    configuration.colorSpaceName = highDynamicRange ? CGColorSpace.displayP3_HLG : CGColorSpace.sRGB
     if highDynamicRange { configuration.captureDynamicRange = .hdrCanonicalDisplay }
     // ScreenCaptureKit draws the pointer by default; the video never has it, the phone drawing its own where needed.
     configuration.showsCursor = false
     configuration.queueDepth = 5
-    configuration.capturesAudio = true
-    configuration.excludesCurrentProcessAudio = true
-    configuration.sampleRate = 48000
-    configuration.channelCount = 2
     return configuration
   }
 }
@@ -549,10 +554,12 @@ private extension StreamQuality {
 
 public enum StreamerError: Error, CustomStringConvertible {
   case displayNotShareable
+  case audioTapUnavailable
 
   public var description: String {
     switch self {
     case .displayNotShareable: "无法录制虚拟显示器，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Pinnace Host"
+    case .audioTapUnavailable: "无法录制 Mac 的声音，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Pinnace Host"
     }
   }
 }

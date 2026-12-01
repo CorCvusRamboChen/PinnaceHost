@@ -4,23 +4,31 @@ use std::sync::Arc;
 
 use pinnace_core::identity::Identity;
 use pinnace_core::tls::{AcceptedKeys, client_config, server_config};
-use pinnace_core::transport::{Carrier, Connection, IceAgent, Listener, PathKind};
+use pinnace_core::transport::{Carrier, Connection, IceAgent, IceServer, Listener, Mapping, PathKind};
 use pinnace_core::wire::{Channel, Frame};
+use stun::message::{BINDING_SUCCESS, Message};
+use stun::xoraddr::XorMappedAddress;
+use tokio::net::UdpSocket;
 
 fn control(payload: &[u8]) -> Frame {
     Frame::new(Channel::Control, payload.to_vec()).unwrap()
 }
 
-/// A host and a client, each with a gathered agent over loopback, the candidates exchanged both ways.
-async fn gathered_pair() -> (Identity, Identity, IceAgent, IceAgent, (String, String), (String, String)) {
+/// A host and a client, each with a gathered agent over loopback, the candidates exchanged both ways. The host is told
+/// the client's mapping is `client_mapping` when given, its own otherwise.
+async fn gathered_pair(
+    servers: &[IceServer],
+    client_mapping: Option<Mapping>,
+) -> (Identity, Identity, IceAgent, IceAgent, (String, String), (String, String)) {
     let (host, client) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let mut host_agent = IceAgent::gather(&[], true).await.unwrap();
-    let mut client_agent = IceAgent::gather(&[], true).await.unwrap();
+    let mut host_agent = IceAgent::gather(servers, true).await.unwrap();
+    let mut client_agent = IceAgent::gather(servers, true).await.unwrap();
     let host_candidates = host_agent.candidates().await;
     let client_candidates = client_agent.candidates().await;
     assert!(!host_candidates.is_empty() && !client_candidates.is_empty());
-    host_agent.add_remote(&client_candidates).unwrap();
-    client_agent.add_remote(&host_candidates).unwrap();
+    let client_mapping = client_mapping.unwrap_or(client_agent.mapping());
+    host_agent.add_remote(&client_candidates, client_mapping).await.unwrap();
+    client_agent.add_remote(&host_candidates, host_agent.mapping()).await.unwrap();
     let host_credentials = host_agent.credentials().await;
     let client_credentials = client_agent.credentials().await;
     (host, client, host_agent, client_agent, host_credentials, client_credentials)
@@ -28,7 +36,7 @@ async fn gathered_pair() -> (Identity, Identity, IceAgent, IceAgent, (String, St
 
 #[tokio::test]
 async fn ice_selects_a_loopback_pair_and_quic_runs_over_it() {
-    let (host, client, host_agent, client_agent, host_credentials, client_credentials) = gathered_pair().await;
+    let (host, client, host_agent, client_agent, host_credentials, client_credentials) = gathered_pair(&[], None).await;
     let mut listener = Listener::bind(
         "127.0.0.1:0".parse().unwrap(),
         Arc::new(server_config(&host, AcceptedKeys::only([client.key()])).unwrap()),
@@ -54,6 +62,57 @@ async fn ice_selects_a_loopback_pair_and_quic_runs_over_it() {
     assert_eq!(accepted.recv().await.unwrap(), control(b"over ice"));
     accepted.send(control(b"back")).await.unwrap();
     assert_eq!(after_bottle(&mut connected).await, control(b"back"));
+}
+
+/// Two STUN servers on loopback see the same mapping, so each side's NAT is independent and has a server-reflexive
+/// candidate. Told the client's NAT is dependent, the host probes it, and a pair is still selected.
+#[tokio::test]
+async fn stun_maps_the_nat_and_probing_still_selects_a_pair() {
+    let servers = [stun_server().await, stun_server().await];
+    let (host, client, host_agent, client_agent, host_credentials, client_credentials) =
+        gathered_pair(&servers, Some(Mapping::Dependent)).await;
+    assert_eq!((host_agent.mapping(), client_agent.mapping()), (Mapping::Independent, Mapping::Independent));
+    let mut listener = Listener::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::new(server_config(&host, AcceptedKeys::only([client.key()])).unwrap()),
+    )
+    .await
+    .unwrap();
+    let client_side = Arc::new(client_config(&client, AcceptedKeys::only([host.key()])).unwrap());
+
+    listener.answerer().answer(host_agent, client_credentials.0, client_credentials.1);
+    let (accepted, connected) = tokio::join!(
+        listener.accept(),
+        client_agent.dial(host_credentials.0, host_credentials.1, client_side)
+    );
+    let (mut accepted, connected) = (accepted.unwrap(), connected.unwrap());
+    connected.send(control(b"probed")).await.unwrap();
+    assert_eq!(accepted.recv().await.unwrap(), control(b"probed"));
+}
+
+/// A STUN server on loopback that answers every binding request with the address it came from.
+async fn stun_server() -> IceServer {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("stun:{}", socket.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut buffer = vec![0; 1500];
+        while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
+            let mut request = Message::new();
+            if request.unmarshal_binary(&buffer[..length]).is_err() {
+                continue;
+            }
+            let mut reply = Message::new();
+            reply
+                .build(&[
+                    Box::new(BINDING_SUCCESS),
+                    Box::new(request.transaction_id),
+                    Box::new(XorMappedAddress { ip: from.ip(), port: from.port() }),
+                ])
+                .unwrap();
+            let _ = socket.send_to(&reply.raw, from).await;
+        }
+    });
+    IceServer { url, username: String::new(), credential: String::new() }
 }
 
 /// The client's next frame after the bottle a host sends first.

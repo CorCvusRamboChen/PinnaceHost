@@ -59,8 +59,10 @@ final class RemoteAccess {
     "offline_access",
   ]
 
-  /// The STUN server both ends gather server-reflexive candidates from (v1.md section 11). It takes no sign-in.
-  static let stun = "stun:stun.cloudflare.com:3478"
+  /// The STUN servers both ends map their NAT with (v1.md section 11), none needing a sign-in: two in mainland China and
+  /// Cloudflare's, so a phone on a Chinese carrier gets at least two answers. miwifi's is left out: half its servers at
+  /// 3478 never answer.
+  static let stun = ["stun:stun.hitv.com:3478", "stun:stun.chat.bilibili.com:3478", "stun:stun.cloudflare.com:3478"]
 
   /// Nil when this build has no Cloudflare OAuth client, as an open-source build without one of its own.
   init?(
@@ -222,11 +224,13 @@ final class RemoteAccess {
       })
       let candidates = try await agent.candidates()
       let credentials = try await agent.credentials()
-      try await agent.addRemote(candidates: offer.candidates)
-      log.notice("Attempt \(offer.attempt.prefix(8), privacy: .public) offers \(Self.describe(offer.candidates), privacy: .public); answers with \(Self.describe(candidates), privacy: .public)")
+      let mapping = try await agent.mapping()
+      try await agent.addRemote(candidates: offer.candidates, mapping: offer.nat.core)
+      log.notice("Attempt \(offer.attempt.prefix(8), privacy: .public) offers \(Self.describe(offer.candidates), privacy: .public), NAT \(offer.nat.rawValue, privacy: .public); answers with \(Self.describe(candidates), privacy: .public), NAT \(String(describing: mapping), privacy: .public)")
       guard let outcome = try await answerAttempt(agent, offer.ufrag, offer.pwd) else { return }
       let answer = SignalBody.Ice(
-        attempt: offer.attempt, ufrag: credentials.ufrag, pwd: credentials.pwd, candidates: candidates
+        attempt: offer.attempt, ufrag: credentials.ufrag, pwd: credentials.pwd, candidates: candidates,
+        nat: SignalBody.Mapping(mapping)
       )
       try await account.mailbox.send(.answer(answer), from: deviceKey, to: phone, api: session.api())
       log.notice("Answered attempt \(offer.attempt.prefix(8), privacy: .public) from \(phone.prefix(8), privacy: .public)")
@@ -248,7 +252,7 @@ final class RemoteAccess {
       .joined(separator: ", ")
   }
 
-  /// The STUN server, and this Mac's TURN servers with credentials from its TURN key lasting 24 hours, their UDP URLs
+  /// The STUN servers, and this Mac's TURN servers with credentials from its TURN key lasting 24 hours, their UDP URLs
   /// only (v1.md section 11).
   private func iceServers(for key: RemoteAccount.TurnKey) async throws -> [IceServers.Server] {
     let made = try await IceServers.generate(key: key.uid, secret: key.secret, ttl: .seconds(86_400))
@@ -258,6 +262,26 @@ final class RemoteAccess {
         username: server.username, credential: server.credential
       )
     }
-    return [IceServers.Server(urls: [Self.stun], username: nil, credential: nil)] + turn.filter { !$0.urls.isEmpty }
+    return [IceServers.Server(urls: Self.stun, username: nil, credential: nil)] + turn.filter { !$0.urls.isEmpty }
+  }
+}
+
+extension SignalBody.Mapping {
+  /// The core's mapping as the signal carries it.
+  init(_ mapping: PinnaceCore.Mapping) {
+    self = switch mapping {
+    case .independent: .independent
+    case .dependent: .dependent
+    case .unknown: .unknown
+    }
+  }
+
+  /// The signal's mapping as the core takes it.
+  var core: PinnaceCore.Mapping {
+    switch self {
+    case .independent: .independent
+    case .dependent: .dependent
+    case .unknown: .unknown
+    }
   }
 }

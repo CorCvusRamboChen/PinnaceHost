@@ -5,5 +5,7 @@
 	<!-- Merged into the generated Info.plist: build settings can only fill in the keys Xcode knows. -->
 	<key>PinnaceCloudflareClientID</key>
 	<string>$(PINNACE_CLOUDFLARE_CLIENT_ID)</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Pinnace 需要录制 Mac 的声音，以便把它传到手机上。</string>
 </dict>
 </plist>

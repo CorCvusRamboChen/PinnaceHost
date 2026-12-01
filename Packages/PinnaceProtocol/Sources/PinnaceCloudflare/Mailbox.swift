@@ -147,19 +147,27 @@ public enum SignalBody: Sendable, Equatable {
   /// From the host, to the offer.
   case answer(Ice)
 
-  /// One end's side of an attempt: the attempt it belongs to, the end's ICE credentials, and all its candidates.
+  /// One end's side of an attempt: the attempt it belongs to, the end's ICE credentials, all its candidates, and its NAT mapping.
   public struct Ice: Codable, Sendable, Equatable {
     public let attempt: String
     public let ufrag: String
     public let pwd: String
     public let candidates: [String]
+    public let nat: Mapping
 
-    public init(attempt: String, ufrag: String, pwd: String, candidates: [String]) {
+    public init(attempt: String, ufrag: String, pwd: String, candidates: [String], nat: Mapping) {
       self.attempt = attempt
       self.ufrag = ufrag
       self.pwd = pwd
       self.candidates = candidates
+      self.nat = nat
     }
+  }
+
+  /// How an end's NAT maps its sockets, as the STUN servers saw it: which end sprays and which probes when one NAT is
+  /// symmetric (section 11).
+  public enum Mapping: String, Codable, Sendable {
+    case independent, dependent, unknown
   }
 
   /// A new attempt's id: 16 random bytes as lowercase hex.

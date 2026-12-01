@@ -70,21 +70,26 @@ struct SignalBodyTests {
   @Test func offerRoundTrips() throws {
     let offer = SignalBody.offer(.init(
       attempt: "00112233445566778899aabbccddeeff", ufrag: "abcd", pwd: "0123456789abcdefghijkl",
-      candidates: ["candidate:1 1 udp 2130706431 192.168.1.20 61234 typ host"]
+      candidates: ["candidate:1 1 udp 2130706431 192.168.1.20 61234 typ host"],
+      nat: .dependent
     ))
     let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(offer)) as? [String: Any]
     #expect(json?["type"] as? String == "offer")
     #expect(json?["attempt"] as? String == "00112233445566778899aabbccddeeff")
-    #expect(Set(json?.keys.map { $0 } ?? []) == ["type", "attempt", "ufrag", "pwd", "candidates"])
+    #expect(Set(json?.keys.map { $0 } ?? []) == ["type", "attempt", "ufrag", "pwd", "candidates", "nat"])
+    #expect(json?["nat"] as? String == "dependent")
     #expect(try JSONDecoder().decode(SignalBody.self, from: JSONEncoder().encode(offer)) == offer)
   }
 
   @Test func readsAnAnswer() throws {
     let body = """
-      {"type":"answer","attempt":"aa","ufrag":"wxyz","pwd":"0123456789abcdefghijkl","candidates":["c"],"later":true}
+      {"type":"answer","attempt":"aa","ufrag":"wxyz","pwd":"0123456789abcdefghijkl","candidates":["c"],
+       "nat":"independent","later":true}
       """
     let signal = Signal(id: 1, sender: "mac", recipient: "phone", body: body)
-    #expect(signal.content == .answer(.init(attempt: "aa", ufrag: "wxyz", pwd: "0123456789abcdefghijkl", candidates: ["c"])))
+    #expect(signal.content == .answer(.init(attempt: "aa", ufrag: "wxyz", pwd: "0123456789abcdefghijkl", candidates: ["c"],
+      nat: .independent
+    )))
   }
 
   @Test func iceServersRoundTrip() throws {
@@ -105,6 +110,8 @@ struct SignalBodyTests {
       #"{"type":"bye","attempt":"aa"}"#,
       #"{"type":"offer","attempt":"aa","ufrag":"abcd","candidates":[]}"#,
       #"{"type":"answer","attempt":7,"ufrag":"wxyz","pwd":"p","candidates":[]}"#,
+      #"{"type":"answer","attempt":"aa","ufrag":"wxyz","pwd":"p","candidates":[]}"#,
+      #"{"type":"answer","attempt":"aa","ufrag":"wxyz","pwd":"p","candidates":[],"nat":"cone"}"#,
     ] {
       #expect(Signal(id: 1, sender: "a", recipient: "b", body: body).content == nil)
     }

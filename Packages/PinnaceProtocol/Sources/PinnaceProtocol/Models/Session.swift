@@ -82,7 +82,7 @@ public struct SessionOptions: Codable, Hashable, Sendable {
   public var maxBitrate: Int
   /// The phone decodes 4:4:4 video in hardware, so the host may send it once the bitrate allows.
   public var fullChroma: Bool
-  /// The phone's screen shows HDR, so the host sends HDR10 video: what the Mac shows brighter than white stays so.
+  /// The phone's screen shows HDR, so the host sends HDR video: what the Mac shows brighter than white stays so.
   public var hdr: Bool
   /// The most frames a second the video may have; nil leaves it to the host, which sends up to 60.
   public var maxFPS: Int?
@@ -147,7 +147,7 @@ public struct StreamQuality: Codable, Hashable, Sendable {
   public var fullChroma: Bool
   /// The video's size as a fraction of the display's; the phone stretches it back.
   public var scale: Double
-  /// HDR10: 10-bit Display P3 with the PQ transfer function; otherwise 8-bit SDR.
+  /// HDR: 10-bit Display P3 with the HLG transfer function; otherwise 8-bit SDR.
   public var hdr: Bool
 
   public init(bitrate: Int, fps: Int, fullChroma: Bool, scale: Double, hdr: Bool) {

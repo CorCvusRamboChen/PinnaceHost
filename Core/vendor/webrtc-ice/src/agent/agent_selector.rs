@@ -14,6 +14,7 @@ use tokio::time::{Duration, Instant};
 use crate::agent::agent_internal::*;
 use crate::candidate::*;
 use crate::control::*;
+use crate::network_type::NetworkType;
 use crate::priority::*;
 use crate::use_candidate::*;
 
@@ -191,6 +192,58 @@ impl AgentInternal {
         }
     }
 
+    /// Pinnace: once checks start, sends binding requests from the local IPv4 server-reflexive candidate to
+    /// `targets`, `batch` of them every `interval`, until a pair is selected or the agent closes. Each checks a pair that
+    /// doesn't exist yet: the other end's NAT maps the sockets it sprays (see add_pair) to ports this end can only
+    /// guess, and one a probe hits answers with a triggered check, of which a remote peer-reflexive candidate and its
+    /// pair come here. Nothing waits for the probes' own responses.
+    pub(crate) async fn probe(&self, targets: Vec<SocketAddr>, batch: usize, interval: Duration) {
+        let started = self.started_ch_tx.lock().await.as_ref().map(|tx| tx.subscribe());
+        if let Some(mut started) = started {
+            let _ = started.recv().await;
+        }
+        let local = self.local_candidates.lock().await.get(&NetworkType::Udp4).and_then(|cands| {
+            cands.iter().find(|c| c.candidate_type() == CandidateType::ServerReflexive).cloned()
+        });
+        let Some((local, conn)) = local.and_then(|c| c.get_conn().cloned().map(|conn| (c, conn))) else {
+            return;
+        };
+        let mut ticks = tokio::time::interval(interval);
+        for (index, target) in targets.into_iter().enumerate() {
+            if index % batch.max(1) == 0 {
+                ticks.tick().await;
+            }
+            if self.agent_conn.get_selected_pair().is_some() || self.done_tx.lock().await.is_none() {
+                return;
+            }
+            let mut msg = Message::new();
+            let built = {
+                let ufrag_pwd = self.ufrag_pwd.lock().await;
+                let tie_breaker = self.tie_breaker.load(Ordering::SeqCst);
+                let role: Box<dyn Setter> = if self.is_controlling.load(Ordering::SeqCst) {
+                    Box::new(AttrControlling(tie_breaker))
+                } else {
+                    Box::new(AttrControlled(tie_breaker))
+                };
+                msg.build(&[
+                    Box::new(BINDING_REQUEST),
+                    Box::new(TransactionId::new()),
+                    Box::new(Username::new(
+                        ATTR_USERNAME,
+                        ufrag_pwd.remote_ufrag.clone() + ":" + ufrag_pwd.local_ufrag.as_str(),
+                    )),
+                    role,
+                    Box::new(PriorityAttr(local.priority())),
+                    Box::new(MessageIntegrity::new_short_term_integrity(ufrag_pwd.remote_pwd.clone())),
+                    Box::new(FINGERPRINT),
+                ])
+            };
+            if built.is_ok() {
+                let _ = conn.send_to(&msg.raw, target).await;
+            }
+        }
+    }
+
     pub(crate) async fn handle_success_response(
         &self,
         m: &Message,
@@ -363,6 +416,11 @@ impl ControllingSelector for AgentInternal {
         log::trace!("controllingSelector: sendBindingSuccess");
 
         if let Some(p) = self.find_pair(local, remote).await {
+            // Pinnace: a triggered check (RFC 8445 section 7.3.1.4), as the controlled side sends. A pair that failed
+            // before the other end's NAT opened toward it, as a sprayed socket's (see add_pair), is pinged again only so.
+            if p.state.load(Ordering::SeqCst) != CandidatePairState::Succeeded as u8 {
+                self.ping_candidate(local, remote).await;
+            }
             let nominated_pair_is_none = {
                 let nominated_pair = self.nominated_pair.lock().await;
                 nominated_pair.is_none()

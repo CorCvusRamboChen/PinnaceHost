@@ -1,9 +1,7 @@
 import AVFoundation
-import CoreMedia
 import Foundation
 import os
 import PinnaceProtocol
-@preconcurrency import ScreenCaptureKit
 import VideoToolbox
 
 /// Encodes the Mac's sound as the phone plays it: AAC-ELD, 48 kHz stereo, 480 samples a packet. Once the Mac has been
@@ -12,8 +10,8 @@ final class AudioEncoder {
   private let output: AVAudioFormat
   private var converter: AVAudioConverter?
   private var waiting: [AVAudioPCMBuffer] = []
-  /// Frames of digital silence in a row. ScreenCaptureKit goes on capturing zeros while nothing plays, and 100 packets
-  /// a second of them would cost more in headers than in sound.
+  /// Frames of digital silence in a row. The tap goes on reading zeros while nothing plays, and 100 packets a second of
+  /// them would cost more in headers than in sound.
   private var silentFrames = 0
   /// 100 ms. A shorter pause goes out as usual, a few bytes a packet, so the phone's decoder has rung out on silence
   /// by the time the empty packet comes.
@@ -27,9 +25,8 @@ final class AudioEncoder {
     self.output = output
   }
 
-  /// The packets `sample`'s sound completes.
-  func encode(_ sample: CMSampleBuffer) -> [Data] {
-    guard let pcm = Self.pcm(sample) else { return [] }
+  /// The packets `pcm`'s sound completes.
+  func encode(_ pcm: AVAudioPCMBuffer) -> [Data] {
     let wasSilent = silentFrames >= Self.silenceAfter
     silentFrames = Self.isSilent(pcm) ? silentFrames + Int(pcm.frameLength) : 0
     if silentFrames >= Self.silenceAfter {
@@ -66,26 +63,14 @@ final class AudioEncoder {
     }
   }
 
+  /// Reads every sample in every buffer, so it holds for interleaved and planar sound alike.
   private static func isSilent(_ pcm: AVAudioPCMBuffer) -> Bool {
-    (0..<Int(pcm.format.channelCount)).allSatisfy { channel in
-      UnsafeBufferPointer(start: pcm.floatChannelData![channel], count: Int(pcm.frameLength)).allSatisfy { $0 == 0 }
+    UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList).allSatisfy { buffer in
+      guard let data = buffer.mData else { return true }
+      let samples = UnsafeBufferPointer(
+        start: data.assumingMemoryBound(to: Float.self), count: Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+      )
+      return samples.allSatisfy { $0 == 0 }
     }
-  }
-
-  /// A copy of `sample`'s sound, which ScreenCaptureKit delivers as non-interleaved 32-bit float.
-  private static func pcm(_ sample: CMSampleBuffer) -> AVAudioPCMBuffer? {
-    guard let description = sample.formatDescription else { return nil }
-    let format = AVAudioFormat(cmAudioFormatDescription: description)
-    let copied = try? sample.withAudioBufferList { list, _ -> AVAudioPCMBuffer? in
-      guard let shared = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: list.unsafePointer),
-            let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: shared.frameLength)
-      else { return nil }
-      copy.frameLength = shared.frameLength
-      (0..<Int(format.channelCount)).forEach { channel in
-        copy.floatChannelData?[channel].update(from: shared.floatChannelData![channel], count: Int(shared.frameLength))
-      }
-      return copy
-    }
-    return copied ?? nil
   }
 }

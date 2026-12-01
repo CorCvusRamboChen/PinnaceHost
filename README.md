@@ -36,7 +36,7 @@ Packages/PinnaceHostKit/      what the host does on the Mac, without any UI
   TouchBar/                   reading an app's Touch Bar
   System/                     logging, and the private system calls in one place
 Config/                       build settings; signing placeholders
-scripts/                      install.sh, forget-displays.swift
+scripts/                      install.sh, package.sh, forget-displays.swift
 ```
 
 Dependencies run one way: the app uses both packages, `PinnaceHostKit` uses `PinnaceProtocol`, and `PinnaceProtocol`
@@ -48,6 +48,7 @@ Everything here builds on its own. Open `PinnaceHost.xcodeproj`, or:
 
 ```
 scripts/install.sh                               # build, install to /Applications and open
+scripts/package.sh                               # Developer ID signed, notarized DMG in .build/
 (cd Packages/PinnaceProtocol && swift test)      # the protocol's tests
 (cd Core && cargo test)                          # the Rust core's tests, against the same vectors
 ```

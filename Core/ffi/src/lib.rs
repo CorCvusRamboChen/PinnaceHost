@@ -10,7 +10,7 @@ use std::pin::pin;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use pinnace_core::tls::{self, AcceptedKeys};
-use pinnace_core::transport::{self, Carrier, IceServer, PathKind};
+use pinnace_core::transport::{self, Carrier, IceServer, Mapping, PathKind};
 use pinnace_core::wire::{self, Channel};
 use pinnace_core::identity;
 use tokio::runtime::Runtime;
@@ -256,6 +256,15 @@ pub struct IceServer {
     pub credential: String,
 }
 
+/// How a side's NAT maps its sockets, from what the STUN servers saw (section 11). It goes in the signal beside the
+/// candidates.
+#[uniffi::remote(Enum)]
+pub enum Mapping {
+    Independent,
+    Dependent,
+    Unknown,
+}
+
 /// Where the ICE and TURN libraries' log records go, for the app to write them to its own log.
 #[uniffi::export(with_foreign)]
 pub trait LogSink: Send + Sync {
@@ -267,14 +276,16 @@ static SINK: OnceLock<Arc<dyn LogSink>> = OnceLock::new();
 struct Bridge;
 
 impl log::Log for Bridge {
-    /// ICE down to its pings, which say which pairs were checked and how each ended; TURN and STUN down to info, as
-    /// TURN's debug records come for every relayed packet, one of them the whole packet in decimal.
+    /// ICE down to its pings, which say which pairs were checked and how each ended; TURN, STUN and the core's own
+    /// records (the NAT and its punching) down to info, as TURN's debug records come for every relayed packet, one
+    /// of them the whole packet in decimal.
     fn enabled(&self, metadata: &log::Metadata) -> bool {
         let target = metadata.target();
         if target.starts_with("webrtc_ice") {
             return true;
         }
-        metadata.level() <= log::Level::Info && (target.starts_with("turn") || target.starts_with("stun"))
+        metadata.level() <= log::Level::Info
+            && ["turn", "stun", "pinnace_core"].iter().any(|prefix| target.starts_with(prefix))
     }
 
     fn log(&self, record: &log::Record) {
@@ -346,7 +357,7 @@ fn used_agent() -> PinnaceError {
 
 #[uniffi::export]
 impl IceAgent {
-    /// Starts gathering host and server-reflexive candidates from `servers`.
+    /// Starts gathering host and relay candidates, and maps the NAT with the STUN servers in `servers`.
     #[uniffi::constructor]
     pub async fn gather(servers: Vec<IceServer>) -> Result<Arc<Self>, PinnaceError> {
         let agent = on_runtime(transport::IceAgent::gather(&servers, false)).await?;
@@ -371,11 +382,17 @@ impl IceAgent {
         .await
     }
 
-    /// Adds the other side's candidates, as `candidates` returned them.
-    pub async fn add_remote(&self, candidates: Vec<String>) -> Result<(), PinnaceError> {
+    /// This side's NAT mapping, for the signal.
+    pub async fn mapping(&self) -> Result<Mapping, PinnaceError> {
+        let agent = self.agent.lock().await;
+        Ok(agent.as_ref().ok_or_else(used_agent)?.mapping())
+    }
+
+    /// Adds the other side's candidates, as `candidates` returned them, and its mapping, as `mapping` did.
+    pub async fn add_remote(&self, candidates: Vec<String>, mapping: Mapping) -> Result<(), PinnaceError> {
         on_runtime(async {
             let agent = self.agent.lock().await;
-            Ok(agent.as_ref().ok_or_else(used_agent)?.add_remote(&candidates)?)
+            Ok(agent.as_ref().ok_or_else(used_agent)?.add_remote(&candidates, mapping).await?)
         })
         .await
     }

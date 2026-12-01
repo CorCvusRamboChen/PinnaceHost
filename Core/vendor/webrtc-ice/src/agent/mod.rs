@@ -312,6 +312,18 @@ impl Agent {
         Ok(())
     }
 
+    /// Pinnace: adds a local candidate made apart from gathering: the server-reflexive one on the socket the app finds
+    /// its NAT's mapping with, or a peer-reflexive one for a socket it sprays (see AgentInternal::add_pair).
+    pub async fn add_local_candidate(&self, c: &Arc<dyn Candidate + Send + Sync>) -> Result<()> {
+        self.internal.add_candidate(c).await
+    }
+
+    /// Pinnace: probes `targets` from the local server-reflexive candidate; see AgentInternal::probe.
+    pub fn probe(&self, targets: Vec<SocketAddr>, batch: usize, interval: Duration) {
+        let ai = Arc::clone(&self.internal);
+        tokio::spawn(async move { ai.probe(targets, batch, interval).await });
+    }
+
     /// Returns the local candidates.
     pub async fn get_local_candidates(&self) -> Result<Vec<Arc<dyn Candidate + Send + Sync>>> {
         let mut res = vec![];
