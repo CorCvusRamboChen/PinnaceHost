@@ -34,5 +34,7 @@ mv $generated/pinnace_ffiFFI.modulemap $generated/headers/module.modulemap
 
 rm -rf $package/pinnace_ffiFFI.xcframework
 xcodebuild -create-xcframework -output $package/pinnace_ffiFFI.xcframework $libraries >/dev/null
+# The target's only source is this generated file, so a fresh checkout has no directory for it.
+mkdir -p $package/Sources/PinnaceCore
 mv $generated/pinnace_ffi.swift $package/Sources/PinnaceCore/PinnaceFFI.swift
 echo "Built $package ($profile)."
