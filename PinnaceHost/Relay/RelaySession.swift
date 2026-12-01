@@ -85,6 +85,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// connection closes `Relay.closingTimeout` later even if the phone never takes the refusal.
   private var closingSince: ContinuousClock.Instant?
   private var streamer: ScreenStreamer?
+  /// Set once `captureWanted` asked for the phone's camera: its video before then is a protocol error.
+  private var cameraAsked = false
 
   /// Outbound frames waiting for the connection. One is handed over at a time, the most urgent first.
   private var outbox: [(frame: Frame, kind: Kind)] = []
@@ -220,9 +222,13 @@ nonisolated final class RelaySession: @unchecked Sendable {
     case .report:
       guard sessionReady, let report = try? ReceiverReport(frame.payload) else { return unreadable(frame) }
       streamer?.report(report)
+    case .video:
+      // The phone's camera, which the core has put back together from its parts.
+      guard cameraAsked, let packet = try? VideoPacket(frame.payload) else { return unreadable(frame) }
+      CameraFeed.shared.decode(packet, from: id)
     case .pong, .bottle:
       return
-    case .ping, .video, .videoPart, .audio, .blob:
+    case .ping, .videoPart, .audio, .blob:
       // The core answers pings and refuses these from a phone.
       return unreadable(frame)
     }
@@ -320,6 +326,11 @@ nonisolated final class RelaySession: @unchecked Sendable {
       streamer?.setAudio(on)
     case .text(let text):
       input.yield(.text(text))
+    case .captureState:
+      // The sink letterboxes whatever shape the pictures have, so there's nothing to change.
+      return
+    case .captureFailed(let reason):
+      log.notice("Client \(self.id.uuidString, privacy: .public) can't send its camera: \(String(describing: reason), privacy: .public)")
     default:
       let reply = Reply(control: { [weak self] in self?.send($0) }, blob: { [weak self] in self?.send($0) })
       Task { [onControl] in await onControl(request, reply) }
@@ -569,6 +580,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       backlog: { [weak self] in self?.pendingVideoBytes ?? 0 }
     )
     self.streamer = streamer
+    askForCamera()
     Task { [weak self] in
       do {
         try await streamer.start()
@@ -576,6 +588,22 @@ nonisolated final class RelaySession: @unchecked Sendable {
         log.error("Capture failed: \(error, privacy: .public)")
         self?.queue.async { [weak self] in self?.sendControl(.sessionFailed(message: "\(error)"), closesAfter: true) }
       }
+    }
+  }
+
+  /// Takes the camera over from any other session, if the Mac has the extension's; the phone is asked for its pictures
+  /// while apps read it.
+  private func askForCamera() {
+    CameraFeed.shared.claim(
+      id, requestKeyframe: { [weak self] in self?.send(.requestCameraKeyframe) },
+      want: { [weak self] want in self?.want(want) })
+  }
+
+  private func want(_ camera: CameraWant?) {
+    queue.async { [self] in
+      guard sessionReady else { return }
+      if camera != nil { cameraAsked = true }
+      sendControl(.captureWanted(camera: camera))
     }
   }
 
@@ -640,6 +668,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     deadlines = nil
     streamer?.stop()
     streamer = nil
+    CameraFeed.shared.leave(id)
     connection.close()
     onFinished(sessionStarted)
   }

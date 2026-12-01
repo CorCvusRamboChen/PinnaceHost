@@ -77,6 +77,11 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   case screenUnlocked
   /// `unlock` didn't unlock the screen.
   case unlockFailed(reason: UnlockFailure)
+  /// What the host wants from the phone's camera now, nil when nothing; sent again whenever it changes. The phone
+  /// answers with `captureState`, or `captureFailed`, and sends its camera's pictures on `video` meanwhile.
+  case captureWanted(camera: CameraWant?)
+  /// The host couldn't decode the camera's pictures and waits for a keyframe.
+  case requestCameraKeyframe
 
   /// A message's key is its case's position, and a field's its position in the case, so new ones go at the end.
   private enum CodingKeys: Int, CodingKey {
@@ -84,6 +89,7 @@ public enum ControlResponse: Codable, Hashable, Sendable {
     case authenticationFailed, sessionReady, controller, sessionFailed, display, quality, menuBar, menu, menuFailed
     case launcher, launched, launchFailed, awaitingWindow, noWindowOpened, windowClosed, closeFailed, touchBar
     case touchBarFailed, textInputFocus, textInputMoved, screenLocked, screenUnlocked, unlockFailed
+    case captureWanted, requestCameraKeyframe
   }
   private enum HelloCodingKeys: Int, CodingKey { case host }
   private enum PasswordRequiredCodingKeys: Int, CodingKey { case user }
@@ -109,6 +115,7 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   private enum TextInputMovedCodingKeys: Int, CodingKey { case state }
   private enum ScreenLockedCodingKeys: Int, CodingKey { case user }
   private enum UnlockFailedCodingKeys: Int, CodingKey { case reason }
+  private enum CaptureWantedCodingKeys: Int, CodingKey { case camera }
 }
 
 public enum AuthenticationFailure: Int, Codable, Hashable, Sendable {

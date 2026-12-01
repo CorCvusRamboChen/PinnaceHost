@@ -4,10 +4,11 @@ import Foundation
 /// A keyframe carries its parameter sets before its picture.
 public struct VideoPacket: Sendable, Equatable {
   public var keyframe: Bool
-  /// 0 for the session's first packet and one more for each after it, wrapping. A stream delivers packets in this
-  /// order anyway; over QUIC, where each takes its own stream, it is how the phone puts them back in order.
+  /// 0 for the first packet a sender sends and one more for each after it, wrapping; the camera starts again at 0 at
+  /// each `captureWanted` that asks for it. A stream delivers packets in this order anyway; over QUIC, where each takes
+  /// its own stream, it is how the receiver puts them back in order.
   public var sequence: UInt32
-  /// The host's clock when the picture left the encoder, in microseconds. The phone compares arrivals against it to
+  /// The sender's clock when the picture left the encoder, in microseconds. The receiver compares arrivals against it to
   /// see a queue build up; the two clocks need not agree.
   public var sentAt: UInt64
   public var nalUnits: Data

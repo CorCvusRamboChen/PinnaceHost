@@ -10,7 +10,7 @@ private let log = Logger.host("DeviceTrust")
 
 /// Which phones may connect: each phone that gave this Mac's login password once. A phone on this Mac's iCloud account
 /// is asked for it the first time it connects. Any other phone is turned away before anything is asked, unless the
-/// person at the Mac opened the pairing window with 连接新设备, and even then it has to show it can see the Mac's
+/// person at the Mac opened the pairing window with 添加新设备, and even then it has to show it can see the Mac's
 /// screen, by typing the code the Mac shows, before it is asked: see `Pairing` and `openPairingWindow()`.
 @Observable
 final class DeviceTrust {
@@ -314,7 +314,9 @@ final class DeviceTrust {
     UserDefaults.standard.set(Data(HMAC<SHA256>.authenticationCode(for: data, using: key)), forKey: Self.sealDefaultsKey)
   }
 
-  private func syncAccount() async {
+  /// Lists this Mac in iCloud with its current addresses, and reads which devices are on the account, as setup does
+  /// while it shows the account's phones.
+  func syncAccount() async {
     guard let directory else { return }
     let own = DeviceDirectory.Entry(
       key: identity.key, role: .host, name: LocalMac.name, addresses: LocalMac.addresses

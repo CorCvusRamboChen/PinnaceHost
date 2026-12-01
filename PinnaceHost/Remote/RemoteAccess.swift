@@ -41,6 +41,8 @@ final class RemoteAccess {
   @ObservationIgnored private var session: CloudflareSession?
   @ObservationIgnored private var work: Task<Void, Never>?
   @ObservationIgnored private var polling: Task<Void, Never>?
+  /// Lists this Mac in the mailbox again at the next poll, as when the addresses it gives phones change.
+  @ObservationIgnored private var relistRequested = false
   private let tokensItem: KeychainItem<CloudflareTokens>
   private let accountItem: KeychainItem<RemoteAccount>
   /// What the account used of its plan, once read, or why it couldn't be.
@@ -83,6 +85,11 @@ final class RemoteAccess {
     accountItem = KeychainItem(service: service + ".account")
     guard let tokens = tokensItem.load(), let account = accountItem.load() else { return }
     start(account, session: makeSession(tokens))
+  }
+
+  /// Gives phones on the account this Mac's current addresses within a poll, instead of at the next hourly listing.
+  func relist() {
+    relistRequested = true
   }
 
   func confirm() {
@@ -187,7 +194,8 @@ final class RemoteAccess {
     var listed: ContinuousClock.Instant?
     while !Task.isCancelled {
       do {
-        if listed.map({ ContinuousClock.now - $0 >= .seconds(3600) }) ?? true {
+        if relistRequested || listed.map({ ContinuousClock.now - $0 >= .seconds(3600) }) ?? true {
+          relistRequested = false
           servers = try await iceServers(for: account.turnKey)
           let own = Mailbox.Host(key: deviceKey, name: LocalMac.name, addresses: LocalMac.addresses)
           try await account.mailbox.register(own, iceServers: servers, api: session.api())

@@ -92,9 +92,12 @@ impl Channel {
     /// Whether `end` ever sends on this channel.
     pub fn sent_by(self, end: Peer) -> bool {
         match self {
-            Channel::Video | Channel::VideoPart | Channel::Audio | Channel::Blob => end == Peer::Host,
+            Channel::Audio | Channel::Blob => end == Peer::Host,
             Channel::Input | Channel::Report => end == Peer::Client,
-            Channel::Control | Channel::Ping | Channel::Pong | Channel::Bottle => true,
+            // A client's video is its camera.
+            Channel::Video | Channel::VideoPart | Channel::Control | Channel::Ping | Channel::Pong | Channel::Bottle => {
+                true
+            }
         }
     }
 
@@ -585,7 +588,7 @@ mod tests {
 
     #[test]
     fn each_end_sends_only_its_channels() {
-        for channel in [Channel::Video, Channel::VideoPart, Channel::Audio, Channel::Blob] {
+        for channel in [Channel::Audio, Channel::Blob] {
             assert_eq!(at_header(Peer::Client, channel as u8, 1), Err(Error::UnexpectedChannel(channel)));
             assert_eq!(at_header(Peer::Host, channel as u8, 1), Ok(None));
         }
@@ -593,7 +596,7 @@ mod tests {
         assert_eq!(at_header(Peer::Host, 0x08, REPORT_LEN), Err(Error::UnexpectedChannel(Channel::Report)));
         assert_eq!(at_header(Peer::Client, 0x04, 10), Ok(None));
         assert_eq!(at_header(Peer::Client, 0x08, REPORT_LEN), Ok(None));
-        for channel in [Channel::Control, Channel::Bottle] {
+        for channel in [Channel::Control, Channel::Video, Channel::VideoPart, Channel::Bottle] {
             assert_eq!(at_header(Peer::Client, channel as u8, 1), Ok(None));
             assert_eq!(at_header(Peer::Host, channel as u8, 1), Ok(None));
         }
@@ -621,7 +624,7 @@ mod tests {
     fn decode_exact_rejects_short_and_long() {
         assert_eq!(Frame::decode_exact(&[0x02, 0, 0, 0, 2, 1], Peer::Host), Err(Error::Truncated));
         assert_eq!(Frame::decode_exact(&[0x02, 0, 0, 0, 1, 1, 2], Peer::Host), Err(Error::TrailingBytes));
-        assert_eq!(Frame::decode_exact(&[0x02, 0, 0, 0, 1, 1], Peer::Client), Err(Error::UnexpectedChannel(Channel::Video)));
+        assert_eq!(Frame::decode_exact(&[0x03, 0, 0, 0, 1, 1], Peer::Client), Err(Error::UnexpectedChannel(Channel::Audio)));
     }
 
     #[test]

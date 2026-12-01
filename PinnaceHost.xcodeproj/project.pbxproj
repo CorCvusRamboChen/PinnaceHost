@@ -12,15 +12,44 @@
 		0C000000000000000000000F /* PermissionFlow in Frameworks */ = {isa = PBXBuildFile; productRef = 0C000000000000000000000E /* PermissionFlow */; };
 		0C0000000000000000000011 /* PinnaceCloudflare in Frameworks */ = {isa = PBXBuildFile; productRef = 0C0000000000000000000010 /* PinnaceCloudflare */; };
 		0C0000000000000000000012 /* PinnaceCore in Frameworks */ = {isa = PBXBuildFile; productRef = 0C0000000000000000000013 /* PinnaceCore */; };
+		0E0000000000000000000001 /* PinnaceCamera.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = 0E0000000000000000000002 /* PinnaceCamera.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0E0000000000000000000010 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0A0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0E0000000000000000000003;
+			remoteInfo = PinnaceCamera;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		0E0000000000000000000011 /* Embed System Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(SYSTEM_EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				0E0000000000000000000001 /* PinnaceCamera.systemextension in Embed System Extensions */,
+			);
+			name = "Embed System Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		0C0000000000000000000002 /* PinnaceHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PinnaceHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000000000000000000010 /* PinnaceHost.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = PinnaceHost.xcconfig; sourceTree = "<group>"; };
+		0E0000000000000000000002 /* PinnaceCamera.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = PinnaceCamera.systemextension; sourceTree = BUILT_PRODUCTS_DIR; };
+		0A0000000000000000000013 /* PinnaceCamera-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "PinnaceCamera-Info.plist"; sourceTree = "<group>"; };
+		0A0000000000000000000014 /* PinnaceCamera.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PinnaceCamera.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		0C0000000000000000000003 /* PinnaceHost */ = {isa = PBXFileSystemSynchronizedRootGroup; path = PinnaceHost; sourceTree = "<group>"; };
+		0E0000000000000000000004 /* PinnaceCamera */ = {isa = PBXFileSystemSynchronizedRootGroup; path = PinnaceCamera; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -36,6 +65,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0E0000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -43,6 +79,7 @@
 			isa = PBXGroup;
 			children = (
 				0C0000000000000000000003 /* PinnaceHost */,
+				0E0000000000000000000004 /* PinnaceCamera */,
 				0A0000000000000000000011 /* Config */,
 				0A0000000000000000000003 /* Products */,
 			);
@@ -52,6 +89,7 @@
 			isa = PBXGroup;
 			children = (
 				0C0000000000000000000002 /* PinnaceHost.app */,
+				0E0000000000000000000002 /* PinnaceCamera.systemextension */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -60,6 +98,8 @@
 			isa = PBXGroup;
 			children = (
 				0A0000000000000000000010 /* PinnaceHost.xcconfig */,
+				0A0000000000000000000013 /* PinnaceCamera-Info.plist */,
+				0A0000000000000000000014 /* PinnaceCamera.entitlements */,
 			);
 			path = Config;
 			sourceTree = "<group>";
@@ -74,10 +114,12 @@
 				0C0000000000000000000004 /* Sources */,
 				0C0000000000000000000005 /* Frameworks */,
 				0C0000000000000000000006 /* Resources */,
+				0E0000000000000000000011 /* Embed System Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				0E0000000000000000000012 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				0C0000000000000000000003 /* PinnaceHost */,
@@ -94,6 +136,25 @@
 			productReference = 0C0000000000000000000002 /* PinnaceHost.app */;
 			productType = "com.apple.product-type.application";
 		};
+		0E0000000000000000000003 /* PinnaceCamera */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0E0000000000000000000007 /* Build configuration list for PBXNativeTarget "PinnaceCamera" */;
+			buildPhases = (
+				0E0000000000000000000006 /* Sources */,
+				0E0000000000000000000005 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				0E0000000000000000000004 /* PinnaceCamera */,
+			);
+			name = PinnaceCamera;
+			productName = PinnaceCamera;
+			productReference = 0E0000000000000000000002 /* PinnaceCamera.systemextension */;
+			productType = "com.apple.product-type.system-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -105,6 +166,9 @@
 				LastUpgradeCheck = 2720;
 				TargetAttributes = {
 					0C0000000000000000000001 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					0E0000000000000000000003 = {
 						CreatedOnToolsVersion = 27.2;
 					};
 				};
@@ -130,6 +194,7 @@
 			projectRoot = "";
 			targets = (
 				0C0000000000000000000001 /* PinnaceHost */,
+				0E0000000000000000000003 /* PinnaceCamera */,
 			);
 		};
 /* End PBXProject section */
@@ -152,7 +217,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0E0000000000000000000006 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		0E0000000000000000000012 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0E0000000000000000000003 /* PinnaceCamera */;
+			targetProxy = 0E0000000000000000000010 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		0A0000000000000000000005 /* Debug */ = {
@@ -262,6 +342,52 @@
 			};
 			name = Release;
 		};
+		0E0000000000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/PinnaceCamera.entitlements;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/PinnaceCamera-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Pinnace 摄像头";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINNACE_BUNDLE_ID_PREFIX).pinnace.host.camera";
+				PRODUCT_MODULE_NAME = PinnaceCamera;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+			};
+			name = Debug;
+		};
+		0E0000000000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/PinnaceCamera.entitlements;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/PinnaceCamera-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Pinnace 摄像头";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINNACE_BUNDLE_ID_PREFIX).pinnace.host.camera";
+				PRODUCT_MODULE_NAME = PinnaceCamera;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -279,6 +405,15 @@
 			buildConfigurations = (
 				0C0000000000000000000008 /* Debug */,
 				0C0000000000000000000009 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0E0000000000000000000007 /* Build configuration list for PBXNativeTarget "PinnaceCamera" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0E0000000000000000000008 /* Debug */,
+				0E0000000000000000000009 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

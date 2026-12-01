@@ -60,6 +60,7 @@ final class HostModel {
   private var relayServer: RelayServer?
   /// Connecting from afar through Cloudflare; nil without this Mac's key or a Cloudflare OAuth client in the build.
   @ObservationIgnored private(set) var remote: RemoteAccess?
+  @ObservationIgnored private let camera = CameraExtension()
 
   init() {
     trust = DeviceIdentity.load(tag: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
@@ -82,6 +83,7 @@ final class HostModel {
     )
     // Accessibility and Screen Recording are asked for in the setup window, not here.
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
+    camera.activate()
     relayFailure = trust == nil ? "无法在钥匙串中读取或创建这台 Mac 的密钥" : nil
     if let trust { startRelay(trust: trust) }
     remote = trust.flatMap { trust in
@@ -281,7 +283,7 @@ final class HostModel {
     }
   }
 
-  private static let spareTime = Duration.seconds(15)
+  private static let spareTime = Duration.seconds(5)
 
   /// Covers the Mac's own displays, the pointer clear over them, while any session runs.
   private func applyPrivacyScreen() {
@@ -384,7 +386,7 @@ final class HostModel {
         let operating = self?.controller.flatMap { self?.viewers[$0] }
         return HostInfo(
           computerName: LocalMac.name, platform: .macos,
-          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio],
+          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera],
           controller: operating?.key == key ? nil : operating?.name,
           locked: ScreenLock.isLocked ? await LocalMac.user() : nil
         )

@@ -22,6 +22,8 @@ final class HostPermissions {
   private(set) var accessibility = Status.missing
   /// Streaming the phone's display and capturing window previews.
   private(set) var screenRecording = Status.missing
+  /// Tapping the Mac's sound for the phone. Its prompt shows on its own the first time a stream taps it.
+  private(set) var audioCapture = Status.missing
   private(set) var launchesAtLogin = SMAppService.mainApp.status == .enabled
   /// Permissions already asked for once. macOS shows its prompt only the first time, so asking again opens System
   /// Settings instead.
@@ -36,13 +38,14 @@ final class HostPermissions {
     refresh()
   }
 
-  var allGranted: Bool { accessibility == .granted && screenRecording == .granted }
+  var allGranted: Bool { missingCount == 0 }
 
-  var missingCount: Int { [accessibility, screenRecording].filter { $0 != .granted }.count }
+  var missingCount: Int { [accessibility, screenRecording, audioCapture].filter { $0 != .granted }.count }
 
   func refresh() {
     accessibility = AXIsProcessTrusted() ? .granted : .missing
     screenRecording = Self.screenRecordingStatus()
+    audioCapture = Self.audioCaptureStatus()
     launchesAtLogin = SMAppService.mainApp.status == .enabled
   }
 
@@ -70,6 +73,15 @@ final class HostPermissions {
     SCShareableContent.getWithCompletionHandler { _, _ in }
   }
 
+  /// No public call asks for or reads this permission; TCC's own, as AudioCap uses them, do. Without them, System
+  /// Settings is opened at the pane that lists it, under 仅系统录音.
+  func requestAudioCapture() {
+    guard asked.insert("audioCapture").inserted, let request = Self.tcc("TCCAccessRequest", as: TCCRequest.self) else {
+      return settingsGuide.authorize(pane: .screenRecording, suggestedAppURLs: [Bundle.main.bundleURL])
+    }
+    request(Self.audioCaptureService, nil) { _ in }
+  }
+
   func setLaunchesAtLogin(_ on: Bool) {
     try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
     launchesAtLogin = SMAppService.mainApp.status == .enabled
@@ -77,11 +89,33 @@ final class HostPermissions {
 
   /// Quits and opens the app again, for a permission macOS gives only to a new process.
   func relaunch() {
+    Self.reopenAfterQuit()
+    NSApp.terminate(nil)
+  }
+
+  /// Opens the app again half a second after this process quits.
+  static func reopenAfterQuit() {
     let process = Process()
     process.executableURL = URL(filePath: "/bin/sh")
     process.arguments = ["-c", "sleep 0.5; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
     try? process.run()
-    NSApp.terminate(nil)
+  }
+
+  private typealias TCCPreflight = @convention(c) (CFString, CFDictionary?) -> Int
+  private typealias TCCRequest = @convention(c) (CFString, CFDictionary?, @escaping @convention(block) (Bool) -> Void) -> Void
+  private static let audioCaptureService = "kTCCServiceAudioCapture" as CFString
+
+  /// 0 is granted, 1 denied, 2 not asked yet.
+  private static func audioCaptureStatus() -> Status {
+    tcc("TCCAccessPreflight", as: TCCPreflight.self)?(audioCaptureService, nil) == 0 ? .granted : .missing
+  }
+
+  /// A function of the private TCC framework, loaded by name so a macOS without it leaves the audio row to System
+  /// Settings instead of failing to launch.
+  private static func tcc<Function>(_ name: String, as type: Function.Type) -> Function? {
+    dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW)
+      .flatMap { dlsym($0, name) }
+      .map { unsafeBitCast($0, to: type) }
   }
 
   /// CGPreflightScreenCaptureAccess keeps answering what it did at launch, so a permission given since shows only in

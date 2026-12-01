@@ -5,7 +5,7 @@ import Foundation
 public enum RelayChannel: UInt8, Sendable, Equatable {
   /// One CBOR `ControlRequest` or `ControlResponse`.
   case control = 0x01
-  /// One `VideoPacket`.
+  /// One `VideoPacket`: the Mac's screen from the host, the phone's camera from the client.
   case video = 0x02
   /// One audio packet.
   case audio = 0x03
@@ -37,13 +37,13 @@ extension RelayChannel {
     switch (self, peer) {
     case (.control, .host): 1 << 20
     case (.control, .client): Relay.clientControlLimit
-    case (.video, .host), (.blob, .host): Relay.maxFrameSize
-    case (.videoPart, .host), (.audio, .host): 64 << 10
+    case (.video, _), (.blob, .host): Relay.maxFrameSize
+    case (.videoPart, _), (.audio, .host): 64 << 10
     case (.input, .client): 18
     case (.report, .client): 24
     case (.ping, _), (.pong, _): 8
     case (.bottle, _): 256
-    case (.video, .client), (.videoPart, .client), (.audio, .client), (.blob, .client), (.input, .host), (.report, .host): nil
+    case (.audio, .client), (.blob, .client), (.input, .host), (.report, .host): nil
     }
   }
 

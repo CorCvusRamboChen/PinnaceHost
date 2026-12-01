@@ -154,6 +154,15 @@ async fn stream_carrier_sends_video_in_parts_with_replies_between_them() {
 }
 
 #[tokio::test]
+async fn stream_carrier_takes_the_client_s_camera_video_in_parts() {
+    let (mut accepted, connected) = stream_pair(64 * 1024).await;
+    accepted.admit();
+    let long = picture(true, 0, 200_000);
+    connected.send(long.clone()).await.unwrap();
+    assert_eq!(accepted.recv().await.unwrap(), long);
+}
+
+#[tokio::test]
 async fn a_client_is_held_to_short_control_messages_until_it_is_let_in() {
     let long = control(&vec![7u8; MAX_ADMISSION_CONTROL + 1]);
 
@@ -177,9 +186,9 @@ async fn a_client_is_held_to_short_control_messages_until_it_is_let_in() {
 #[tokio::test]
 async fn a_frame_on_a_channel_its_sender_never_uses_ends_the_connection() {
     let (mut accepted, connected) = stream_pair(64 * 1024).await;
-    connected.send(picture(true, 0, 16)).await.unwrap();
+    connected.send(Frame::new(Channel::Audio, vec![7u8; 32]).unwrap()).await.unwrap();
     let refused = accepted.recv().await.unwrap_err();
-    assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Video))), "{refused}");
+    assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Audio))), "{refused}");
 
     let (accepted, mut connected) = stream_pair(64 * 1024).await;
     let key = InputEvent::Key { keysym: 0xFF0D, down: true }.encode();
@@ -229,7 +238,8 @@ async fn quic_carrier_moves_control_video_audio_and_pointer_events() {
     assert_eq!((accepted.peer(), connected.peer()), (Peer::Client, Peer::Host));
 
     let pointer = Frame::new(Channel::Input, InputEvent::Pointer { x: 0.5, y: 0.25, buttons: 0 }.encode()).unwrap();
-    let from_client = [control(b"quic control"), pointer.clone(), pointer.clone()];
+    // The client's video is its camera's.
+    let from_client = [control(b"quic control"), pointer.clone(), pointer.clone(), picture(true, 0, 3000)];
     for frame in &from_client {
         connected.send(frame.clone()).await.unwrap();
     }
@@ -239,6 +249,7 @@ async fn quic_carrier_moves_control_video_audio_and_pointer_events() {
     }
     assert_eq!(received.iter().filter(|frame| **frame == pointer).count(), 2);
     assert!(received.contains(&from_client[0]));
+    assert!(received.contains(&from_client[3]));
 
     let from_host = [picture(true, 0, 3000), Frame::new(Channel::Audio, vec![7u8; 32]).unwrap(), control(b"reply")];
     for frame in &from_host {

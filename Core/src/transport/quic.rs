@@ -1,6 +1,6 @@
 //! Section 9: the QUIC carrier. The client's bidirectional control stream carries the preambles and every frame
-//! except video, audio and pointer moves; each video packet takes a unidirectional stream from the host; audio and
-//! pointer moves that hold the same buttons go as datagrams.
+//! except video, audio and pointer moves; each video packet takes a unidirectional stream from its sender, the host's
+//! screen or the client's camera; audio and pointer moves that hold the same buttons go as datagrams.
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -82,7 +82,7 @@ pub(super) fn server_config(config: Arc<rustls::ServerConfig>) -> Result<quinn::
 }
 
 /// The transport of the end that hears from `peer`. It allows the peer no stream the protocol doesn't have: a client
-/// its one control stream, a host its video streams and no bidirectional one. It paces with BBR: a relayed path from
+/// its one control stream and its camera's video streams, a host its video streams and no bidirectional one. It paces with BBR: a relayed path from
 /// mainland China to Cloudflare loses a few percent of packets at 200 ms or more each way, which Cubic takes for
 /// congestion and backs off to well under 1 Mbps.
 fn transport(peer: Peer) -> Arc<TransportConfig> {
@@ -92,7 +92,6 @@ fn transport(peer: Peer) -> Arc<TransportConfig> {
     match peer {
         Peer::Client => {
             transport.max_concurrent_bidi_streams(VarInt::from_u32(1));
-            transport.max_concurrent_uni_streams(VarInt::from_u32(0));
         }
         Peer::Host => {
             transport.max_concurrent_bidi_streams(VarInt::from_u32(0));
@@ -151,15 +150,12 @@ fn start(
     };
     let sender = Sender::new(super::Route::Quic(route), link.clone());
     let (frames, frames_receiver) = mpsc::channel(QUEUE);
-    let mut handles = vec![
+    let handles = vec![
         tokio::spawn(read_control(recv, sender.clone(), frames.clone(), connection.clone())),
         tokio::spawn(write_pongs(sender.clone(), pongs)),
         tokio::spawn(read_datagrams(connection.clone(), frames.clone(), link.clone())),
+        tokio::spawn(read_videos(connection.clone(), frames, link)),
     ];
-    // Only a host sends video, and a client's transport lets it open no stream to carry any.
-    if peer == Peer::Host {
-        handles.push(tokio::spawn(read_videos(connection.clone(), frames, link)));
-    }
     let tasks = Tasks { handles, quic: Some((connection, endpoint)) };
     super::connection(Carrier::Quic, key, address, sender, frames_receiver, tasks)
 }
@@ -297,7 +293,7 @@ async fn fail(connection: &quinn::Connection, frames: &mpsc::Sender<Result<Frame
     let _ = frames.send(Err(error)).await;
 }
 
-/// Reads the host's video streams, each as it comes, and passes the packets on in `sequence` order.
+/// Reads the peer's video streams, each as it comes, and passes the packets on in `sequence` order.
 async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Result<Frame, Error>>, link: Arc<Link>) {
     let mut readers = JoinSet::new();
     let mut order = VideoOrder::default();
@@ -315,7 +311,7 @@ async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Result<
         let ready = match read {
             Ok(Some(Ok(frame))) => order.take(frame),
             Ok(Some(Err(error))) => Err(error),
-            // The host reset a picture it no longer wants delivered, or the connection went away.
+            // The peer reset a picture it no longer wants delivered, or the connection went away.
             Ok(None) | Err(_) => continue,
         };
         let ready = match ready {
@@ -332,7 +328,7 @@ async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Result<
 
 /// One video stream's frame, or `None` if the stream was reset before it ended.
 async fn read_video(mut stream: RecvStream, link: Arc<Link>) -> Option<Result<Frame, wire::Error>> {
-    let mut decoder = FrameDecoder::new(Peer::Host);
+    let mut decoder = FrameDecoder::new(link.peer);
     loop {
         match stream.read_chunk(READ_AHEAD, true).await {
             Ok(Some(chunk)) => {
@@ -364,7 +360,7 @@ struct VideoOrder {
 
 impl VideoOrder {
     /// Takes a packet that finished, and gives the packets that can be handed on now, in order. A keyframe ahead of
-    /// the picture awaited is handed on at once: the host reset the streams of the pictures before it, which will
+    /// the picture awaited is handed on at once: its sender reset the streams of the pictures before it, which will
     /// never finish, and nothing before a keyframe is of use after it.
     fn take(&mut self, frame: Frame) -> Result<Vec<Frame>, wire::Error> {
         let (keyframe, sequence) =

@@ -38,6 +38,8 @@ public enum HostPlatform: Int, Codable, Hashable, Sendable {
 
 public enum HostFeature: Int, Codable, Hashable, Sendable {
   case launcher, menuBar, touchBar, textInput, unlock, audio
+  /// The Mac has the phone's camera among its own, and may send `captureWanted`.
+  case camera
 }
 
 /// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.

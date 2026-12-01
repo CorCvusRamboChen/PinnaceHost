@@ -2,35 +2,51 @@ import AppKit
 import PinnaceProtocol
 import SwiftUI
 
-/// The menu bar panel: whether phones can connect, where they reach this Mac, and which phones may.
+/// The menu bar panel, laid out as the system's own menu bar menus are: whether phones can connect, where they reach
+/// this Mac on its network, Cloudflare for reaching it from elsewhere, folded away with its usage, and which phones may.
 struct HostPanel: View {
   let model: HostModel
   let permissions: HostPermissions
+  @State private var showsCloudflare = false
   @Environment(\.openWindow) private var openWindow
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: 8) {
       header
-      if !permissions.allGranted { permissionWarning }
+      if !permissions.allGranted {
+        PanelRow(symbol: "exclamationmark.triangle.fill", tint: .orange, title: "还差 \(permissions.missingCount) 项权限") { _ in
+          Button("去授权") { showSetup() }
+        }
+      }
       if model.disconnectedDisplays > 0 {
         Text("ColorSync 记着 \(model.disconnectedDisplays) 个已断开的显示器，App 切到前台会卡住几秒。在仓库目录运行 sudo swift scripts/forget-displays.swift 清理，然后重开本 App")
           .font(.caption)
           .foregroundStyle(.orange)
           .fixedSize(horizontal: false, vertical: true)
           .textSelection(.enabled)
+          .padding(.horizontal, 8)
       }
-      Divider()
-      addresses
-      Divider()
+      Divider().padding(.horizontal, 8)
+      section("本地网络") {
+        ForEach(LocalMac.addresses, id: \.self) { address in
+          CopyableText(text: address)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+        }
+      }
       if let remote = model.remote {
-        RemoteSection(remote: remote)
-        Divider()
+        Divider().padding(.horizontal, 8)
+        section("远程连接") { cloudflare(remote) }
       }
-      if let trust = model.trust { devices(trust) }
-      Divider()
+      if let trust = model.trust {
+        Divider().padding(.horizontal, 8)
+        section("设备") { devices(trust) }
+      }
+      Divider().padding(.horizontal, 8)
       footer
     }
-    .padding(14)
+    .padding(.horizontal, 6)
+    .padding(.vertical, 12)
     .frame(width: 320)
     .task { await permissions.watch() }
   }
@@ -50,6 +66,7 @@ struct HostPanel: View {
         .foregroundStyle(.secondary)
       }
     }
+    .padding(.horizontal, 8)
   }
 
   private var status: (text: String, color: Color) {
@@ -58,46 +75,83 @@ struct HostPanel: View {
     if model.activeSessionCount > 0 { return ("\(model.activeSessionCount) 台设备正在使用", .green) }
     if model.relayPort == nil { return ("正在启动…", .secondary) }
     if !permissions.allGranted { return ("缺少权限", .orange) }
-    return ("等待 iPhone 连接", .green)
+    return ("等待客户端连接", .green)
   }
 
-  private var permissionWarning: some View {
-    HStack {
-      Label("还差 \(permissions.missingCount) 项权限", systemImage: "exclamationmark.triangle.fill")
-        .foregroundStyle(.orange)
-      Spacer()
-      Button("去授权") { showSetup() }
+  private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(title)
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 2)
+      content()
     }
   }
 
-  private var addresses: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text("地址").font(.caption).foregroundStyle(.secondary)
-      ForEach(LocalMac.addresses, id: \.self) { CopyableText(text: $0) }
+  /// One row, which folds out to the account and its usage once on; while being turned on or off, what it says.
+  @ViewBuilder private func cloudflare(_ remote: RemoteAccess) -> some View {
+    switch remote.phase {
+    case .off:
+      PanelRow(symbol: "cloud", title: "Cloudflare", detail: "不在同一网络时也能连接") { _ in
+        Button("开启…") { remote.confirm() }
+      }
+      if let failure = remote.failure {
+        Text(failure)
+          .font(.caption)
+          .foregroundStyle(.orange)
+          .fixedSize(horizontal: false, vertical: true)
+          .textSelection(.enabled)
+          .padding(.horizontal, 8)
+      }
+    case .on:
+      Button {
+        withAnimation(.snappy) { showsCloudflare.toggle() }
+      } label: {
+        PanelRow(symbol: "cloud.fill", active: true, title: "Cloudflare", detail: "已开启") { _ in
+          Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .rotationEffect(.degrees(showsCloudflare ? 90 : 0))
+        }
+      }
+      .buttonStyle(.plain)
+      if showsCloudflare {
+        RemoteSection(remote: remote)
+          .padding(.leading, 44)
+          .padding(.trailing, 8)
+          .padding(.vertical, 4)
+      }
+    default:
+      RemoteSection(remote: remote).padding(.horizontal, 8)
     }
   }
 
   @ViewBuilder private func devices(_ trust: DeviceTrust) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text("设备").font(.caption).foregroundStyle(.secondary)
-      ForEach(trust.approved) { device in
-        HStack {
-          Image(systemName: "iphone").foregroundStyle(.secondary)
-          Text(device.name)
-          Spacer()
-          Button("移除", systemImage: "minus.circle") { trust.remove(device.key) }
+    ForEach(trust.approved) { device in
+      PanelRow(
+        symbol: "iphone", title: device.name,
+        detail: "添加于 \(device.addedAt.formatted(date: .abbreviated, time: .omitted))"
+      ) { hovered in
+        if hovered {
+          Button("移除", systemImage: "minus.circle.fill") { trust.remove(device.key) }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
-            .help("移除「\(device.name)」")
+            .foregroundStyle(.secondary)
+            .help("移除「\(device.name)」，它下次连接时需要重新添加")
         }
       }
-      if trust.isPairingOpen, let window = trust.pairingWindow {
-        PairingView(trust: trust, window: window)
-      } else {
-        // Until this is pressed, a phone the Mac doesn't know is turned away.
-        Button("连接新设备", systemImage: "plus") { trust.openPairingWindow() }
-          .buttonStyle(.borderless)
+    }
+    if trust.isPairingOpen, let window = trust.pairingWindow {
+      PairingView(trust: trust, window: window)
+        .padding(.horizontal, 2)
+        .padding(.top, 4)
+    } else {
+      // Until this is pressed, a phone the Mac doesn't know is turned away.
+      Button { trust.openPairingWindow() } label: {
+        PanelRow(symbol: "plus", title: "添加新设备…")
       }
+      .buttonStyle(.plain)
     }
   }
 
@@ -114,6 +168,7 @@ struct HostPanel: View {
       Button("退出") { NSApp.terminate(nil) }
         .buttonStyle(.borderless)
     }
+    .padding(.horizontal, 8)
   }
 
   private func showSetup() {

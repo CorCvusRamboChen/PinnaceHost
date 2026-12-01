@@ -1,14 +1,13 @@
 import PinnaceCloudflare
 import SwiftUI
 
-/// Connecting from afar through the person's Cloudflare account, in the panel. What turning it on makes in the account
+/// Connecting from afar through the person's Cloudflare account, in the panel and in setup. What turning it on makes in the account
 /// is shown before the sign-in, for the person to agree to.
 struct RemoteSection: View {
   @Bindable var remote: RemoteAccess
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text("远程连接").font(.caption).foregroundStyle(.secondary)
       switch remote.phase {
       case .off:
         HStack {
@@ -23,19 +22,28 @@ struct RemoteSection: View {
       case .settingUp:
         progress("正在你的账号中创建资源…", cancellable: false)
       case .on(let account):
-        HStack {
-          Label("已开启 · \(account.account.name)", systemImage: "cloud")
-          Spacer()
-          Menu("关闭") {
-            Button("关闭远程连接") { remote.turnOff(deletingDatabase: false) }
-            Button("关闭并删除数据库 \(Mailbox.databaseName)") { remote.turnOff(deletingDatabase: true) }
-          }
-          .menuStyle(.borderlessButton)
-          .fixedSize()
-        }
-        // On the row, not on `usage`: SwiftUI never runs a task on the EmptyView it is before the first read.
-        .task { remote.refreshUsage() }
+        Label(account.account.name, systemImage: "person.crop.circle")
+          .lineLimit(1)
+          // On the row, not on `usage`: SwiftUI never runs a task on the EmptyView it is before the first read.
+          .task { remote.refreshUsage() }
         usage
+          .padding(.vertical, 4)
+        Toggle("已开通 Workers 付费版", isOn: $remote.paysForWorkers)
+          .toggleStyle(.checkbox)
+          .help("Cloudflare 不向第三方应用透露账号的套餐，所以按你开通的套餐计算额度")
+        Menu {
+          Button("关闭，保留数据库") { remote.turnOff(deletingDatabase: false) }
+          Button("关闭并删除数据库「\(Mailbox.databaseName)」", role: .destructive) {
+            remote.turnOff(deletingDatabase: true)
+          }
+        } label: {
+          Text("关闭远程连接…").foregroundStyle(.red)
+        }
+        // A plain button keeps the label's colour and the column's left edge, which a borderless menu loses.
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
       case .turningOff:
         progress("正在删除资源并退出登录…", cancellable: false)
       }
@@ -74,8 +82,8 @@ struct RemoteSection: View {
     .fixedSize(horizontal: false, vertical: true)
   }
 
-  /// What the account used of its plan's allowance: D1 rows for the free plan's day or the paid plan's month, and TURN
-  /// egress for the month, which is free up to 1000 GB on either.
+  /// What the account used of its plan's allowance, each as a quota that starts over: D1 rows for the free plan's day
+  /// or the paid plan's month, and TURN egress for the month, which is free up to 1000 GB on either.
   @ViewBuilder private var usage: some View {
     switch remote.usage {
     case nil:
@@ -87,40 +95,55 @@ struct RemoteSection: View {
         .fixedSize(horizontal: false, vertical: true)
     case .success(let usage):
       let allowance = remote.paysForWorkers ? CloudflareUsage.Allowance.workersPaid : .free
-      let period = allowance.daily ? "今天（UTC）" : "本月"
-      VStack(alignment: .leading, spacing: 6) {
+      let d1Resets = nextUTCStart(of: allowance.daily ? .day : .month)
+      VStack(alignment: .leading, spacing: 8) {
         meter(
-          "D1 读取 · \(period)", allowance.daily ? usage.rowsReadToday : usage.rowsReadThisMonth, of: allowance.rowsRead,
-          rows: true
+          "D1 读取", allowance.daily ? usage.rowsReadToday : usage.rowsReadThisMonth, of: allowance.rowsRead, rows: true,
+          resets: d1Resets
         )
         meter(
-          "D1 写入 · \(period)", allowance.daily ? usage.rowsWrittenToday : usage.rowsWrittenThisMonth,
-          of: allowance.rowsWritten, rows: true
+          "D1 写入", allowance.daily ? usage.rowsWrittenToday : usage.rowsWrittenThisMonth, of: allowance.rowsWritten,
+          rows: true, resets: d1Resets
         )
-        meter("TURN 流量 · 本月", usage.turnEgressThisMonth, of: CloudflareUsage.turnFreeBytes, rows: false)
-        Toggle("Workers 付费版", isOn: $remote.paysForWorkers)
-          .toggleStyle(.checkbox)
-          .help("Cloudflare 不向第三方应用透露账号的套餐，所以由你选择按哪种额度计算")
+        meter(
+          "TURN 流量", usage.turnEgressThisMonth, of: CloudflareUsage.turnFreeBytes, rows: false,
+          resets: nextUTCStart(of: .month)
+        )
       }
       .font(.caption)
     }
   }
 
-  /// How much of `limit` is used, turning orange past 80%: a free plan's D1 stops answering at its limit.
-  private func meter(_ title: String, _ used: Int, of limit: Int, rows: Bool) -> some View {
+  /// A quota: how much of `limit` is used, turning orange past 80% as a free plan's D1 stops answering at its limit,
+  /// and when it starts over.
+  private func meter(_ title: String, _ used: Int, of limit: Int, rows: Bool, resets: Date) -> some View {
     let format = { (value: Int) in
       rows ? value.formatted(.number.notation(.compactName)) : Int64(value).formatted(.byteCount(style: .decimal))
     }
     let fraction = min(Double(used) / Double(limit), 1)
-    return ProgressView(value: fraction) {
+    let percent = used > 0 && fraction < 0.01 ? "<1%" : fraction.formatted(.percent.precision(.fractionLength(0)))
+    return VStack(alignment: .leading, spacing: 4) {
       HStack {
-        Text(title)
+        Text(title).fontWeight(.medium)
         Spacer()
-        Text("\(format(used)) / \(format(limit))").monospacedDigit().foregroundStyle(.secondary)
+        Text(
+          "已用 \(percent) · \(resets.timeIntervalSinceNow < 86_400 ? resets.formatted(date: .omitted, time: .shortened) : resets.formatted(.dateTime.month().day())) 重置"
+        )
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
       }
+      ProgressView(value: fraction)
+        .controlSize(.small)
+        .tint(fraction >= 0.8 ? .orange : .accentColor)
     }
-    .controlSize(.small)
-    .tint(fraction >= 0.8 ? .orange : .accentColor)
+    .help("\(format(used)) / \(format(limit))")
+  }
+
+  /// When the current UTC day or month ends: Cloudflare counts D1's and TURN's allowances by UTC.
+  private func nextUTCStart(of component: Calendar.Component) -> Date {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .gmt
+    return calendar.dateInterval(of: component, for: .now)!.end
   }
 
   private func resource(_ name: String, _ detail: String) -> some View {

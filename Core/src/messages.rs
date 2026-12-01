@@ -83,6 +83,14 @@ pub enum Request {
     SetAudio {
         on: bool,
     },
+    /// What the phone's camera sends now; no `camera` when it sends nothing.
+    CaptureState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<CameraState>,
+    },
+    CaptureFailed {
+        reason: CaptureFailure,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +187,12 @@ pub enum Response {
     UnlockFailed {
         reason: UnlockFailure,
     },
+    /// What the host wants from the phone's camera now, sent again on each change; no `camera` when it wants nothing.
+    CaptureWanted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<CameraWant>,
+    },
+    RequestCameraKeyframe {},
 }
 
 impl Request {
@@ -239,6 +253,43 @@ pub enum UnlockFailure {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptureFailure {
+    /// The user didn't let the app use the camera.
+    Denied,
+    /// The app is in the background, where it can't capture.
+    Background,
+    /// Another app holds the camera.
+    Busy,
+    Thermal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CameraFacing {
+    Back,
+    Front,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraWant {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// Most preferred first.
+    pub codecs: Vec<VideoCodec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraState {
+    pub codec: VideoCodec,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub facing: CameraFacing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Platform {
     Macos,
     Windows,
@@ -253,6 +304,7 @@ pub enum Feature {
     TextInput,
     Unlock,
     Audio,
+    Camera,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,6 +581,20 @@ mod tests {
             Request::CloseWindow { id: 42, pid: 501 },
             Request::Unlock { password: "hunter2".into() },
             Request::SetAudio { on: false },
+            Request::CaptureState {
+                camera: Some(CameraState {
+                    codec: VideoCodec::Hevc,
+                    width: 720,
+                    height: 1280,
+                    fps: 30,
+                    facing: CameraFacing::Front,
+                }),
+            },
+            Request::CaptureState { camera: None },
+            Request::CaptureFailed { reason: CaptureFailure::Denied },
+            Request::CaptureFailed { reason: CaptureFailure::Background },
+            Request::CaptureFailed { reason: CaptureFailure::Busy },
+            Request::CaptureFailed { reason: CaptureFailure::Thermal },
         ]
     }
 
@@ -550,7 +616,7 @@ mod tests {
                 host: HostInfo {
                     computer_name: "Studio".into(),
                     platform: Platform::Macos,
-                    features: vec![Feature::Launcher, Feature::MenuBar, Feature::TouchBar, Feature::TextInput, Feature::Unlock, Feature::Audio],
+                    features: vec![Feature::Launcher, Feature::MenuBar, Feature::TouchBar, Feature::TextInput, Feature::Unlock, Feature::Audio, Feature::Camera],
                     controller: Some("iPad".into()),
                     locked: Some(user()),
                 },
@@ -637,6 +703,11 @@ mod tests {
             Response::UnlockFailed { reason: UnlockFailure::WrongPassword },
             Response::UnlockFailed { reason: UnlockFailure::StillLocked },
             Response::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
+            Response::CaptureWanted {
+                camera: Some(CameraWant { width: 1280, height: 720, fps: 30, codecs: vec![VideoCodec::Hevc, VideoCodec::H264] }),
+            },
+            Response::CaptureWanted { camera: None },
+            Response::RequestCameraKeyframe {},
         ]
     }
 

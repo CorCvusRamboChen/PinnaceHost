@@ -23,8 +23,13 @@ import Testing
   }
 
   @Test func eachEndSendsOnlyOnItsChannels() {
-    for channel in [RelayChannel.video, .videoPart, .audio, .blob] {
+    for channel in [RelayChannel.audio, .blob] {
       #expect(error(from: .client, header(channel.rawValue, length: 1)) == .unknownChannel(channel.rawValue))
+      #expect(error(from: .host, header(channel.rawValue, length: 1)) == nil)
+    }
+    // Video goes both ways: the client's is its camera.
+    for channel in [RelayChannel.video, .videoPart] {
+      #expect(error(from: .client, header(channel.rawValue, length: 1)) == nil)
       #expect(error(from: .host, header(channel.rawValue, length: 1)) == nil)
     }
     for channel in [RelayChannel.input, .report] {

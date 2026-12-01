@@ -190,6 +190,9 @@ private struct Vectors: Codable, Equatable {
       .passkeyCommit(round: 0, commitment: Data(repeating: 0xAB, count: 32)),
       .unlock(password: "pw"),
       .setAudio(on: false),
+      .captureState(camera: CameraState(codec: .hevc, width: 720, height: 1280, fps: 30, facing: .front)),
+      .captureState(camera: nil),
+      .captureFailed(reason: .background),
     ]
     let responses: [ControlResponse] = [
       .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacELD),
@@ -198,6 +201,9 @@ private struct Vectors: Codable, Equatable {
       .screenLocked(user: MacUser(name: "Ann", picture: nil, computerName: "Studio")),
       .unlockFailed(reason: .wrongPassword),
       .unlockFailed(reason: .tooManyAttempts),
+      .captureWanted(camera: CameraWant(width: 1280, height: 720, fps: 30, codecs: [.hevc, .h264])),
+      .captureWanted(camera: nil),
+      .requestCameraKeyframe,
     ]
     let messages = try requests.map { Message(direction: "request", cbor: hex(try CBOREncoder().encode($0))) }
       + responses.map { Message(direction: "response", cbor: hex(try CBOREncoder().encode($0))) }

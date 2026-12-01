@@ -51,15 +51,28 @@ nonisolated enum LocalMac {
     (SCDynamicStoreCopyLocalHostName(nil) as String?).map { $0 + ".local" }
   }
 
-  /// Where phones on this Mac's network reach it, as they list it from iCloud: its local name, which follows it as its
-  /// IP address changes, then the IPv4 addresses of its Wi-Fi and Ethernet, for a network that doesn't resolve local
-  /// names. Three at most, as many as a phone keeps.
+  /// Where phones on this Mac's network reach it, as they list it from iCloud and the Cloudflare mailbox: its local
+  /// name, which follows it as its IP address changes, then the IP addresses the person kept, for a network that
+  /// doesn't resolve local names. Three at most, as many as a phone keeps.
   static var addresses: [String] {
+    let hidden = hiddenIPs
+    return Array(((localName.map { [$0] } ?? []) + ips.filter { !hidden.contains($0) }).prefix(3))
+  }
+
+  /// IP addresses the person chose in setup not to give phones, such as a VPN's. Kept as those left out, so an address
+  /// the Mac gets later is given until they say otherwise.
+  static var hiddenIPs: Set<String> {
+    get { Set(UserDefaults.standard.stringArray(forKey: "hiddenAddresses") ?? []) }
+    set { UserDefaults.standard.set(newValue.sorted(), forKey: "hiddenAddresses") }
+  }
+
+  /// The IPv4 addresses of this Mac's Wi-Fi and Ethernet.
+  static var ips: [String] {
     var first: UnsafeMutablePointer<ifaddrs>?
-    guard getifaddrs(&first) == 0 else { return localName.map { [$0] } ?? [] }
+    guard getifaddrs(&first) == 0 else { return [] }
     defer { freeifaddrs(first) }
     let interfaces = sequence(first: first, next: { $0?.pointee.ifa_next }).compactMap { $0?.pointee }
-    let ips = interfaces.compactMap { interface -> String? in
+    return interfaces.compactMap { interface -> String? in
       let flags = Int32(interface.ifa_flags)
       guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
             flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0,
@@ -72,6 +85,5 @@ nonisolated enum LocalMac {
       // Self-assigned, when no network gave the Mac an address: no phone reaches it there.
       return ip.hasPrefix("169.254.") ? nil : ip
     }
-    return Array(((localName.map { [$0] } ?? []) + ips).prefix(3))
   }
 }

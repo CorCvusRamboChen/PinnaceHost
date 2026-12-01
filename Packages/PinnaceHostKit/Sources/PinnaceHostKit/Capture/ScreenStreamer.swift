@@ -361,7 +361,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       duration: .invalid, frameProperties: keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil,
       infoFlagsOut: nil
     ) { [weak self] status, _, sample in
-      let packet = sample.flatMap(Self.packet)
+      let packet = sample.flatMap(VideoPacket.init(encoded:))
       // The encoder drops a frame, without an error, when it can't fit the bitrate.
       let dropped = status == noErr && sample == nil
       self?.queue.async { [weak self] in
@@ -435,33 +435,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     encoderFormat = format
     needsKeyframe = true
     return session
-  }
-
-  private static func packet(_ sample: CMSampleBuffer) -> VideoPacket? {
-    guard let data = try? sample.dataBuffer?.dataBytes(), let format = sample.formatDescription else { return nil }
-    let keyframe = sample.sampleAttachments.first?[.notSync] as? Bool != true
-    var nalUnits = Data()
-    if keyframe {
-      var count = 0
-      CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
-        format, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
-        parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil
-      )
-      for index in 0..<count {
-        var pointer: UnsafePointer<UInt8>?
-        var size = 0
-        CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
-          format, parameterSetIndex: index, parameterSetPointerOut: &pointer, parameterSetSizeOut: &size,
-          parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil
-        )
-        guard let pointer else { continue }
-        withUnsafeBytes(of: UInt32(size).bigEndian) { nalUnits.append(contentsOf: $0) }
-        nalUnits.append(pointer, count: size)
-      }
-    }
-    return VideoPacket(
-      keyframe: keyframe, sequence: 0, sentAt: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000, nalUnits: nalUnits + data
-    )
   }
 
   // MARK: Quality

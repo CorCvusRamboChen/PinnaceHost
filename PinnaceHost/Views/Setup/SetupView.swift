@@ -2,8 +2,8 @@ import AppKit
 import PinnaceProtocol
 import SwiftUI
 
-/// Walks someone at the Mac through what the host needs before a phone can use it: the permissions, the addresses a
-/// phone reaches it at, and pairing the first phone. Shown by itself until finished once; the step reached is kept, so
+/// Walks someone at the Mac through what the host needs before a phone can use it: the permissions, how phones find
+/// it, and adding the first phone. Shown by itself until finished once; the step reached is kept, so
 /// a relaunch for the Screen Recording permission comes back to it.
 struct SetupView: View {
   let model: HostModel
@@ -11,12 +11,19 @@ struct SetupView: View {
   @AppStorage(Self.finishedKey) private var finished = false
   @AppStorage("setupStep") private var step = Step.welcome
   @Environment(\.dismissWindow) private var dismissWindow
+  @State private var welcomeShown = false
 
   static let windowID = "setup"
   static let finishedKey = "setupFinished"
+  /// Set when the app quits with this window open, for the next launch to bring it back in place.
+  static let resumesKey = "setupResumes"
+
+  static func isSetupWindow(_ window: NSWindow) -> Bool {
+    window.identifier?.rawValue.hasPrefix(windowID) == true
+  }
 
   enum Step: String, CaseIterable {
-    case welcome, permissions, network, pair
+    case welcome, permissions, network, clients
   }
 
   var body: some View {
@@ -26,7 +33,7 @@ struct SetupView: View {
         case .welcome: welcome
         case .permissions: permissionList
         case .network: SetupNetworkStep(model: model)
-        case .pair: SetupPairStep(trust: model.trust, permissions: permissions)
+        case .clients: SetupClientsStep(trust: model.trust, remote: model.remote, permissions: permissions)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -34,7 +41,7 @@ struct SetupView: View {
       .padding(.top, 36)
       footer
     }
-    .frame(width: 560, height: 540)
+    .frame(width: 600, height: 620)
     .task { await permissions.watch() }
     // System Settings is where the permissions are given; the window comes back forward once each is.
     .onChange(of: permissions.accessibility) { if $1 == .granted { NSApp.activate() } }
@@ -43,6 +50,12 @@ struct SetupView: View {
     .onAppear {
       NSApp.setActivationPolicy(.regular)
       NSApp.activate()
+      // Where it was last, and after a quit for a permission without the zoom in, so it reads as having stayed.
+      if let window = NSApp.windows.first(where: Self.isSetupWindow) {
+        window.setFrameAutosaveName("Setup")
+        if UserDefaults.standard.bool(forKey: Self.resumesKey) { window.animationBehavior = .none }
+      }
+      UserDefaults.standard.set(false, forKey: Self.resumesKey)
     }
     .onDisappear { NSApp.setActivationPolicy(.accessory) }
   }
@@ -51,19 +64,30 @@ struct SetupView: View {
     VStack(spacing: 14) {
       Image(nsImage: NSApp.applicationIconImage)
         .resizable()
-        .frame(width: 112, height: 112)
-      Text("欢迎使用 Pinnace Host")
-        .font(.largeTitle.bold())
-      Text("让 iPhone 拥有这台 Mac 的一块屏幕：打开 App、操作窗口、用 iPhone 的键盘打字。")
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-      VStack(alignment: .leading, spacing: 16) {
-        feature("menubar.rectangle", "只在菜单栏运行", "没有窗口和 Dock 图标，随时从菜单栏查看连接状态。")
-        feature("lock.shield", "只有你允许的 iPhone 能连接", "新 iPhone 要输入这台 Mac 显示的数字和登录密码。")
-        feature("eye.slash", "连接期间遮挡 Mac 屏幕", "iPhone 上的操作不会被 Mac 前的人看到。")
+        .frame(width: 128, height: 128)
+      Group {
+        Text("欢迎使用 Pinnace")
+          .font(.largeTitle.bold())
+        Text("专为掌上触控重塑的远程桌面")
+          .font(.title3)
+          .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+          feature("hand.tap", "专为移动设备设计", "Pinnace 经过精心打磨，为你带来优雅高效的远程桌面体验。")
+          feature("point.3.connected.trianglepath.dotted", "稳健的连接体验", "定制的协议与高效的组网方案，让你无论身处何地都能轻松连接。")
+          feature("lock.shield", "全面的隐私保护", "Pinnace 服务端完全开源，远程数据全程加密，也绝不与他人分享。")
+        }
+        .padding(.top, 18)
       }
-      .padding(.top, 18)
+      .opacity(welcomeShown ? 1 : 0)
+      .offset(y: welcomeShown ? 0 : 12)
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .background {
+      SailingBoats()
+        .padding(.horizontal, -40)
+        .padding(.top, -36)
+    }
+    .onAppear { withAnimation(.smooth(duration: 0.7).delay(0.15)) { welcomeShown = true } }
   }
 
   private func feature(_ symbol: String, _ title: String, _ detail: String) -> some View {
@@ -74,32 +98,37 @@ struct SetupView: View {
         .frame(width: 32)
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.headline)
-        Text(detail).foregroundStyle(.secondary)
+        Text(detail)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
   }
 
   private var permissionList: some View {
     VStack(alignment: .leading, spacing: 18) {
-      SetupHeader(
-        title: "授予权限",
-        detail: "Pinnace Host 需要这两项权限，才能把画面传到 iPhone，并在 Mac 上执行 iPhone 的操作。"
-      )
+      SetupHeader(title: "授予权限", detail: "Pinnace 需要以下权限才能正常运行。")
       VStack(spacing: 0) {
         PermissionRow(
           symbol: "accessibility", title: "辅助功能",
-          detail: "在 iPhone 上点按、滚动和打字，读取菜单栏，把窗口移到 iPhone 的屏幕上。",
+          detail: "用于在这台设备上点击、滚动与打字。",
           status: permissions.accessibility, request: permissions.requestAccessibility, relaunch: permissions.relaunch
         )
-        Divider().padding(.leading, 56)
+        Divider().padding(.leading, 64)
         PermissionRow(
           symbol: "rectangle.dashed.badge.record", title: "屏幕录制",
-          detail: "把 iPhone 的那块屏幕实时传过去，并显示窗口的预览。",
+          detail: "用于向你实时展示这台设备的屏幕。",
           status: permissions.screenRecording, request: permissions.requestScreenRecording, relaunch: permissions.relaunch
+        )
+        Divider().padding(.leading, 64)
+        PermissionRow(
+          symbol: "waveform", title: "录制音频",
+          detail: "用于将这台设备的声音传到客户端上。",
+          status: permissions.audioCapture, request: permissions.requestAudioCapture, relaunch: permissions.relaunch
         )
       }
       .background(.background.secondary, in: .rect(cornerRadius: 12))
-      Text("没有弹出系统提示时，再点一次「授权」会打开「系统设置」里对应的一页，把旁边浮窗里的 Pinnace Host 拖进列表并打开即可。这里会自动更新。")
+      Text("若未弹出授权窗口，请打开「系统设置」›「隐私与安全性」，在以上各项中手动添加 Pinnace Host。")
         .font(.callout)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -161,5 +190,38 @@ struct SetupHeader: View {
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
     }
+  }
+}
+
+/// A titled group of rows on a rounded card, with an optional note under it.
+struct SetupSection<Content: View>: View {
+  let title: String
+  var footer: String?
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(title).font(.headline)
+      VStack(alignment: .leading, spacing: 0) { content }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: .rect(cornerRadius: 12))
+      if let footer {
+        Text(footer)
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+}
+
+/// One line of a `SetupSection`.
+struct SetupRow<Content: View>: View {
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    HStack { content }
+      .padding(.horizontal, 14)
+      .frame(minHeight: 36)
   }
 }

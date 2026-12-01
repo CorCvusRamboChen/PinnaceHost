@@ -71,13 +71,18 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   case unlock(password: String)
   /// Changes `SessionOptions.audio` while the session runs, as the phone mutes the Mac or stops showing the session.
   case setAudio(on: Bool)
+  /// What the phone's camera sends now, on `video`; nil when it sends nothing. Sent whenever it changes, as on
+  /// `captureWanted`.
+  case captureState(camera: CameraState?)
+  /// The phone can't send what `captureWanted` asks for.
+  case captureFailed(reason: CaptureFailure)
 
   /// A message's key is its case's position, and a field's its position in the case, so new ones go at the end.
   private enum CodingKeys: Int, CodingKey {
     case requestCode, passkeyCommit, passkeyReveal, authenticate, requestPairing, fetchPreview, beginSession, takeControl
     case resizeDisplay, requestKeyframe, setMaxBitrate, setFitsContent, text, leaveTextInput, fetchMenuBar, fetchMenu
     case pressMenuItem, fetchTouchBar, pressTouchBarItem, fetchLauncher, openApp, showWindow, closeWindow, unlock
-    case setAudio
+    case setAudio, captureState, captureFailed
   }
   private enum RequestCodeCodingKeys: Int, CodingKey { case deviceName }
   private enum PasskeyCommitCodingKeys: Int, CodingKey { case round, commitment }
@@ -97,6 +102,8 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   private enum CloseWindowCodingKeys: Int, CodingKey { case id, pid }
   private enum UnlockCodingKeys: Int, CodingKey { case password }
   private enum SetAudioCodingKeys: Int, CodingKey { case on }
+  private enum CaptureStateCodingKeys: Int, CodingKey { case camera }
+  private enum CaptureFailedCodingKeys: Int, CodingKey { case reason }
 
   /// The phases this request may be sent in. A request outside them is a protocol violation.
   public var phases: Set<RelayPhase> {
@@ -107,7 +114,7 @@ public enum ControlRequest: Codable, Hashable, Sendable {
     case .fetchPreview: [.admitted, .session]
     case .takeControl, .resizeDisplay, .requestKeyframe, .setMaxBitrate, .setFitsContent, .text, .leaveTextInput,
       .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .pressTouchBarItem, .fetchLauncher, .openApp,
-      .showWindow, .closeWindow, .unlock, .setAudio: [.session]
+      .showWindow, .closeWindow, .unlock, .setAudio, .captureState, .captureFailed: [.session]
     }
   }
 }

@@ -115,6 +115,11 @@ import Testing
     .closeWindow(id: 4242, pid: 501),
     .unlock(password: "pw"),
     .setAudio(on: true),
+    .captureState(camera: CameraState(codec: .hevc, width: 720, height: 1280, fps: 30, facing: .back)),
+    .captureState(camera: nil),
+    .captureFailed(reason: .denied),
+    .captureFailed(reason: .busy),
+    .captureFailed(reason: .thermal),
   ]
   for request in requests {
     #expect(try decoder.decode(ControlRequest.self, from: encoder.encode(request)) == request)
@@ -129,7 +134,7 @@ import Testing
   let responses: [ControlResponse] = [
     .hello(host: HostInfo(computerName: "Mac", platform: .macos, features: [.launcher], controller: nil, locked: nil)),
     .hello(host: HostInfo(
-      computerName: "苹果盒子", platform: .windows, features: [.touchBar, .textInput, .unlock, .audio], controller: "Ann 的 iPhone",
+      computerName: "苹果盒子", platform: .windows, features: [.touchBar, .textInput, .unlock, .audio, .camera], controller: "Ann 的 iPhone",
       locked: MacUser(name: "Ann", picture: Data([0xFF, 0xD8]), computerName: "苹果盒子")
     )),
     .sessionReady(display: DisplaySize(width: 1200, height: 2622), videoCodec: .hevc, audioCodec: .aacELD),
@@ -165,6 +170,9 @@ import Testing
     .screenLocked(user: MacUser(name: "Ann", picture: nil, computerName: "Studio")),
     .screenUnlocked,
     .unlockFailed(reason: .stillLocked),
+    .captureWanted(camera: CameraWant(width: 1280, height: 720, fps: 30, codecs: [.hevc])),
+    .captureWanted(camera: nil),
+    .requestCameraKeyframe,
   ]
   for response in responses {
     #expect(try decoder.decode(ControlResponse.self, from: encoder.encode(response)) == response)
@@ -182,6 +190,9 @@ import Testing
   #expect(try cbor(ControlResponse.controller(.other(name: "iPad"), showsWindow: true))
     == [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x64, 0x69, 0x50, 0x61, 0x64, 0x01, 0xF5])
   #expect(try cbor(ControlResponse.textInputFocus(state: nil)) == [0xA1, 0x18, 0x1A, 0xA0])
+  #expect(try cbor(ControlResponse.captureWanted(camera: nil)) == [0xA1, 0x18, 0x1F, 0xA0])
+  #expect(try cbor(ControlResponse.requestCameraKeyframe) == [0xA1, 0x18, 0x20, 0xA0])
+  #expect(try cbor(ControlRequest.captureFailed(reason: .thermal)) == [0xA1, 0x18, 0x1A, 0xA1, 0x00, 0x03])
   #expect(try cbor(ControlRequest.resizeDisplay(width: 1180, height: 2556))
     == [0xA1, 0x08, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC])
   #expect(try cbor(ControlRequest.passkeyCommit(round: 1, commitment: Data([0xFB, 0xFF])))
@@ -301,6 +312,8 @@ import Testing
   #expect(ControlRequest.resizeDisplay(width: 1, height: 1).phases == [.session])
   #expect(ControlRequest.unlock(password: "pw").phases == [.session])
   #expect(ControlRequest.setAudio(on: true).phases == [.session])
+  #expect(ControlRequest.captureState(camera: nil).phases == [.session])
+  #expect(ControlRequest.captureFailed(reason: .denied).phases == [.session])
 }
 
 @Test func videoPacketRoundTrip() throws {
