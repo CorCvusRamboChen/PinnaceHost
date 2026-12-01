@@ -1,10 +1,15 @@
-# Per-developer signing settings; see Config/PinnaceHost.xcconfig.
-Config/Local.xcconfig
-
+# macOS
 .DS_Store
+
+# Xcode
 xcuserdata/
 *.xcuserstate
+*.xcscmblueprint
 DerivedData/
+*.xcarchive
+*.dmg
+
+# Swift Package Manager
 .build/
 .swiftpm/
 
@@ -14,3 +19,20 @@ Core/target/
 # Built by Core/ffi/build-apple.sh
 Packages/PinnaceCore/pinnace_ffiFFI.xcframework/
 Packages/PinnaceCore/Sources/PinnaceCore/PinnaceFFI.swift
+
+# Per-developer signing settings and entitlements; see Config/PinnaceHost.xcconfig
+Config/Local.xcconfig
+Config/Local.entitlements
+
+# Secrets and signing material
+.env
+.env.*
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+AuthKey_*.p8
+
+# Editors
+.vscode/
+.idea/
