@@ -4,18 +4,64 @@ import AppKit
 ///
 /// Accessibility exposes no pixels, only the image's description, which AppKit localizes like this process (the
 /// user's language, as the app was). Both the Touch Bar template images and SF Symbols carry such a description, so
-/// the description leads back to the image's name. Building the index loads every symbol once, about two seconds.
+/// the description leads back to the image's name.
+///
+/// Building the index loads every symbol once, about four seconds, and CoreUI keeps each glyph it loaded for the life
+/// of the process, about 680 MB. So this app's executable builds it in a process of its own, run with `indexArgument`,
+/// which hands the index back and exits, and the index is kept in Caches until the system or the languages change.
 public enum TouchBarSymbols {
+  /// The argument that runs this app's executable as the process building the index; see `writeIndex()`.
+  public static let indexArgument = "--touch-bar-symbol-index"
+
   public static func symbol(describedAs description: String) -> String? {
     index[description]
   }
 
-  /// Builds the index ahead of the first Touch Bar read.
+  /// Loads or builds the index ahead of the first Touch Bar read.
   public static func prepare() {
     _ = index
   }
 
+  /// Builds the index and writes it to standard output as JSON, in the process `indexArgument` runs.
+  public static func writeIndex() {
+    FileHandle.standardOutput.write((try? JSONEncoder().encode(built())) ?? Data())
+  }
+
   private static let index: [String: String] = {
+    let cache = URL.cachesDirectory.appending(path: Bundle.main.bundleIdentifier ?? "PinnaceHost")
+      .appending(path: "TouchBarSymbols.json")
+    // The descriptions are localized, and symbols come with the system.
+    let system = ProcessInfo.processInfo.operatingSystemVersionString + " "
+      + Locale.preferredLanguages.joined(separator: ",")
+    if let cached = try? JSONDecoder().decode(Cache.self, from: Data(contentsOf: cache)), cached.system == system {
+      return cached.index
+    }
+    guard let index = builtInChild() else { return [:] }
+    try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? JSONEncoder().encode(Cache(system: system, index: index)).write(to: cache)
+    return index
+  }()
+
+  private struct Cache: Codable {
+    let system: String
+    let index: [String: String]
+  }
+
+  /// The index as this app's executable, run with `indexArgument`, builds it; nil if that run failed.
+  private static func builtInChild() -> [String: String]? {
+    let child = Process()
+    child.executableURL = Bundle.main.executableURL
+    child.arguments = [indexArgument]
+    let output = Pipe()
+    child.standardOutput = output
+    guard (try? child.run()) != nil else { return nil }
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    child.waitUntilExit()
+    guard child.terminationStatus == 0 else { return nil }
+    return try? JSONDecoder().decode([String: String].self, from: data)
+  }
+
+  private static func built() -> [String: String] {
     let availability = NSDictionary(
       contentsOfFile: "/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources/name_availability.plist"
     )
@@ -31,7 +77,7 @@ public enum TouchBarSymbols {
       index[description] = entry.value
     }
     return symbols.merging(templates) { $1 }
-  }()
+  }
 
   /// The Touch Bar's own template images, which predate SF Symbols, and the symbols that draw them.
   private static let templateSymbols: [NSImage.Name: String] = [

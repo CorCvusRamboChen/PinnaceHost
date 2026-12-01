@@ -1,6 +1,15 @@
+import PinnaceHostKit
 import SwiftUI
 
+/// Runs the app, unless the executable was run to build the Touch Bar symbol index, which ends before any UI.
 @main
+enum Main {
+  static func main() {
+    if CommandLine.arguments.contains(TouchBarSymbols.indexArgument) { return TouchBarSymbols.writeIndex() }
+    PinnaceHostApp.main()
+  }
+}
+
 struct PinnaceHostApp: App {
   @State private var model = HostModel()
   @State private var permissions = HostPermissions()
