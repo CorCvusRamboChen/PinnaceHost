@@ -2,6 +2,7 @@
 //! connection answers pings itself, sends one after 15 idle seconds, and reports the peer dead after 45 seconds
 //! without anything from it; in the `session` phase the times are 2 and 6 seconds.
 
+mod ice;
 mod quic;
 mod stream;
 
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::wire::{
@@ -22,6 +23,7 @@ use crate::wire::{
     SESSION_PING_AFTER,
 };
 
+pub use ice::{IceAgent, IceServer};
 pub use quic::connect_quic;
 pub use stream::{accept_stream, connect_stream, connect_tcp};
 
@@ -52,6 +54,14 @@ pub enum Error {
     QuicDatagram(#[from] quinn::SendDatagramError),
     #[error("QUIC configuration: {0}")]
     QuicConfig(String),
+    #[error(transparent)]
+    Ice(#[from] webrtc_ice::Error),
+    #[error(transparent)]
+    Util(#[from] webrtc_util::Error),
+    #[error("no ICE path in {} seconds", .0.as_secs())]
+    IceTimeout(Duration),
+    #[error("no handshake in {} seconds", .0.as_secs())]
+    HandshakeTimeout(Duration),
     #[error("a {0}-byte datagram is over the limit")]
     DatagramTooLarge(usize),
     #[error("nothing from the peer for {} seconds", .0.as_secs())]
@@ -75,9 +85,25 @@ pub enum Carrier {
     Quic,
 }
 
+/// What a connection's packets travel over, for the person to see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// An address dialed or listened on, without ICE.
+    Direct,
+    /// An ICE pair of two host candidates.
+    Lan,
+    /// An ICE pair with a server- or peer-reflexive candidate: a hole punched through NAT.
+    Punched,
+    /// An ICE pair through a TURN relay.
+    Relayed,
+    Unknown,
+}
+
 /// One session with a peer, over either carrier. Dropping it closes the connection.
 pub struct Connection {
     carrier: Carrier,
+    /// Set by the ICE path after the connection is made over it.
+    path: PathKind,
     peer_key: String,
     address: SocketAddr,
     sender: Sender,
@@ -89,6 +115,16 @@ pub struct Connection {
 impl Connection {
     pub fn carrier(&self) -> Carrier {
         self.carrier
+    }
+
+    /// The path as it was when the connection was made: ICE's selected pair, or `Direct` without ICE.
+    pub fn path_kind(&self) -> PathKind {
+        self.path
+    }
+
+    /// QUIC's current estimate of the round trip; None on the stream carrier, which has none.
+    pub fn rtt(&self) -> Option<Duration> {
+        self.sender.rtt()
     }
 
     /// The key the peer's certificate holds (section 1). A host decides admission by it.
@@ -182,6 +218,14 @@ impl Sender {
     /// rather than queue them: what the client sees stays current.
     pub fn video_backlog(&self) -> usize {
         self.inner.link.video_backlog.load(Ordering::Relaxed)
+    }
+
+    /// `Connection::rtt`, for a task that sends while another waits in `recv`.
+    pub fn rtt(&self) -> Option<Duration> {
+        match &self.inner.route {
+            Route::Stream(_) => None,
+            Route::Quic(route) => Some(route.rtt()),
+        }
     }
 
     /// `Connection::admit`, for a task that sends while another waits in `recv`.
@@ -291,7 +335,7 @@ fn connection(
 ) -> Connection {
     tasks.handles.push(tokio::spawn(keepalive(sender.clone())));
     let link = sender.inner.link.clone();
-    Connection { carrier, peer_key, address, sender, frames, link, _tasks: tasks }
+    Connection { carrier, path: PathKind::Direct, peer_key, address, sender, frames, link, _tasks: tasks }
 }
 
 async fn keepalive(sender: Sender) {
@@ -434,6 +478,8 @@ pub async fn connect(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> 
 pub struct Listener {
     address: SocketAddr,
     connections: mpsc::Receiver<Connection>,
+    server: quinn::ServerConfig,
+    handoff: mpsc::Sender<Connection>,
     _tasks: Tasks,
 }
 
@@ -442,17 +488,24 @@ impl Listener {
     pub async fn bind(address: SocketAddr, config: Arc<rustls::ServerConfig>) -> Result<Self, Error> {
         let tcp = TcpListener::bind(address).await?;
         let address = tcp.local_addr()?;
-        let endpoint = quinn::Endpoint::server(quic::server_config(config.clone())?, address)?;
+        let server = quic::server_config(config.clone())?;
+        let endpoint = quinn::Endpoint::server(server.clone(), address)?;
         let (sender, connections) = mpsc::channel(QUEUE);
         let handles = vec![
             tokio::spawn(stream::serve(tcp, config, sender.clone())),
-            tokio::spawn(quic::serve(endpoint, sender)),
+            tokio::spawn(quic::serve(endpoint, sender.clone())),
         ];
-        Ok(Listener { address, connections, _tasks: Tasks { handles, quic: None } })
+        Ok(Listener { address, connections, server, handoff: sender, _tasks: Tasks { handles, quic: None } })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Answers ICE from clients of this listener, without holding the listener itself: `accept` takes `&mut self` and
+    /// may wait a long time.
+    pub fn answerer(&self) -> Answerer {
+        Answerer { server: self.server.clone(), handoff: self.handoff.clone() }
     }
 
     /// The next client past TLS and the preamble, by either carrier. Clients that fail either, or take longer than
@@ -462,14 +515,44 @@ impl Listener {
     }
 }
 
+/// Hands ICE paths to a `Listener`'s admission. Must be called inside a tokio runtime.
+#[derive(Clone)]
+pub struct Answerer {
+    server: quinn::ServerConfig,
+    handoff: mpsc::Sender<Connection>,
+}
+
+impl Answerer {
+    /// Answers a client that reached this host through ICE, in the background: the path is checked as the controlled
+    /// side, then the connection comes out of the listener's `accept` like any other, past the same admission. The
+    /// receiver gets the selected pair once the connection is handed on, or the error that ended the attempt.
+    pub fn answer(&self, agent: IceAgent, remote_ufrag: String, remote_pwd: String) -> oneshot::Receiver<Result<String, Error>> {
+        let server = self.server.clone();
+        let handoff = self.handoff.clone();
+        let (reporter, outcome) = oneshot::channel();
+        tokio::spawn(async move {
+            let result: Result<String, Error> = async {
+                let path = agent.accept(remote_ufrag, remote_pwd).await?;
+                let pair = path.pair().to_owned();
+                take_in(path.answer(server), handoff).await?;
+                Ok(pair)
+            }
+            .await;
+            let _ = reporter.send(result);
+        });
+        outcome
+    }
+}
+
 /// Runs a host's handshake for one client, giving up after `HANDSHAKE_TIMEOUT`, and hands the connection on. The
 /// other limits of section 6 are the session layer's, which knows whom it let in: at most 32 connections not yet let
 /// in, 4 from one address, and 5 minutes to be let in.
-async fn take_in<F>(handshake: F, connections: mpsc::Sender<Connection>)
+async fn take_in<F>(handshake: F, connections: mpsc::Sender<Connection>) -> Result<(), Error>
 where
     F: Future<Output = Result<Connection, Error>>,
 {
-    if let Ok(Ok(connection)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
-        let _ = connections.send(connection).await;
-    }
+    let connection = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
+        .await
+        .map_err(|_| Error::HandshakeTimeout(HANDSHAKE_TIMEOUT))??;
+    connections.send(connection).await.map_err(|_| Error::Closed)
 }

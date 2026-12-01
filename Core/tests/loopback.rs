@@ -8,7 +8,7 @@ use pinnace_core::identity::Identity;
 use pinnace_core::input::InputEvent;
 use pinnace_core::tls::{AcceptedKeys, client_config, server_config};
 use pinnace_core::transport::{
-    Carrier, Connection, Error, Listener, accept_stream, connect, connect_quic, connect_stream, connect_tcp,
+    Carrier, Connection, Error, Listener, PathKind, accept_stream, connect, connect_quic, connect_stream, connect_tcp,
 };
 use pinnace_core::video::{VideoPacket, keyframe_and_sequence};
 use pinnace_core::wire::{self, BOTTLE, Channel, Frame, MAX_ADMISSION_CONTROL, Peer, SESSION_PING_AFTER, VIDEO_PART};
@@ -79,6 +79,7 @@ async fn stream_carrier_pins_both_keys_and_exchanges_frames() {
     let (mut accepted, mut connected) = (accepted.unwrap(), connected.unwrap());
 
     assert_eq!(accepted.carrier(), Carrier::Stream);
+    assert_eq!((accepted.path_kind(), accepted.rtt()), (PathKind::Direct, None));
     assert_eq!(accepted.peer_key(), client.key());
     assert_eq!(connected.peer_key(), host.key());
     assert_eq!(accepted.peer(), Peer::Client);
@@ -223,6 +224,8 @@ async fn quic_carrier_moves_control_video_audio_and_pointer_events() {
     let (_listener, mut accepted, mut connected) = quic_pair().await;
     assert_eq!(connected.carrier(), Carrier::Quic);
     assert_eq!(accepted.carrier(), Carrier::Quic);
+    assert_eq!((accepted.path_kind(), connected.path_kind()), (PathKind::Direct, PathKind::Direct));
+    assert!(connected.rtt().is_some());
     assert_eq!((accepted.peer(), connected.peer()), (Peer::Client, Peer::Host));
 
     let pointer = Frame::new(Channel::Input, InputEvent::Pointer { x: 0.5, y: 0.25, buttons: 0 }.encode()).unwrap();

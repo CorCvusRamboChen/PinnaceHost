@@ -7,14 +7,14 @@ uniffi::setup_scaffolding!();
 use std::future::poll_fn;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::pin::pin;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use pinnace_core::tls::{self, AcceptedKeys};
-use pinnace_core::transport::{self, Carrier};
+use pinnace_core::transport::{self, Carrier, IceServer, PathKind};
 use pinnace_core::wire::{self, Channel};
 use pinnace_core::identity;
 use tokio::runtime::Runtime;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, oneshot, watch};
 
 /// Where the core's sockets, timers and tasks live. The apps poll this crate's futures on their own executors' threads,
 /// which tokio knows nothing of, so `on_runtime` enters it around every poll.
@@ -92,6 +92,16 @@ pub enum Carrier {
     Quic,
 }
 
+/// What a connection's packets travel over: an address without ICE, or ICE's selected pair by its candidate types.
+#[uniffi::remote(Enum)]
+pub enum PathKind {
+    Direct,
+    Lan,
+    Punched,
+    Relayed,
+    Unknown,
+}
+
 /// A frame as `Connection` hands it over: inflated, and a video packet sent in parts already joined.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Frame {
@@ -141,6 +151,7 @@ impl Identity {
 #[derive(uniffi::Object)]
 pub struct Connection {
     carrier: Carrier,
+    path_kind: PathKind,
     peer_key: String,
     peer_ip: String,
     sender: transport::Sender,
@@ -152,6 +163,7 @@ impl Connection {
     fn new(connection: transport::Connection) -> Arc<Self> {
         Arc::new(Connection {
             carrier: connection.carrier(),
+            path_kind: connection.path_kind(),
             peer_key: connection.peer_key().to_string(),
             peer_ip: connection.address().ip().to_string(),
             sender: connection.sender(),
@@ -165,6 +177,16 @@ impl Connection {
 impl Connection {
     pub fn carrier(&self) -> Carrier {
         self.carrier
+    }
+
+    /// The path as it was when the connection was made.
+    pub fn path_kind(&self) -> PathKind {
+        self.path_kind
+    }
+
+    /// QUIC's current round-trip estimate in milliseconds; 0 on the stream carrier, which has none.
+    pub fn rtt_ms(&self) -> u32 {
+        self.sender.rtt().map_or(0, |rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX))
     }
 
     /// The key the peer's certificate holds. A host decides admission by it.
@@ -226,10 +248,171 @@ impl Connection {
     }
 }
 
+/// A STUN or TURN server from an `iceServers` entry (section 11). Empty `username` and `credential` mean none.
+#[uniffi::remote(Record)]
+pub struct IceServer {
+    pub url: String,
+    pub username: String,
+    pub credential: String,
+}
+
+/// Where the ICE and TURN libraries' log records go, for the app to write them to its own log.
+#[uniffi::export(with_foreign)]
+pub trait LogSink: Send + Sync {
+    fn record(&self, level: String, target: String, message: String);
+}
+
+static SINK: OnceLock<Arc<dyn LogSink>> = OnceLock::new();
+
+struct Bridge;
+
+impl log::Log for Bridge {
+    /// ICE down to its pings, which say which pairs were checked and how each ended; TURN and STUN down to info, as
+    /// TURN's debug records come for every relayed packet, one of them the whole packet in decimal.
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        let target = metadata.target();
+        if target.starts_with("webrtc_ice") {
+            return true;
+        }
+        metadata.level() <= log::Level::Info && (target.starts_with("turn") || target.starts_with("stun"))
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        if let Some(sink) = SINK.get() {
+            sink.record(record.level().to_string(), record.target().to_owned(), record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Sends the ICE and TURN libraries' log records to `sink`, from now on. Only the first call takes effect.
+#[uniffi::export]
+pub fn set_log_sink(sink: Arc<dyn LogSink>) {
+    if SINK.set(sink).is_err() {
+        return;
+    }
+    if log::set_logger(&Bridge).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
+/// The `ufrag` and `pwd` that identify one side's ICE agent (section 11).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IceCredentials {
+    pub ufrag: String,
+    pub pwd: String,
+}
+
+/// How an answered attempt ends: `wait` gives the selected pair once the client's connection is handed on, or the error
+/// that ended the attempt.
+#[derive(uniffi::Object)]
+pub struct AnswerOutcome {
+    outcome: Mutex<Option<oneshot::Receiver<Result<String, transport::Error>>>>,
+}
+
+#[uniffi::export]
+impl AnswerOutcome {
+    /// Waits for the attempt to finish: the selected pair as `type address:port to type address:port`, or the error.
+    /// Call once.
+    pub async fn wait(&self) -> Result<String, PinnaceError> {
+        on_runtime(async {
+            let outcome = self
+                .outcome
+                .lock()
+                .await
+                .take()
+                .ok_or_else(|| PinnaceError::Network("the answer was already awaited".into()))?;
+            let pair = outcome.await.map_err(|_| PinnaceError::Closed)??;
+            Ok(pair)
+        })
+        .await
+    }
+}
+
+/// One side's ICE agent for one attempt: gather, exchange candidates and credentials, then `dial` or hand it to a
+/// `Listener`'s `answer`. Either takes the agent; any call after that fails.
+#[derive(uniffi::Object)]
+pub struct IceAgent {
+    agent: Mutex<Option<transport::IceAgent>>,
+}
+
+fn used_agent() -> PinnaceError {
+    PinnaceError::Network("the ICE agent was already used".into())
+}
+
+#[uniffi::export]
+impl IceAgent {
+    /// Starts gathering host and server-reflexive candidates from `servers`.
+    #[uniffi::constructor]
+    pub async fn gather(servers: Vec<IceServer>) -> Result<Arc<Self>, PinnaceError> {
+        let agent = on_runtime(transport::IceAgent::gather(&servers, false)).await?;
+        Ok(Arc::new(IceAgent { agent: Mutex::new(Some(agent)) }))
+    }
+
+    /// The candidates gathered, in section 11's SDP form, once gathering finishes or its timeout passes.
+    pub async fn candidates(&self) -> Result<Vec<String>, PinnaceError> {
+        on_runtime(async {
+            let mut agent = self.agent.lock().await;
+            Ok(agent.as_mut().ok_or_else(used_agent)?.candidates().await)
+        })
+        .await
+    }
+
+    pub async fn credentials(&self) -> Result<IceCredentials, PinnaceError> {
+        on_runtime(async {
+            let agent = self.agent.lock().await;
+            let (ufrag, pwd) = agent.as_ref().ok_or_else(used_agent)?.credentials().await;
+            Ok(IceCredentials { ufrag, pwd })
+        })
+        .await
+    }
+
+    /// Adds the other side's candidates, as `candidates` returned them.
+    pub async fn add_remote(&self, candidates: Vec<String>) -> Result<(), PinnaceError> {
+        on_runtime(async {
+            let agent = self.agent.lock().await;
+            Ok(agent.as_ref().ok_or_else(used_agent)?.add_remote(&candidates)?)
+        })
+        .await
+    }
+
+    /// The phone's side: checks until a path is selected, then runs QUIC over it to the host whose key is `host_key`.
+    pub async fn dial(
+        &self,
+        identity: Arc<Identity>,
+        remote_ufrag: String,
+        remote_pwd: String,
+        host_key: String,
+    ) -> Result<Arc<Connection>, PinnaceError> {
+        let config = Arc::new(
+            tls::client_config(&identity.0, AcceptedKeys::only([host_key]))
+                .map_err(|error| PinnaceError::Identity(error.to_string()))?,
+        );
+        on_runtime(async {
+            let agent = self.agent.lock().await.take().ok_or_else(used_agent)?;
+            Ok(Connection::new(agent.dial(remote_ufrag, remote_pwd, config).await?))
+        })
+        .await
+    }
+}
+
+impl Drop for IceAgent {
+    fn drop(&mut self) {
+        // The agent closes its checks on the runtime it runs on, and the app's thread that lets go of it is not one.
+        let _entered = RUNTIME.enter();
+        drop(self.agent.get_mut().take());
+    }
+}
+
 /// A host's port: TCP and UDP, every address, both handed to the same admission.
 #[derive(uniffi::Object)]
 pub struct Listener {
     port: u16,
+    answerer: transport::Answerer,
     listener: Mutex<Option<transport::Listener>>,
     closed: watch::Sender<bool>,
 }
@@ -246,6 +429,7 @@ impl Listener {
         let listener = on_runtime(transport::Listener::bind(address, Arc::new(config))).await?;
         Ok(Arc::new(Listener {
             port: listener.local_addr().port(),
+            answerer: listener.answerer(),
             listener: Mutex::new(Some(listener)),
             closed: watch::Sender::new(false),
         }))
@@ -253,6 +437,23 @@ impl Listener {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The host's side of ICE: checks the path with the client that sent `remote_ufrag` and `remote_pwd`, then the
+    /// client comes out of `accept` past the same admission as any other. The attempt runs in the background; `wait`
+    /// on the outcome says how it ended.
+    pub async fn answer(
+        &self,
+        agent: Arc<IceAgent>,
+        remote_ufrag: String,
+        remote_pwd: String,
+    ) -> Result<Arc<AnswerOutcome>, PinnaceError> {
+        on_runtime(async {
+            let agent = agent.agent.lock().await.take().ok_or_else(used_agent)?;
+            let outcome = self.answerer.answer(agent, remote_ufrag, remote_pwd);
+            Ok(Arc::new(AnswerOutcome { outcome: Mutex::new(Some(outcome)) }))
+        })
+        .await
     }
 
     /// The next client past TLS and the preamble, by either carrier. `Closed` once the listener is.

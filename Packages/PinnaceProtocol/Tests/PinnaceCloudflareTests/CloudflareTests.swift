@@ -81,23 +81,22 @@ struct SignalBodyTests {
 
   @Test func readsAnAnswer() throws {
     let body = """
-      {"type":"answer","attempt":"aa","ufrag":"wxyz","pwd":"0123456789abcdefghijkl","candidates":[],
-       "iceServers":[{"urls":["stun:stun.cloudflare.com:3478"]},
-         {"urls":["turn:turn.cloudflare.com:3478?transport=udp"],"username":"u","credential":"c"}],
-       "later":true}
+      {"type":"answer","attempt":"aa","ufrag":"wxyz","pwd":"0123456789abcdefghijkl","candidates":["c"],"later":true}
       """
     let signal = Signal(id: 1, sender: "mac", recipient: "phone", body: body)
-    guard case .answer(let answer) = signal.content else { Issue.record("not an answer"); return }
-    #expect(answer.iceServers.map(\.username) == [nil, "u"])
-    #expect(answer.iceServers.last?.credential == "c")
-    #expect(signal.content?.attempt == "aa")
-    let stun = try JSONSerialization.jsonObject(with: JSONEncoder().encode(answer.iceServers[0])) as? [String: Any]
-    #expect(stun?.keys.sorted() == ["urls"])
+    #expect(signal.content == .answer(.init(attempt: "aa", ufrag: "wxyz", pwd: "0123456789abcdefghijkl", candidates: ["c"])))
   }
 
-  @Test func readsCandidates() {
-    let signal = Signal(id: 1, sender: "a", recipient: "b", body: #"{"type":"candidates","attempt":"aa","candidates":["c"]}"#)
-    #expect(signal.content == .candidates(.init(attempt: "aa", candidates: ["c"])))
+  @Test func iceServersRoundTrip() throws {
+    let json = Data("""
+      [{"urls":["stun:stun.cloudflare.com:3478"]},
+       {"urls":["turn:turn.cloudflare.com:3478?transport=udp"],"username":"u","credential":"c"}]
+      """.utf8)
+    let servers = try JSONDecoder().decode([IceServers.Server].self, from: json)
+    #expect(servers.map(\.username) == [nil, "u"])
+    #expect(servers.last?.credential == "c")
+    let stun = try JSONSerialization.jsonObject(with: JSONEncoder().encode(servers[0])) as? [String: Any]
+    #expect(stun?.keys.sorted() == ["urls"])
   }
 
   @Test func ignoresWhatItCantRead() {
@@ -105,7 +104,7 @@ struct SignalBodyTests {
       "not json",
       #"{"type":"bye","attempt":"aa"}"#,
       #"{"type":"offer","attempt":"aa","ufrag":"abcd","candidates":[]}"#,
-      #"{"type":"candidates","attempt":7,"candidates":[]}"#,
+      #"{"type":"answer","attempt":7,"ufrag":"wxyz","pwd":"p","candidates":[]}"#,
     ] {
       #expect(Signal(id: 1, sender: "a", recipient: "b", body: body).content == nil)
     }
@@ -151,6 +150,18 @@ struct CloudflareAPITests {
       """.utf8)
     let results: [CloudflareAPI.QueryResult<Signal>]? = try CloudflareAPI.result(of: reply)
     #expect(results?.flatMap(\.results).map(\.body) == ["hi"])
+  }
+
+  @Test func readsHostRows() throws {
+    let reply = Data(#"""
+      {"success":true,"errors":[],"messages":[],"result":[{"success":true,"meta":{},"results":[
+        {"key":"k1","name":"Studio","addresses":"[\"studio.local\",\"192.168.1.20\",\"10.0.0.2\",\"10.0.0.3\"]"},
+        {"key":"k2","name":"Broken","addresses":"studio.local"}
+      ]}]}
+      """#.utf8)
+    let results: [CloudflareAPI.QueryResult<Mailbox.Host.Row>]? = try CloudflareAPI.result(of: reply)
+    let hosts = (results ?? []).flatMap(\.results).compactMap(Mailbox.Host.init)
+    #expect(hosts == [Mailbox.Host(key: "k1", name: "Studio", addresses: ["studio.local", "192.168.1.20", "10.0.0.2"])])
   }
 
   @Test func reportsErrors() {

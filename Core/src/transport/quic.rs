@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 
 use bytes::Bytes;
 use quinn::crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig};
+use quinn::congestion::BbrConfig;
 use quinn::{IdleTimeout, RecvStream, SendStream, TransportConfig, VarInt};
 use rustls::pki_types::CertificateDer;
 use tokio::sync::{Mutex, mpsc, watch};
@@ -55,7 +56,15 @@ pub(super) async fn handshake(address: SocketAddr, config: Arc<rustls::ClientCon
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
-    let mut endpoint = quinn::Endpoint::client(local)?;
+    handshake_on(quinn::Endpoint::client(local)?, address, config).await
+}
+
+/// The handshake over an endpoint the caller made, such as one on an ICE path.
+pub(super) async fn handshake_on(
+    mut endpoint: quinn::Endpoint,
+    address: SocketAddr,
+    config: Arc<rustls::ClientConfig>,
+) -> Result<Handshake, Error> {
     let crypto = QuicClientConfig::try_from(config).map_err(|error| Error::QuicConfig(error.to_string()))?;
     let mut client = quinn::ClientConfig::new(Arc::new(crypto));
     client.transport_config(transport(Peer::Host));
@@ -73,10 +82,13 @@ pub(super) fn server_config(config: Arc<rustls::ServerConfig>) -> Result<quinn::
 }
 
 /// The transport of the end that hears from `peer`. It allows the peer no stream the protocol doesn't have: a client
-/// its one control stream, a host its video streams and no bidirectional one.
+/// its one control stream, a host its video streams and no bidirectional one. It paces with BBR: a relayed path from
+/// mainland China to Cloudflare loses a few percent of packets at 200 ms or more each way, which Cubic takes for
+/// congestion and backs off to well under 1 Mbps.
 fn transport(peer: Peer) -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(DEAD_AFTER.as_millis() as u32))));
+    transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
     match peer {
         Peer::Client => {
             transport.max_concurrent_bidi_streams(VarInt::from_u32(1));
@@ -108,7 +120,7 @@ pub(super) async fn serve(endpoint: quinn::Endpoint, connections: mpsc::Sender<C
     }
 }
 
-async fn accept(incoming: quinn::Incoming, endpoint: quinn::Endpoint) -> Result<Connection, Error> {
+pub(super) async fn accept(incoming: quinn::Incoming, endpoint: quinn::Endpoint) -> Result<Connection, Error> {
     let connection = incoming.await?;
     let key = verified_key(&connection)?;
     let (mut send, mut recv) = connection.accept_bi().await?;
@@ -180,6 +192,10 @@ impl Route {
 
     pub(super) fn pong(&self, pong: Frame) {
         self.pong.send_replace(Some(pong));
+    }
+
+    pub(super) fn rtt(&self) -> std::time::Duration {
+        self.connection.rtt()
     }
 
     async fn send_control(&self, frame: Frame) -> Result<(), Error> {
@@ -420,41 +436,41 @@ mod tests {
     #[test]
     fn pictures_in_order_pass_straight_through() {
         let mut order = VideoOrder::default();
-        assert_eq!(take(&mut order, true, 0), [0]);
-        assert_eq!(take(&mut order, false, 1), [1]);
-        assert_eq!(take(&mut order, false, 2), [2]);
+        assert_eq!(take(&mut order, true, 0), [0u32]);
+        assert_eq!(take(&mut order, false, 1), [1u32]);
+        assert_eq!(take(&mut order, false, 2), [2u32]);
     }
 
     #[test]
     fn pictures_that_finish_early_wait_their_turn() {
         let mut order = VideoOrder::default();
-        assert_eq!(take(&mut order, false, 2), []);
-        assert_eq!(take(&mut order, false, 1), []);
-        assert_eq!(take(&mut order, true, 0), [0, 1, 2]);
-        assert_eq!(take(&mut order, false, 4), []);
-        assert_eq!(take(&mut order, false, 3), [3, 4]);
+        assert_eq!(take(&mut order, false, 2), Vec::<u32>::new());
+        assert_eq!(take(&mut order, false, 1), Vec::<u32>::new());
+        assert_eq!(take(&mut order, true, 0), [0u32, 1, 2]);
+        assert_eq!(take(&mut order, false, 4), Vec::<u32>::new());
+        assert_eq!(take(&mut order, false, 3), [3u32, 4]);
     }
 
     #[test]
     fn a_keyframe_ahead_goes_at_once_and_drops_what_came_before_it() {
         let mut order = VideoOrder::default();
-        assert_eq!(take(&mut order, true, 0), [0]);
+        assert_eq!(take(&mut order, true, 0), [0u32]);
         // 1 never finishes: its stream was reset when keyframe 4 went out.
-        assert_eq!(take(&mut order, false, 2), []);
-        assert_eq!(take(&mut order, false, 5), []);
-        assert_eq!(take(&mut order, true, 4), [4, 5]);
+        assert_eq!(take(&mut order, false, 2), Vec::<u32>::new());
+        assert_eq!(take(&mut order, false, 5), Vec::<u32>::new());
+        assert_eq!(take(&mut order, true, 4), [4u32, 5]);
         // 3 finished late after all, and 2 was dropped with it.
-        assert_eq!(take(&mut order, false, 3), []);
-        assert_eq!(take(&mut order, false, 6), [6]);
+        assert_eq!(take(&mut order, false, 3), Vec::<u32>::new());
+        assert_eq!(take(&mut order, false, 6), [6u32]);
         assert!(order.held.is_empty());
     }
 
     #[test]
     fn sequences_wrap() {
         let mut order = VideoOrder { next: u32::MAX, held: HashMap::new() };
-        assert_eq!(take(&mut order, false, 0), []);
+        assert_eq!(take(&mut order, false, 0), Vec::<u32>::new());
         assert_eq!(take(&mut order, false, u32::MAX), [u32::MAX, 0]);
-        assert_eq!(take(&mut order, false, 1), [1]);
+        assert_eq!(take(&mut order, false, 1), [1u32]);
     }
 
     #[test]

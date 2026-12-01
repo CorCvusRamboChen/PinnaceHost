@@ -85,7 +85,13 @@ final class HostModel {
     relayFailure = trust == nil ? "无法在钥匙串中读取或创建这台 Mac 的密钥" : nil
     if let trust { startRelay(trust: trust) }
     remote = trust.flatMap { trust in
-      RemoteAccess(deviceKey: trust.identity.key, hasSessions: { [weak self] in (self?.activeSessionCount ?? 0) > 0 })
+      RemoteAccess(
+        deviceKey: trust.identity.key,
+        hasSessions: { [weak self] in (self?.activeSessionCount ?? 0) > 0 },
+        answerAttempt: { [weak self] agent, ufrag, pwd in
+          try await self?.relayServer?.answer(agent, remoteUfrag: ufrag, remotePwd: pwd)
+        }
+      )
     }
     Task {
       let count = await Task.detached(priority: .utility) { VirtualDisplay.disconnectedColorSyncDisplays() }.value

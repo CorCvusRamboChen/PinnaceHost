@@ -104,6 +104,13 @@ final class RelayServer {
     }
   }
 
+  /// Answers a phone's ICE attempt on the listener, which then accepts the phone like any other client. Nil, and
+  /// nothing answered, while the listener isn't up. The outcome says how the attempt ended.
+  func answer(_ agent: IceAgent, remoteUfrag: String, remotePwd: String) async throws -> AnswerOutcome? {
+    guard let listener else { return nil }
+    return try await listener.answer(agent: agent, remoteUfrag: remoteUfrag, remotePwd: remotePwd)
+  }
+
   /// Advertises this Mac over Bonjour while its pairing window is open, and stops when it closes: phones that saved it
   /// connect by address, so only a phone about to pair lists it. The key tells Macs apart in a phone's list, though a
   /// phone trusts it only once it paired; the name is what it saves as the address.

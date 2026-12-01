@@ -3,9 +3,19 @@ import Foundation
 import Observation
 import OSLog
 import PinnaceCloudflare
+import PinnaceCore
 import PinnaceHostKit
 
 private let log = Logger.host("Remote")
+
+/// Writes the ICE and TURN libraries' records to the log under "ICE", for attempts that never connect.
+private final class IceLog: LogSink {
+  private let ice = Logger.host("ICE")
+
+  func record(level: String, target: String, message: String) {
+    ice.info("\(level, privacy: .public) \(target, privacy: .public): \(message, privacy: .public)")
+  }
+}
 
 /// Connecting from afar through the person's own Cloudflare account: signing in, the resources it makes there, which
 /// the person is shown before signing in, and watching the mailbox in it for phones asking to connect.
@@ -26,6 +36,8 @@ final class RemoteAccess {
   private let oauth: CloudflareOAuth
   private let deviceKey: String
   private let hasSessions: () -> Bool
+  /// Answers an ICE attempt on this Mac's listener with the phone's ufrag and pwd. Nil when there is no listener.
+  private let answerAttempt: (IceAgent, String, String) async throws -> AnswerOutcome?
   @ObservationIgnored private var session: CloudflareSession?
   @ObservationIgnored private var work: Task<Void, Never>?
   @ObservationIgnored private var polling: Task<Void, Never>?
@@ -47,14 +59,23 @@ final class RemoteAccess {
     "offline_access",
   ]
 
+  /// The STUN server both ends gather server-reflexive candidates from (v1.md section 11). It takes no sign-in.
+  static let stun = "stun:stun.cloudflare.com:3478"
+
   /// Nil when this build has no Cloudflare OAuth client, as an open-source build without one of its own.
-  init?(deviceKey: String, hasSessions: @escaping () -> Bool) {
+  init?(
+    deviceKey: String,
+    hasSessions: @escaping () -> Bool,
+    answerAttempt: @escaping (IceAgent, String, String) async throws -> AnswerOutcome?
+  ) {
     guard let clientID = Bundle.main.object(forInfoDictionaryKey: "PinnaceCloudflareClientID") as? String,
           !clientID.isEmpty
     else { return nil }
+    setLogSink(sink: IceLog())
     oauth = CloudflareOAuth(clientID: clientID, scopes: Self.scopes)
     self.deviceKey = deviceKey
     self.hasSessions = hasSessions
+    self.answerAttempt = answerAttempt
     let service = (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".cloudflare"
     tokensItem = KeychainItem(service: service + ".tokens")
     accountItem = KeychainItem(service: service + ".account")
@@ -104,7 +125,7 @@ final class RemoteAccess {
     phase = .turningOff
     work = Task {
       do {
-        try await account.tearDown(api: session.api(), deletingDatabase: deletingDatabase)
+        try await account.tearDown(api: session.api(), deviceKey: deviceKey, deletingDatabase: deletingDatabase)
       } catch {
         failure = "没能删除 Cloudflare 账号中的资源（\(error.localizedDescription)），可在 Cloudflare 控制台中手动删除"
       }
@@ -156,13 +177,23 @@ final class RemoteAccess {
 
   /// Takes the signals left for this Mac, until signed out. A phone asking to connect waits for the next poll, so it
   /// comes every 2 s; while a phone is connected, every 30 s, as a second one seldom comes. Nothing polls while the Mac
-  /// sleeps.
+  /// sleeps. First this Mac lists itself in the mailbox with fresh TURN credentials, for phones signed in to the account
+  /// to find and relay with, trying again each poll until it has, and again every hour, as the credentials last 24.
+  /// Until it has, it answers no one: an answer without a relay can't reach a phone on a carrier's NAT.
   private func poll(_ account: RemoteAccount, session: CloudflareSession) async {
+    var servers: [IceServers.Server] = []
+    var listed: ContinuousClock.Instant?
     while !Task.isCancelled {
       do {
+        if listed.map({ ContinuousClock.now - $0 >= .seconds(3600) }) ?? true {
+          servers = try await iceServers(for: account.turnKey)
+          let own = Mailbox.Host(key: deviceKey, name: LocalMac.name, addresses: LocalMac.addresses)
+          try await account.mailbox.register(own, iceServers: servers, api: session.api())
+          listed = .now
+        }
         for signal in try await account.mailbox.takeSignals(for: deviceKey, api: session.api()) {
-          // Answering comes with ICE; until then the request is only seen.
-          log.notice("Signal \(signal.id) from \(signal.sender.prefix(8)), \(signal.body.utf8.count) bytes")
+          guard case .offer(let offer)? = signal.content else { continue }
+          Task { [servers] in await answer(offer, from: signal.sender, servers: servers, account: account, session: session) }
         }
         failure = nil
       } catch CloudflareError.signInExpired(let reason) {
@@ -176,5 +207,57 @@ final class RemoteAccess {
       }
       try? await Task.sleep(for: hasSessions() ? .seconds(30) : .seconds(2))
     }
+  }
+
+  /// Answers an offer: gathers this Mac's candidates with `servers`, the ones it lists, gives the listener the phone's
+  /// candidates and the agent, then leaves the answer for the phone. Without a listener nothing is left, so the phone
+  /// gives up after 60 seconds.
+  private func answer(
+    _ offer: SignalBody.Ice, from phone: String, servers: [IceServers.Server], account: RemoteAccount,
+    session: CloudflareSession
+  ) async {
+    do {
+      let agent = try await IceAgent.gather(servers: servers.flatMap { server in
+        server.urls.map { IceServer(url: $0, username: server.username ?? "", credential: server.credential ?? "") }
+      })
+      let candidates = try await agent.candidates()
+      let credentials = try await agent.credentials()
+      try await agent.addRemote(candidates: offer.candidates)
+      log.notice("Attempt \(offer.attempt.prefix(8), privacy: .public) offers \(Self.describe(offer.candidates), privacy: .public); answers with \(Self.describe(candidates), privacy: .public)")
+      guard let outcome = try await answerAttempt(agent, offer.ufrag, offer.pwd) else { return }
+      let answer = SignalBody.Ice(
+        attempt: offer.attempt, ufrag: credentials.ufrag, pwd: credentials.pwd, candidates: candidates
+      )
+      try await account.mailbox.send(.answer(answer), from: deviceKey, to: phone, api: session.api())
+      log.notice("Answered attempt \(offer.attempt.prefix(8), privacy: .public) from \(phone.prefix(8), privacy: .public)")
+      let pair = try await outcome.wait()
+      log.notice("Attempt \(offer.attempt.prefix(8), privacy: .public) connected: \(pair, privacy: .public)")
+    } catch {
+      log.error("Attempt \(offer.attempt.prefix(8), privacy: .public) from \(phone.prefix(8), privacy: .public) failed: \(String(describing: error), privacy: .public)")
+    }
+  }
+
+  /// Counts candidate lines by their type, as in "host 3, srflx 1, relay 0".
+  private static func describe(_ candidates: [String]) -> String {
+    let types = candidates.compactMap { line in
+      line.split(separator: " ").drop { $0 != "typ" }.dropFirst().first.map(String.init)
+    }
+    return Dictionary(grouping: types, by: \.self)
+      .sorted { $0.key < $1.key }
+      .map { "\($0.key) \($0.value.count)" }
+      .joined(separator: ", ")
+  }
+
+  /// The STUN server, and this Mac's TURN servers with credentials from its TURN key lasting 24 hours, their UDP URLs
+  /// only (v1.md section 11).
+  private func iceServers(for key: RemoteAccount.TurnKey) async throws -> [IceServers.Server] {
+    let made = try await IceServers.generate(key: key.uid, secret: key.secret, ttl: .seconds(86_400))
+    let turn = made.iceServers.map { server in
+      IceServers.Server(
+        urls: server.urls.filter { $0.hasPrefix("turn:") && $0.contains("transport=udp") },
+        username: server.username, credential: server.credential
+      )
+    }
+    return [IceServers.Server(urls: [Self.stun], username: nil, credential: nil)] + turn.filter { !$0.urls.isEmpty }
   }
 }

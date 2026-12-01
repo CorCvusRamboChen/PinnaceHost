@@ -37,6 +37,41 @@ public struct Mailbox: Codable, Sendable {
     )
   }
 
+  /// Lists `host` as a Mac phones can ask through the mailbox, with the STUN and TURN servers they may use to reach
+  /// it, making the mailbox's tables first: a Mac does this each time it starts remote access, and every hour after,
+  /// so its row follows its name and addresses and its TURN credentials stay fresh.
+  public func register(_ host: Host, iceServers: [IceServers.Server], api: CloudflareAPI) async throws {
+    let _: [NoRow] = try await api.query(Self.schema, in: database, of: account)
+    let _: [NoRow] = try await api.query(
+      "INSERT INTO host (key, name, addresses, iceServers) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key) DO UPDATE SET "
+        + "name = excluded.name, addresses = excluded.addresses, iceServers = excluded.iceServers",
+      [
+        host.key, host.name, String(decoding: JSONEncoder().encode(host.addresses), as: UTF8.self),
+        String(decoding: JSONEncoder().encode(iceServers), as: UTF8.self),
+      ],
+      in: database, of: account
+    )
+  }
+
+  /// The STUN and TURN servers the Mac known by `key` listed for reaching it; nil when it isn't listed.
+  public func iceServers(of key: String, api: CloudflareAPI) async throws -> [IceServers.Server]? {
+    let rows: [IceServersRow] = try await api.query(
+      "SELECT iceServers FROM host WHERE key = ?1", [key], in: database, of: account
+    )
+    return try rows.first.map { try JSONDecoder().decode([IceServers.Server].self, from: Data($0.iceServers.utf8)) }
+  }
+
+  /// Takes the Mac known by `key` off the list.
+  public func unregister(_ key: String, api: CloudflareAPI) async throws {
+    let _: [NoRow] = try await api.query("DELETE FROM host WHERE key = ?1", [key], in: database, of: account)
+  }
+
+  /// The Macs that can be asked through the mailbox, leaving out a row it can't read.
+  public func hosts(api: CloudflareAPI) async throws -> [Host] {
+    let rows: [Host.Row] = try await api.query("SELECT key, name, addresses FROM host", in: database, of: account)
+    return rows.compactMap(Host.init)
+  }
+
   static let schema = """
     CREATE TABLE IF NOT EXISTS signal (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -46,11 +81,49 @@ public struct Mailbox: Codable, Sendable {
       created INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS signal_recipient ON signal (recipient);
-    CREATE INDEX IF NOT EXISTS signal_created ON signal (created)
+    CREATE INDEX IF NOT EXISTS signal_created ON signal (created);
+    CREATE TABLE IF NOT EXISTS host (
+      key TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      addresses TEXT NOT NULL,
+      iceServers TEXT NOT NULL
+    )
     """
+
+  /// A row of `iceServers` alone, still JSON text.
+  struct IceServersRow: Decodable {
+    let iceServers: String
+  }
 
   /// A statement's rows when it gives none that matter.
   struct NoRow: Decodable {}
+
+  /// A Mac listed in the mailbox (v1.md section 11), as it last said: its device key, its computer name, and where it
+  /// answers on its own network, at most 3 names or IP addresses.
+  public struct Host: Sendable, Hashable {
+    public let key: String
+    public let name: String
+    public let addresses: [String]
+
+    public init(key: String, name: String, addresses: [String]) {
+      self.key = key
+      self.name = name
+      self.addresses = Array(addresses.prefix(3))
+    }
+
+    /// Nil when `addresses` isn't a JSON array of strings.
+    init?(_ row: Row) {
+      guard let addresses = try? JSONDecoder().decode([String].self, from: Data(row.addresses.utf8)) else { return nil }
+      self.init(key: row.key, name: row.name, addresses: addresses)
+    }
+
+    /// A row as D1 gives it, with `addresses` still JSON text.
+    struct Row: Decodable {
+      let key: String
+      let name: String
+      let addresses: String
+    }
+  }
 }
 
 /// A message one device left in the mailbox for another, both named by their device keys.
@@ -67,17 +140,15 @@ public struct Signal: Decodable, Sendable {
   }
 }
 
-/// A signal's body (v1.md section 11), one JSON object whose `type` says which. Every signal of one connection attempt
-/// carries its `attempt`.
+/// A signal's body (v1.md section 11), one JSON object whose `type` says which. Both carry the same fields.
 public enum SignalBody: Sendable, Equatable {
   /// From a client, opening an attempt.
-  case offer(Offer)
+  case offer(Ice)
   /// From the host, to the offer.
-  case answer(Answer)
-  /// From either end, more candidates for an attempt under way.
-  case candidates(Candidates)
+  case answer(Ice)
 
-  public struct Offer: Codable, Sendable, Equatable {
+  /// One end's side of an attempt: the attempt it belongs to, the end's ICE credentials, and all its candidates.
+  public struct Ice: Codable, Sendable, Equatable {
     public let attempt: String
     public let ufrag: String
     public let pwd: String
@@ -91,54 +162,6 @@ public enum SignalBody: Sendable, Equatable {
     }
   }
 
-  public struct Answer: Codable, Sendable, Equatable {
-    public let attempt: String
-    public let ufrag: String
-    public let pwd: String
-    public let candidates: [String]
-    public let iceServers: [IceServer]
-
-    public init(attempt: String, ufrag: String, pwd: String, candidates: [String], iceServers: [IceServer]) {
-      self.attempt = attempt
-      self.ufrag = ufrag
-      self.pwd = pwd
-      self.candidates = candidates
-      self.iceServers = iceServers
-    }
-  }
-
-  public struct Candidates: Codable, Sendable, Equatable {
-    public let attempt: String
-    public let candidates: [String]
-
-    public init(attempt: String, candidates: [String]) {
-      self.attempt = attempt
-      self.candidates = candidates
-    }
-  }
-
-  /// A STUN or TURN server the host lets the client use for one attempt, in WebRTC's `RTCIceServer` form. A STUN server
-  /// takes no sign-in, so Cloudflare gives it neither `username` nor `credential`, and neither is sent for it.
-  public struct IceServer: Codable, Sendable, Equatable {
-    public let urls: [String]
-    public let username: String?
-    public let credential: String?
-
-    public init(urls: [String], username: String?, credential: String?) {
-      self.urls = urls
-      self.username = username
-      self.credential = credential
-    }
-  }
-
-  public var attempt: String {
-    switch self {
-    case .offer(let offer): offer.attempt
-    case .answer(let answer): answer.attempt
-    case .candidates(let candidates): candidates.attempt
-    }
-  }
-
   /// A new attempt's id: 16 random bytes as lowercase hex.
   public static func newAttempt() -> String {
     var generator = SystemRandomNumberGenerator()
@@ -148,7 +171,7 @@ public enum SignalBody: Sendable, Equatable {
 
 extension SignalBody: Codable {
   private enum Kind: String, Codable {
-    case offer, answer, candidates
+    case offer, answer
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -157,25 +180,22 @@ extension SignalBody: Codable {
 
   // The fields sit beside `type` in the same object, so each case's struct reads and writes the whole of it.
   public init(from decoder: Decoder) throws {
+    let ice = try Ice(from: decoder)
     switch try decoder.container(keyedBy: CodingKeys.self).decode(Kind.self, forKey: .type) {
-    case .offer: self = .offer(try Offer(from: decoder))
-    case .answer: self = .answer(try Answer(from: decoder))
-    case .candidates: self = .candidates(try Candidates(from: decoder))
+    case .offer: self = .offer(ice)
+    case .answer: self = .answer(ice)
     }
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     switch self {
-    case .offer(let offer):
+    case .offer(let ice):
       try container.encode(Kind.offer, forKey: .type)
-      try offer.encode(to: encoder)
-    case .answer(let answer):
+      try ice.encode(to: encoder)
+    case .answer(let ice):
       try container.encode(Kind.answer, forKey: .type)
-      try answer.encode(to: encoder)
-    case .candidates(let candidates):
-      try container.encode(Kind.candidates, forKey: .type)
-      try candidates.encode(to: encoder)
+      try ice.encode(to: encoder)
     }
   }
 }

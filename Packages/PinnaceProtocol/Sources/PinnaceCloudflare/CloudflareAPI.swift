@@ -168,10 +168,18 @@ public struct CloudflareAPI: Sendable {
 public struct IceServers: Decodable, Sendable {
   public let iceServers: [Server]
 
-  public struct Server: Decodable, Sendable {
+  /// One STUN or TURN server in WebRTC's `RTCIceServer` form, as a Mac lists them in the mailbox too (v1.md section
+  /// 11). A STUN server takes no sign-in, so it has neither `username` nor `credential`, and neither is written for it.
+  public struct Server: Codable, Sendable, Equatable {
     public let urls: [String]
     public let username: String?
     public let credential: String?
+
+    public init(urls: [String], username: String?, credential: String?) {
+      self.urls = urls
+      self.username = username
+      self.credential = credential
+    }
   }
 
   /// Credentials lasting `ttl`, for `key`, whose secret is needed.

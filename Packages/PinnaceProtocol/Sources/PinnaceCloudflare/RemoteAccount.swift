@@ -26,8 +26,8 @@ public struct RemoteAccount: Codable, Sendable {
   public static func setUp(api: CloudflareAPI, deviceKey: String) async throws -> RemoteAccount {
     guard let account = try await api.accounts().first else { throw CloudflareError.noAccount }
     let database = try await api.database(named: Mailbox.databaseName, in: account)
+    // Its tables come with the Mac's `Mailbox.register(_:api:)`, which starting remote access does.
     let mailbox = if let database { database } else { try await api.createDatabase(named: Mailbox.databaseName, in: account) }
-    let _: [Mailbox.NoRow] = try await api.query(Mailbox.schema, in: mailbox, of: account)
     // A TURN key's secret comes only with the request that makes it, so a Mac that lost it makes its key again.
     let name = turnKeyName(deviceKey: deviceKey)
     for key in try await api.turnKeys(in: account) where key.name == name {
@@ -38,10 +38,11 @@ public struct RemoteAccount: Codable, Sendable {
     return RemoteAccount(account: account, database: mailbox, turnKey: TurnKey(uid: key.uid, name: key.name, secret: secret))
   }
 
-  /// Takes away this Mac's TURN key, and the mailbox too when `deletingDatabase`, which every device of the account
-  /// shares.
-  public func tearDown(api: CloudflareAPI, deletingDatabase: Bool) async throws {
+  /// Takes away this Mac's TURN key and its row in the mailbox, or the whole mailbox when `deletingDatabase`, which
+  /// every device of the account shares.
+  public func tearDown(api: CloudflareAPI, deviceKey: String, deletingDatabase: Bool) async throws {
     try await api.deleteTurnKey(turnKey.uid, in: account)
-    if deletingDatabase { try await api.deleteDatabase(database, in: account) }
+    if deletingDatabase { return try await api.deleteDatabase(database, in: account) }
+    try await mailbox.unregister(deviceKey, api: api)
   }
 }
