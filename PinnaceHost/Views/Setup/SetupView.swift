@@ -132,6 +132,12 @@ struct SetupView: View {
         .font(.callout)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
+      SetupSection(
+        title: "可选",
+        footer: "安装后，Mac 上的应用可以把 iPhone 当作「Pinnace 摄像头」使用；只有它们在使用时，iPhone 才会开启摄像头。"
+      ) {
+        CameraExtensionRow(camera: model.camera)
+      }
     }
   }
 

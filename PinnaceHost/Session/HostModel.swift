@@ -60,7 +60,8 @@ final class HostModel {
   private var relayServer: RelayServer?
   /// Connecting from afar through Cloudflare; nil without this Mac's key or a Cloudflare OAuth client in the build.
   @ObservationIgnored private(set) var remote: RemoteAccess?
-  @ObservationIgnored private let camera = CameraExtension()
+  /// Optional; installed from the setup window.
+  @ObservationIgnored let camera = CameraExtension()
 
   init() {
     trust = DeviceIdentity.load(tag: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
@@ -83,7 +84,6 @@ final class HostModel {
     )
     // Accessibility and Screen Recording are asked for in the setup window, not here.
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
-    camera.activate()
     relayFailure = trust == nil ? "无法在钥匙串中读取或创建这台 Mac 的密钥" : nil
     if let trust { startRelay(trust: trust) }
     remote = trust.flatMap { trust in
