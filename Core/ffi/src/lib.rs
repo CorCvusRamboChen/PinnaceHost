@@ -19,11 +19,12 @@ use tokio::sync::{Mutex, oneshot, watch};
 /// Where the core's sockets, timers and tasks live. The apps poll this crate's futures on their own executors' threads,
 /// which tokio knows nothing of, so `on_runtime` enters it around every poll.
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_name("pinnace-core")
-        .build()
-        .expect("a tokio runtime")
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    // The phone runs one stream, which two threads keep up with; one per core would be six, competing with decoding
+    // and the interface for the performance cores.
+    #[cfg(target_os = "ios")]
+    builder.worker_threads(2);
+    builder.enable_all().thread_name("pinnace-core").build().expect("a tokio runtime")
 });
 
 async fn on_runtime<F: Future>(future: F) -> F::Output {
