@@ -7,12 +7,14 @@ import SwiftUI
 struct HostPanel: View {
   let model: HostModel
   let permissions: HostPermissions
+  let updater: HostUpdater
   @State private var showsCloudflare = false
   @Environment(\.openWindow) private var openWindow
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       header
+      updateRow
       if !permissions.allGranted {
         PanelRow(symbol: "exclamationmark.triangle.fill", tint: .orange, title: "还差 \(permissions.missingCount) 项权限") { _ in
           Button("去授权") { showSetup() }
@@ -49,6 +51,34 @@ struct HostPanel: View {
     .padding(.vertical, 12)
     .frame(width: 320)
     .task { await permissions.watch() }
+  }
+
+  @ViewBuilder private var updateRow: some View {
+    switch updater.phase {
+    case .idle:
+      EmptyView()
+    case .checking:
+      PanelRow(symbol: "arrow.trianglehead.2.clockwise", title: "正在检查更新…") { _ in
+        ProgressView().controlSize(.small)
+      }
+    case .upToDate:
+      PanelRow(symbol: "checkmark.circle.fill", tint: .green, title: "已是最新版本", detail: "v\(updater.currentVersion)")
+    case .available(let release):
+      PanelRow(
+        symbol: "arrow.down.circle.fill", tint: .accentColor,
+        title: "发现新版本 \(release.version)", detail: "当前 v\(updater.currentVersion)"
+      ) { _ in
+        Button("更新") { updater.install(release) }
+      }
+    case .updating(let version):
+      PanelRow(symbol: "arrow.down.circle", title: "正在更新到 \(version)…", detail: "校验完成后自动重启") { _ in
+        ProgressView().controlSize(.small)
+      }
+    case .failed(let message):
+      PanelRow(symbol: "exclamationmark.circle.fill", tint: .orange, title: "更新失败", detail: message) { _ in
+        Button("重试") { updater.checkNow() }
+      }
+    }
   }
 
   private var header: some View {
@@ -158,13 +188,18 @@ struct HostPanel: View {
   private var footer: some View {
     HStack {
       Menu("更多", systemImage: "ellipsis.circle") {
+        Button("检查更新…") { updater.checkNow() }
         Button("设置向导…") { showSetup() }
+        Divider()
         Toggle("登录时打开", isOn: Binding(get: { permissions.launchesAtLogin }, set: permissions.setLaunchesAtLogin))
       }
       .menuStyle(.borderlessButton)
       .menuIndicator(.hidden)
       .fixedSize()
       Spacer()
+      Text("v\(updater.currentVersion)")
+        .font(.caption)
+        .foregroundStyle(.tertiary)
       Button("退出") { NSApp.terminate(nil) }
         .buttonStyle(.borderless)
     }

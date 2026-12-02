@@ -13,13 +13,14 @@ enum Main {
 struct PinnaceHostApp: App {
   @State private var model = HostModel()
   @State private var permissions = HostPermissions()
+  @State private var updater = HostUpdater()
   @NSApplicationDelegateAdaptor private var delegate: HostAppDelegate
   @AppStorage(SetupView.finishedKey) private var setupFinished = false
   @AppStorage(SetupView.resumesKey) private var setupResumes = false
 
   var body: some Scene {
     MenuBarExtra("Pinnace", image: "MenuBarIcon") {
-      HostPanel(model: model, permissions: permissions)
+      HostPanel(model: model, permissions: permissions, updater: updater)
     }
     .menuBarExtraStyle(.window)
 

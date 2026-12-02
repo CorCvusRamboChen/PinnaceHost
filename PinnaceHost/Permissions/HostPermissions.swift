@@ -93,11 +93,14 @@ final class HostPermissions {
     NSApp.terminate(nil)
   }
 
-  /// Opens the app again half a second after this process quits.
+  /// Opens the app again once this process finishes quitting.
   static func reopenAfterQuit() {
     let process = Process()
     process.executableURL = URL(filePath: "/bin/sh")
-    process.arguments = ["-c", "sleep 0.5; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
+    process.arguments = [
+      "-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; /usr/bin/open -n \"$2\"",
+      "sh", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundlePath,
+    ]
     try? process.run()
   }
 

@@ -12,7 +12,7 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 Core/ffi/build-apple.sh
 # macOS replaces an activated camera extension only with one of another version, so each install gets its own.
 # Provisioning updates let Xcode add the system extension capability to the app's profile.
-set -- -project PinnaceHost.xcodeproj -scheme PinnaceHost -configuration Debug -destination 'platform=macOS' \
+set -- -project PinnaceHost.xcodeproj -scheme PinnaceHost -configuration Debug -destination 'platform=macOS,arch=arm64' \
   -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$(date +%s)"
 xcodebuild "$@" -quiet build
 products=$(xcodebuild "$@" -showBuildSettings 2>/dev/null | sed -n 's/^[[:space:]]*BUILT_PRODUCTS_DIR = //p' | head -n 1)
@@ -22,5 +22,5 @@ if pkill -x PinnaceHost; then
 fi
 rm -rf /Applications/PinnaceHost.app
 ditto "$products/PinnaceHost.app" /Applications/PinnaceHost.app
-open /Applications/PinnaceHost.app
+open -n /Applications/PinnaceHost.app
 echo "Installed and opened /Applications/PinnaceHost.app."
