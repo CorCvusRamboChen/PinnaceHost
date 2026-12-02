@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use quinn::crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig};
@@ -17,7 +17,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::{
-    Carrier, Connection, Error, Link, QUEUE, READ_AHEAD, Sender, Tasks, client_preamble, host_preamble, read_frames,
+    Carrier, Connection, Error, Link, QUEUE, READ_AHEAD, Received, Sender, Tasks, client_preamble, host_preamble, read_frames,
     take_in,
 };
 use crate::input::pointer_buttons;
@@ -274,7 +274,7 @@ impl Route {
 async fn read_control(
     recv: RecvStream,
     sender: Sender,
-    frames: mpsc::Sender<Result<Frame, Error>>,
+    frames: mpsc::Sender<Received>,
     connection: quinn::Connection,
 ) {
     let error = read_frames(recv, &sender, &frames).await;
@@ -295,7 +295,7 @@ async fn write_pongs(sender: Sender, mut pongs: watch::Receiver<Option<Frame>>) 
 }
 
 /// Reports `error` and, for a protocol error, closes the connection: the reader closes (section 4).
-async fn fail(connection: &quinn::Connection, frames: &mpsc::Sender<Result<Frame, Error>>, error: Error) {
+async fn fail(connection: &quinn::Connection, frames: &mpsc::Sender<Received>, error: Error) {
     if error.is_protocol_error() {
         connection.close(VarInt::from_u32(PROTOCOL_ERROR), b"protocol error");
     }
@@ -303,7 +303,7 @@ async fn fail(connection: &quinn::Connection, frames: &mpsc::Sender<Result<Frame
 }
 
 /// Reads the peer's video streams, each as it comes, and passes the packets on in `sequence` order.
-async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Result<Frame, Error>>, link: Arc<Link>) {
+async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Received>, link: Arc<Link>) {
     let mut readers = JoinSet::new();
     let mut order = VideoOrder::default();
     loop {
@@ -318,7 +318,7 @@ async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Result<
             Some(read) = readers.join_next() => read,
         };
         let ready = match read {
-            Ok(Some(Ok(frame))) => order.take(frame),
+            Ok(Some(Ok((frame, took)))) => order.take(frame, took),
             Ok(Some(Err(error))) => Err(error),
             // The peer reset a picture it no longer wants delivered, or the connection went away.
             Ok(None) | Err(_) => continue,
@@ -327,21 +327,24 @@ async fn read_videos(connection: quinn::Connection, frames: mpsc::Sender<Result<
             Ok(ready) => ready,
             Err(error) => return fail(&connection, &frames, Error::Wire(error)).await,
         };
-        for frame in ready {
-            if frames.send(Ok(frame)).await.is_err() {
+        for received in ready {
+            if frames.send(Ok(received)).await.is_err() {
                 return;
             }
         }
     }
 }
 
-/// One video stream's frame, or `None` if the stream was reset before it ended.
-async fn read_video(mut stream: RecvStream, link: Arc<Link>) -> Option<Result<Frame, wire::Error>> {
+/// One video stream's frame and how long it took from its first chunk to its end, or `None` if the stream was reset
+/// before it ended.
+async fn read_video(mut stream: RecvStream, link: Arc<Link>) -> Option<Result<(Frame, Duration), wire::Error>> {
     let mut decoder = FrameDecoder::new(link.peer);
+    let mut began = None;
     loop {
         match stream.read_chunk(READ_AHEAD, true).await {
             Ok(Some(chunk)) => {
                 link.received.touch();
+                began.get_or_insert_with(Instant::now);
                 decoder.push(&chunk.bytes);
                 if decoder.pending() > HEADER_LEN + MAX_PAYLOAD {
                     return Some(Err(wire::Error::Oversize { channel: Channel::Video, length: decoder.pending() }));
@@ -351,8 +354,9 @@ async fn read_video(mut stream: RecvStream, link: Arc<Link>) -> Option<Result<Fr
             Err(_) => return None,
         }
     }
+    let took = began.map_or(Duration::ZERO, |began| began.elapsed());
     Some(decoder.only_frame().and_then(|frame| match frame.channel {
-        Channel::Video => Ok(frame),
+        Channel::Video => Ok((frame, took)),
         other => Err(wire::Error::UnexpectedChannel(other)),
     }))
 }
@@ -363,15 +367,17 @@ async fn read_video(mut stream: RecvStream, link: Arc<Link>) -> Option<Result<Fr
 struct VideoOrder {
     /// The sequence of the picture to hand on next.
     next: u32,
-    /// Pictures that finished before one sent ahead of them.
-    held: HashMap<u32, Frame>,
+    /// Pictures that finished before one sent ahead of them, and how many bytes they hold.
+    held: HashMap<u32, (Frame, Duration)>,
+    held_bytes: usize,
 }
 
 impl VideoOrder {
     /// Takes a packet that finished, and gives the packets that can be handed on now, in order. A keyframe ahead of
     /// the picture awaited is handed on at once: its sender reset the streams of the pictures before it, which will
-    /// never finish, and nothing before a keyframe is of use after it.
-    fn take(&mut self, frame: Frame) -> Result<Vec<Frame>, wire::Error> {
+    /// never finish, and nothing before a keyframe is of use after it. A peer whose pictures wait for one that never
+    /// comes, and no keyframe after it, would have them held without end, so they may hold one packet's worth at most.
+    fn take(&mut self, frame: Frame, took: Duration) -> Result<Vec<(Frame, Duration)>, wire::Error> {
         let (keyframe, sequence) =
             keyframe_and_sequence(&frame.payload).ok_or(wire::Error::Malformed(Channel::Video))?;
         if sequence != self.next {
@@ -380,14 +386,20 @@ impl VideoOrder {
                 return Ok(Vec::new());
             }
             if !keyframe {
-                self.held.insert(sequence, frame);
+                self.held_bytes += frame.payload.len();
+                if self.held_bytes > MAX_PAYLOAD {
+                    return Err(wire::Error::Oversize { channel: Channel::Video, length: self.held_bytes });
+                }
+                self.held.insert(sequence, (frame, took));
                 return Ok(Vec::new());
             }
             self.held.retain(|held, _| is_newer(*held, sequence));
+            self.held_bytes = self.held.values().map(|(held, _)| held.payload.len()).sum();
         }
         self.next = sequence.wrapping_add(1);
-        let mut ready = vec![frame];
+        let mut ready = vec![(frame, took)];
         while let Some(held) = self.held.remove(&self.next) {
+            self.held_bytes -= held.0.payload.len();
             ready.push(held);
             self.next = self.next.wrapping_add(1);
         }
@@ -397,7 +409,7 @@ impl VideoOrder {
 
 /// Passes on the datagrams of the one channel the peer sends them on, in order, dropping any older than one already
 /// passed on. A datagram on any other channel is a protocol error.
-async fn read_datagrams(connection: quinn::Connection, frames: mpsc::Sender<Result<Frame, Error>>, link: Arc<Link>) {
+async fn read_datagrams(connection: quinn::Connection, frames: mpsc::Sender<Received>, link: Arc<Link>) {
     let taken = match link.peer {
         Peer::Client => Channel::Input,
         Peer::Host => Channel::Audio,
@@ -416,7 +428,7 @@ async fn read_datagrams(connection: quinn::Connection, frames: mpsc::Sender<Resu
             continue;
         }
         last = Some(datagram.sequence);
-        if frames.send(Ok(datagram.into_frame())).await.is_err() {
+        if frames.send(Ok((datagram.into_frame(), Duration::ZERO))).await.is_err() {
             return;
         }
     }
@@ -434,8 +446,8 @@ mod tests {
 
     /// The sequences `order` hands on when the picture finishes.
     fn take(order: &mut VideoOrder, keyframe: bool, sequence: u32) -> Vec<u32> {
-        let ready = order.take(picture(keyframe, sequence)).unwrap();
-        ready.iter().map(|frame| keyframe_and_sequence(&frame.payload).unwrap().1).collect()
+        let ready = order.take(picture(keyframe, sequence), Duration::ZERO).unwrap();
+        ready.iter().map(|(frame, _)| keyframe_and_sequence(&frame.payload).unwrap().1).collect()
     }
 
     #[test]
@@ -468,11 +480,25 @@ mod tests {
         assert_eq!(take(&mut order, false, 3), Vec::<u32>::new());
         assert_eq!(take(&mut order, false, 6), [6u32]);
         assert!(order.held.is_empty());
+        assert_eq!(order.held_bytes, 0);
+    }
+
+    #[test]
+    fn pictures_held_for_one_that_never_comes_may_hold_a_packets_worth() {
+        let mut order = VideoOrder::default();
+        let big = vec![0u8; MAX_PAYLOAD / 2 - 64];
+        let held = |sequence| {
+            let packet = VideoPacket::new(false, sequence, 0, &[big.as_slice()]).unwrap();
+            Frame::new(Channel::Video, packet.encode()).unwrap()
+        };
+        assert_eq!(order.take(held(1), Duration::ZERO), Ok(Vec::new()));
+        assert_eq!(order.take(held(2), Duration::ZERO), Ok(Vec::new()));
+        assert!(matches!(order.take(held(3), Duration::ZERO), Err(wire::Error::Oversize { .. })));
     }
 
     #[test]
     fn sequences_wrap() {
-        let mut order = VideoOrder { next: u32::MAX, held: HashMap::new() };
+        let mut order = VideoOrder { next: u32::MAX, ..VideoOrder::default() };
         assert_eq!(take(&mut order, false, 0), Vec::<u32>::new());
         assert_eq!(take(&mut order, false, u32::MAX), [u32::MAX, 0]);
         assert_eq!(take(&mut order, false, 1), [1u32]);
@@ -481,6 +507,6 @@ mod tests {
     #[test]
     fn a_video_frame_too_short_for_its_header_is_malformed() {
         let short = Frame::new(Channel::Video, vec![1u8; 12]).unwrap();
-        assert_eq!(VideoOrder::default().take(short), Err(wire::Error::Malformed(Channel::Video)));
+        assert_eq!(VideoOrder::default().take(short, Duration::ZERO), Err(wire::Error::Malformed(Channel::Video)));
     }
 }

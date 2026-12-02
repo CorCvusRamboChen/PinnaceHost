@@ -24,6 +24,9 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     // and the interface for the performance cores.
     #[cfg(target_os = "ios")]
     builder.worker_threads(2);
+    // The Mac's sessions are a few streams too; one thread per core would be as many as it has, for no more throughput.
+    #[cfg(target_os = "macos")]
+    builder.worker_threads(4);
     builder.enable_all().thread_name("pinnace-core").build().expect("a tokio runtime")
 });
 
@@ -108,12 +111,10 @@ pub enum PathKind {
 pub struct Frame {
     pub channel: Channel,
     pub payload: Vec<u8>,
-}
-
-impl From<wire::Frame> for Frame {
-    fn from(frame: wire::Frame) -> Self {
-        Frame { channel: frame.channel, payload: frame.payload.into() }
-    }
+    /// For a video packet received, the microseconds from its first byte to its last: how long the path took to carry
+    /// it, which with its size gives the path's capacity. Zero otherwise, and ignored by `send`.
+    #[uniffi(default = 0)]
+    pub took_us: u32,
 }
 
 /// This device's key pair and certificate. The app keeps `certificate` and `private_key` and gives them back to
@@ -213,14 +214,19 @@ impl Connection {
             let mut closed = self.closed.subscribe();
             let mut connection = self.connection.lock().await;
             let Some(open) = connection.as_mut() else { return Err(PinnaceError::Closed) };
-            let frame = tokio::select! {
-                frame = open.recv() => frame,
+            let received = tokio::select! {
+                received = open.recv_timed() => received,
                 _ = closed.wait_for(|closed| *closed) => Err(transport::Error::Closed),
             };
             if *self.closed.borrow() {
                 *connection = None;
             }
-            Ok(frame?.into())
+            let (frame, took) = received?;
+            Ok(Frame {
+                channel: frame.channel,
+                payload: frame.payload.into(),
+                took_us: u32::try_from(took.as_micros()).unwrap_or(u32::MAX),
+            })
         })
         .await
     }
@@ -244,8 +250,17 @@ impl Connection {
     pub fn close(&self) {
         self.closed.send_replace(true);
         if let Ok(mut connection) = self.connection.try_lock() {
+            // Its ICE agent closes on the runtime, and the app's thread that calls this is not one.
+            let _entered = RUNTIME.enter();
             *connection = None;
         }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let _entered = RUNTIME.enter();
+        drop(self.connection.get_mut().take());
     }
 }
 

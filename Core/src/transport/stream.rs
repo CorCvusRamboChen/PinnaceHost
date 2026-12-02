@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_rustls::{TlsAcceptor, TlsConnector, client};
 
 use super::{
-    Carrier, Connection, Error, Link, QUEUE, Route, Sender, Tasks, client_preamble, connection, host_preamble,
+    Carrier, Connection, Error, Link, QUEUE, Received, Route, Sender, Tasks, client_preamble, connection, host_preamble,
     read_frames, take_in, write_frame,
 };
 use crate::tls::{SERVER_NAME, check_alpn, peer_key};
@@ -154,7 +154,7 @@ async fn run<S>(
     writer: WriteHalf<S>,
     queues: QueueReceivers,
     sender: Sender,
-    frames: mpsc::Sender<Result<Frame, Error>>,
+    frames: mpsc::Sender<Received>,
     link: Arc<Link>,
 ) where
     S: AsyncRead + AsyncWrite + Send + 'static,

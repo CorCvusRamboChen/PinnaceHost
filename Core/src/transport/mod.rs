@@ -33,6 +33,8 @@ pub const QUIC_HEAD_START: Duration = Duration::from_millis(300);
 /// How long a `Listener` gives a client's TLS handshake and preamble (section 6, limits).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const QUEUE: usize = 64;
+/// A frame from the peer with how long it took to arrive, from its first byte to its last; zero but for video.
+type Received = Result<(Frame, Duration), Error>;
 /// The room a reader keeps in its buffer for each read.
 const READ_AHEAD: usize = 64 * 1024;
 
@@ -107,7 +109,7 @@ pub struct Connection {
     peer_key: String,
     address: SocketAddr,
     sender: Sender,
-    frames: mpsc::Receiver<Result<Frame, Error>>,
+    frames: mpsc::Receiver<Received>,
     link: Arc<Link>,
     _tasks: Tasks,
 }
@@ -168,6 +170,12 @@ impl Connection {
     /// pongs are. A video packet sent in parts comes joined, and on QUIC video comes in `sequence` order. After an
     /// error the connection is done.
     pub async fn recv(&mut self) -> Result<Frame, Error> {
+        self.recv_timed().await.map(|(frame, _)| frame)
+    }
+
+    /// `recv`, with how long a video packet took from its first byte to its last: the peer's sending time taken out
+    /// of its delay, and the link's speed.
+    pub async fn recv_timed(&mut self) -> Received {
         loop {
             let dead_after = self.link.dead_after();
             let deadline = self.link.received.last() + dead_after;
@@ -330,7 +338,7 @@ fn connection(
     peer_key: String,
     address: SocketAddr,
     sender: Sender,
-    frames: mpsc::Receiver<Result<Frame, Error>>,
+    frames: mpsc::Receiver<Received>,
     mut tasks: Tasks,
 ) -> Connection {
     tasks.handles.push(tokio::spawn(keepalive(sender.clone())));
@@ -358,33 +366,45 @@ async fn keepalive(sender: Sender) {
 }
 
 /// Reads the peer's frames off a control stream until it fails, answering pings. Returns why it stopped.
-async fn read_frames<R: AsyncRead + Unpin>(
-    mut reader: R,
-    sender: &Sender,
-    frames: &mpsc::Sender<Result<Frame, Error>>,
-) -> Error {
+async fn read_frames<R: AsyncRead + Unpin>(mut reader: R, sender: &Sender, frames: &mpsc::Sender<Received>) -> Error {
     let link = &sender.inner.link;
     let mut decoder = FrameDecoder::new(link.peer);
+    // When the first bytes came of the frame at the head of the buffer, and of the video packet being joined.
+    let mut head_began = Instant::now();
+    let mut video_began = head_began;
     loop {
+        let was_empty = decoder.pending() == 0;
         match reader.read_buf(decoder.read_buffer(READ_AHEAD)).await {
             Ok(0) => return Error::Closed,
             Ok(_) => link.received.touch(),
             Err(error) => return Error::Io(error),
         }
+        let read_at = Instant::now();
+        if was_empty {
+            head_began = read_at;
+        }
         loop {
             if link.admitted.load(Ordering::Relaxed) {
                 decoder.admit();
             }
+            let began = if decoder.joining_video() { video_began } else { head_began };
             let frame = match decoder.next_frame() {
                 Ok(Some(frame)) => frame,
-                Ok(None) => break,
+                Ok(None) => {
+                    if decoder.joining_video() {
+                        video_began = began;
+                    }
+                    break;
+                }
                 Err(error) => return Error::Wire(error),
             };
+            head_began = read_at;
             if frame.channel == Channel::Ping {
                 sender.pong(&frame);
                 continue;
             }
-            if frames.send(Ok(frame)).await.is_err() {
+            let took = if frame.channel == Channel::Video { read_at - began } else { Duration::ZERO };
+            if frames.send(Ok((frame, took))).await.is_err() {
                 return Error::Closed;
             }
         }

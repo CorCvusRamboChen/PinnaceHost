@@ -331,6 +331,11 @@ impl FrameDecoder {
         self.buffer.len()
     }
 
+    /// Whether the parts of a video packet have begun to come, and its last hasn't yet.
+    pub fn joining_video(&self) -> bool {
+        !self.parts.is_empty()
+    }
+
     /// The next frame, with a video packet sent in parts joined into one `video` frame.
     pub fn next_frame(&mut self) -> Result<Option<Frame>, Error> {
         loop {
