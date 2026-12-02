@@ -36,7 +36,9 @@ final class AudioEncoder {
       converter?.reset()
       return [Data()]
     }
-    if converter == nil {
+    // Made anew when the sound's format changes, as when the tap starts again on another output.
+    if converter?.inputFormat != pcm.format {
+      waiting.removeAll()
       converter = AVAudioConverter(from: pcm.format, to: output)
       converter?.bitRate = 128_000
       // Averaged over time, the bitrate keeps to 128 kbps while a quiet moment takes a few bytes a packet. Constant

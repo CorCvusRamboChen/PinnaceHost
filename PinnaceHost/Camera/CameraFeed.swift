@@ -138,9 +138,9 @@ nonisolated private final class CameraDecoder {
     }
     let pictures = units.filter { ($0.first! >> 1) & 0x3F < 32 }
     guard !pictures.isEmpty else { return true }
-    var sample = Data()
+    var sample = Data(capacity: pictures.reduce(0) { $0 + 4 + $1.count })
     pictures.forEach { unit in
-      sample.append(contentsOf: withUnsafeBytes(of: UInt32(unit.count).bigEndian, Array.init))
+      withUnsafeBytes(of: UInt32(unit.count).bigEndian) { sample.append(contentsOf: $0) }
       sample.append(unit)
     }
     guard let session = session ?? makeSession(), let format,

@@ -8,13 +8,20 @@ private let log = Logger.host("SystemAudioTap")
 /// The Mac's sound as it plays, read by a Core Audio process tap. While the tap is up the Mac's own output is muted, so
 /// the sound reaches the phone and not the speakers. Stopping the tap, or freeing it, sets the output back.
 ///
-/// `onBuffer` gets each buffer on `queue`, in the order the Mac played it.
+/// `onBuffer` gets each buffer on `queue`, in the order the Mac played it. The tap is read through the Mac's output, so
+/// when another becomes the default, as when AirPods go, it starts again on that one.
 final class SystemAudioTap: @unchecked Sendable {
   private let queue: DispatchQueue
   private let onBuffer: @Sendable (AVAudioPCMBuffer) -> Void
   private var tap = AudioObjectID(kAudioObjectUnknown)
   private var aggregate = AudioObjectID(kAudioObjectUnknown)
   private var procID: AudioDeviceIOProcID?
+  /// Follows the default output; nil once stopped, which a change already on `queue` then finds.
+  private var listener: AudioObjectPropertyListenerBlock?
+  private static let defaultOutput = AudioObjectPropertyAddress(
+    mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+    mElement: kAudioObjectPropertyElementMain
+  )
 
   init(queue: DispatchQueue, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) {
     self.queue = queue
@@ -26,6 +33,29 @@ final class SystemAudioTap: @unchecked Sendable {
 
   /// Creates the tap and starts reading the sound. Throws when the Mac refuses the tap.
   func start() throws {
+    try open()
+    let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+      guard let self, self.listener != nil else { return }
+      log.notice("The Mac's output changed; tapping its sound there")
+      close()
+      if (try? open()) == nil { log.error("The Mac refused the tap on its new output; its sound isn't streamed") }
+    }
+    var address = Self.defaultOutput
+    guard AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener) == noErr
+    else { return log.error("Can't follow the Mac's output; its sound stops should it change") }
+    self.listener = listener
+  }
+
+  func stop() {
+    if let listener {
+      var address = Self.defaultOutput
+      AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener)
+      self.listener = nil
+    }
+    close()
+  }
+
+  private func open() throws {
     let excluded = Self.ownProcess().map { [$0] } ?? []
     let description = CATapDescription(stereoGlobalTapButExcludeProcesses: excluded)
     description.muteBehavior = .mutedWhenTapped
@@ -61,7 +91,7 @@ final class SystemAudioTap: @unchecked Sendable {
     log.notice("Tapping the Mac's sound; its output is muted while the tap is up")
   }
 
-  func stop() {
+  private func close() {
     if let procID {
       AudioDeviceStop(aggregate, procID)
       AudioDeviceDestroyIOProcID(aggregate, procID)

@@ -101,7 +101,10 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     var delay: Int?
     var link: Int?
   }
+  /// Retries a held frame, encodes a still screen's sharper passes and writes the log, every 16 ms while any of them
+  /// has work; suspended, `isTicking` false, while the screen stays still, and woken by the next frame.
   private var timer: DispatchSourceTimer?
+  private var isTicking = false
 
   public init(
     displayID: CGDirectDisplayID,
@@ -175,14 +178,16 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       let timer = DispatchSource.makeTimerSource(queue: queue)
       timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16))
       timer.setEventHandler { [weak self] in self?.tick() }
-      timer.resume()
       self.timer = timer
+      wake()
     }
     log.info("Capturing display \(self.displayID) at \(self.geometry.width)x\(self.geometry.height)")
   }
 
   public func stop() {
     isStopped = true
+    // A suspended source can't be let go of.
+    wake()
     timer?.cancel()
     timer = nil
     stream?.stopCapture { _ in }
@@ -204,8 +209,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     reconfigure()
   }
 
+  /// On a still screen, which captures nothing new, the last frame goes again as the keyframe.
   public func requestKeyframe() {
     needsKeyframe = true
+    pending = pending ?? last?.frame
+    wake()
   }
 
   /// Follows `bitrate`, the new most the phone allows: down to it at once, or up from where the bitrate is, or
@@ -295,6 +303,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       if pending != nil { second.skipped[held, default: 0] += 1 }
       pending = frame
       encodePending()
+      wake()
     default:
       break
     }
@@ -325,12 +334,24 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       sent = (now, 0)
     }
     // A still screen gets sharper passes, one only when fitting content, whose quality floor leaves little to gain.
-    if pending == nil, let last, last.passes < (fitsContent ? 1 : 3), now - last.time > .milliseconds(200) {
+    let passes = fitsContent ? 1 : 3
+    if pending == nil, let last, last.passes < passes, now - last.time > .milliseconds(200) {
       self.last?.passes += 1
       self.last?.time = .now
       pending = last.frame
     }
     encodePending()
+    guard pending == nil, (last?.passes ?? passes) >= passes, second.frames == 0, second.skipped.isEmpty else { return }
+    isTicking = false
+    timer?.suspend()
+  }
+
+  private func wake() {
+    guard !isTicking, let timer else { return }
+    isTicking = true
+    // The second the log measures starts again; the time asleep sent nothing.
+    sent = (.now, 0)
+    timer.resume()
   }
 
   /// Encodes the newest frame unless the network is behind: then frames are skipped, never queued, so what the phone

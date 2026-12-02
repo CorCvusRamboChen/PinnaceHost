@@ -577,7 +577,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
         enqueue(Frame(channel: .video, payload: data), kind: .video)
       },
       onQuality: { [weak self] in self?.sendControl(.quality($0)) },
-      backlog: { [weak self] in self?.pendingVideoBytes ?? 0 }
+      // The core takes a picture on at once and writes it in the background, so most of the backlog is its own.
+      backlog: { [weak self] in self.map { $0.pendingVideoBytes + Int($0.connection.videoBacklog()) } ?? 0 }
     )
     self.streamer = streamer
     askForCamera()

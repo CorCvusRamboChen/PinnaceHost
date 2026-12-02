@@ -27,7 +27,7 @@ extension VideoPacket {
       }
     }
     self.init(
-      keyframe: keyframe, sequence: 0, sentAt: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000, nalUnits: nalUnits + data
+      keyframe: keyframe, sequence: 0, sentAt: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000, nalUnits: nalUnits.isEmpty ? data : nalUnits + data
     )
   }
 }
