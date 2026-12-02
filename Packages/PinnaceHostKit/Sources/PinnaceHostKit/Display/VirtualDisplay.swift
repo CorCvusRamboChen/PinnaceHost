@@ -9,7 +9,8 @@ import PinnaceProtocol
 
 private let log = Logger.host("VirtualDisplay")
 
-/// A HiDPI display that exists only for the phone, made with CoreGraphics' private virtual display API.
+/// A display that exists only for the phone, HiDPI where macOS allows it, made with CoreGraphics' private virtual
+/// display API.
 ///
 /// It goes away when this object does, except while the Mac's own displays sleep: WindowServer then puts off removing
 /// it until they wake. So the host keeps them awake until it lets its last display go.
@@ -62,7 +63,18 @@ public final class VirtualDisplay {
     await apply(width: geometry.width / 2 + 1, height: geometry.height / 2)
     menuBarHeight = await measureMenuBar()
     await resize(to: geometry)
+    // Some Macs, virtual machines among them, never give a virtual display its HiDPI mode, only a 1x one with twice the
+    // points, which shows Mac apps at half their size. The display then takes a 1x mode at the same points.
+    if let mode = CGDisplayCopyDisplayMode(id), mode.pixelWidth == mode.width {
+      log.notice("Display \(self.id) has no HiDPI mode; one pixel to a point")
+      pixelsPerPoint = 1
+      await resize(to: geometry)
+    }
   }
+
+  /// Two when macOS gives the display its HiDPI mode, one when it doesn't. The display has the same points either way,
+  /// and the stream the same pixels, scaled up from a 1x display.
+  private var pixelsPerPoint = 2
 
   /// How many displays ColorSync keeps registered that aren't connected. Each one slows every app coming forward after
   /// a display change (see `init`); other tools that make virtual displays with new serials each time add them, and
@@ -101,8 +113,7 @@ public final class VirtualDisplay {
     return CGRect(x: bounds.minX, y: bounds.minY + menuBar, width: bounds.width, height: bounds.height - menuBar - strip)
   }
 
-  /// Gives the display a new size, at the phone's own scale, HiDPI's two of its pixels to a point, and returns once it
-  /// has it.
+  /// Gives the display a new size, a point for each two of the phone's pixels, and returns once it has it.
   public func resize(to geometry: DisplaySize) async {
     self.geometry = geometry
     pointScale = 1
@@ -119,8 +130,9 @@ public final class VirtualDisplay {
     let width = Double(geometry.width / 2)
     let height = Double(geometry.height / 2)
     let chrome = menuBarHeight + Self.dockStrip
-    // The descriptor allows 4096 pixels a side, 2048 points, menu bar and strip included.
-    let scale = min(max(size.width / width, size.height / height, 1), 2048 / width, (2048 - Double(chrome)) / height)
+    // The descriptor allows 4096 pixels a side, menu bar and strip included.
+    let most = Double(4096 / pixelsPerPoint)
+    let scale = min(max(size.width / width, size.height / height, 1), most / width, (most - Double(chrome)) / height)
     guard scale != pointScale else { return false }
     pointScale = scale
     await apply(width: Int((width * scale).rounded(.up)), height: Int((height * scale).rounded(.up)) + chrome)
@@ -131,10 +143,10 @@ public final class VirtualDisplay {
   /// highlights brighter than white on it; 0 is SDR. Found by trying: the private API names neither.
   private static let perceptualQuantizer: UInt32 = 1
 
-  /// Gives the display one HiDPI mode `width` by `height` points, and returns once it has it.
+  /// Gives the display one mode `width` by `height` points, `pixelsPerPoint` pixels to each, and returns once it has it.
   private func apply(width: Int, height: Int) async {
     let settings = CGVirtualDisplaySettings()
-    settings.hiDPI = 1
+    settings.hiDPI = pixelsPerPoint == 2 ? 1 : 0
     settings.modes = [
       CGVirtualDisplayMode(
         width: UInt(width), height: UInt(height), refreshRate: 60,
@@ -142,7 +154,7 @@ public final class VirtualDisplay {
       )
     ]
     display.apply(settings)
-    await settle { $0.width == width * 2 && $0.height == height * 2 }
+    await settle { $0.width == width * pixelsPerPoint && $0.height == height * pixelsPerPoint }
   }
 
   /// Waits up to two seconds for the display's mode to match.
