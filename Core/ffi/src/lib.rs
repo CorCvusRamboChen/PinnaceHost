@@ -516,6 +516,25 @@ impl Listener {
     }
 }
 
+/// Connects to `host_key` over the ICE path cached from an earlier connection, evicting it if it no longer answers.
+#[uniffi::export]
+pub async fn connect_cached(identity: Arc<Identity>, host_key: String) -> Result<Arc<Connection>, PinnaceError> {
+    let config = Arc::new(
+        tls::client_config(&identity.0, AcceptedKeys::only([host_key.as_str()]))
+            .map_err(|error| PinnaceError::Identity(error.to_string()))?,
+    );
+    on_runtime(async move {
+        transport::connect_cached(&host_key, config)
+            .await
+            .map(Connection::new)
+            .map_err(|error| match error {
+                transport::Error::Closed => PinnaceError::Network("没有可连接的地址".into()),
+                other => other.into(),
+            })
+    })
+    .await
+}
+
 /// Connects to the host at `host` (a name or an address) and `port` by both carriers, keeping the first that finishes
 /// its handshake, QUIC if both do. Only a host whose key is `host_key` gets through; any does when it is nil, as while
 /// pairing. A name with several addresses is tried an address at a time.

@@ -215,7 +215,7 @@ final class RemoteAccess {
         log.error("Polling the mailbox failed: \(error.localizedDescription)")
         failure = "检查连接请求失败：\(error.localizedDescription)"
       }
-      try? await Task.sleep(for: hasSessions() ? .seconds(30) : .seconds(2))
+      try? await Task.sleep(for: hasSessions() ? .seconds(3) : .seconds(1))
     }
   }
 

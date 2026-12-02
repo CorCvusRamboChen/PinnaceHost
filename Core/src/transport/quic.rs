@@ -62,15 +62,14 @@ pub(super) async fn handshake(address: SocketAddr, config: Arc<rustls::ClientCon
 
 /// The handshake over an endpoint the caller made, such as one on an ICE path.
 pub(super) async fn handshake_on(
-    mut endpoint: quinn::Endpoint,
+    endpoint: quinn::Endpoint,
     address: SocketAddr,
     config: Arc<rustls::ClientConfig>,
 ) -> Result<Handshake, Error> {
     let crypto = QuicClientConfig::try_from(config).map_err(|error| Error::QuicConfig(error.to_string()))?;
     let mut client = quinn::ClientConfig::new(Arc::new(crypto));
     client.transport_config(transport(Peer::Host));
-    endpoint.set_default_client_config(client);
-    let connection = endpoint.connect(address, SERVER_NAME)?.await?;
+    let connection = endpoint.connect_with(client, address, SERVER_NAME)?.await?;
     let key = verified_key(&connection)?;
     Ok(Handshake { endpoint, connection, key })
 }

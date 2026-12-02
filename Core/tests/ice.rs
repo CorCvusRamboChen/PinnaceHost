@@ -48,7 +48,7 @@ async fn ice_selects_a_loopback_pair_and_quic_runs_over_it() {
     listener.answerer().answer(host_agent, client_credentials.0, client_credentials.1);
     let (accepted, connected) = tokio::join!(
         listener.accept(),
-        client_agent.dial(host_credentials.0, host_credentials.1, client_side)
+        client_agent.dial(host_credentials.0, host_credentials.1, client_side.clone())
     );
     let (mut accepted, mut connected) = (accepted.unwrap(), connected.unwrap());
 
@@ -62,6 +62,21 @@ async fn ice_selects_a_loopback_pair_and_quic_runs_over_it() {
     assert_eq!(accepted.recv().await.unwrap(), control(b"over ice"));
     accepted.send(control(b"back")).await.unwrap();
     assert_eq!(after_bottle(&mut connected).await, control(b"back"));
+
+    drop(connected);
+    drop(accepted);
+
+    let (reaccepted, reconnected) = tokio::join!(
+        listener.accept(),
+        pinnace_core::transport::connect_cached(host.key(), client_side)
+    );
+    let mut reaccepted = reaccepted.unwrap();
+    let mut reconnected = reconnected.unwrap();
+    assert_eq!(reconnected.path_kind(), PathKind::Lan);
+    reconnected.send(control(b"reused")).await.unwrap();
+    assert_eq!(reaccepted.recv().await.unwrap(), control(b"reused"));
+    reaccepted.send(control(b"instant")).await.unwrap();
+    assert_eq!(after_bottle(&mut reconnected).await, control(b"instant"));
 }
 
 /// Two STUN servers on loopback see the same mapping, so each side's NAT is independent and has a server-reflexive

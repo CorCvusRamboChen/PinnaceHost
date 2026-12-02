@@ -23,7 +23,7 @@ use crate::wire::{
     SESSION_PING_AFTER,
 };
 
-pub use ice::{IceAgent, IceServer, Mapping};
+pub use ice::{IceAgent, IceServer, Mapping, connect_cached};
 pub use quic::connect_quic;
 pub use stream::{accept_stream, connect_stream, connect_tcp};
 
@@ -554,7 +554,7 @@ impl Answerer {
             let result: Result<String, Error> = async {
                 let path = agent.accept(remote_ufrag, remote_pwd).await?;
                 let pair = path.pair().to_owned();
-                take_in(path.answer(server), handoff).await?;
+                path.answer(server, handoff).await?;
                 Ok(pair)
             }
             .await;
