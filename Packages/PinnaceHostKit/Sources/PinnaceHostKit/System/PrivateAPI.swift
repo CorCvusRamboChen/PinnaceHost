@@ -27,3 +27,17 @@ func CGSDefaultConnection() -> Int32
 /// Sets a property of a WindowServer connection, such as `SetsCursorInBackground`.
 @_silgen_name("CGSSetConnectionProperty")
 func CGSSetConnectionProperty(_ connection: Int32, _ target: Int32, _ key: CFString, _ value: CFTypeRef) -> Int32
+
+@_silgen_name("CoreDockGetAutoHideEnabled")
+func CoreDockGetAutoHideEnabled() -> DarwinBoolean
+
+@_silgen_name("CoreDockSetAutoHideEnabled")
+func CoreDockSetAutoHideEnabled(_ enabled: Bool)
+
+@_silgen_name("CoreDockGetOrientationAndPinning")
+func CoreDockGetOrientationAndPinning(
+  _ orientation: UnsafeMutablePointer<Int32>, _ pinning: UnsafeMutablePointer<Int32>
+)
+
+@_silgen_name("CoreDockSetOrientationAndPinning")
+func CoreDockSetOrientationAndPinning(_ orientation: Int32, _ pinning: Int32)

@@ -58,6 +58,7 @@ final class HostModel {
   private var displayAwake: IOPMAssertionID = 0
   /// Keeps the Mac off its input methods while any phone is connected: the phone types with its own.
   @ObservationIgnored private var keyboardLayout: KeyboardLayoutHold?
+  @ObservationIgnored private var dock: DockHold?
   @ObservationIgnored private var focusWatcher: FocusWatcher?
   private var relayServer: RelayServer?
   /// Connecting from afar through Cloudflare; nil without this Mac's key or a Cloudflare OAuth client in the build.
@@ -304,10 +305,13 @@ final class HostModel {
       privacyScreen.uncover()
       keyboardLayout?.release()
       keyboardLayout = nil
+      dock?.release()
+      dock = nil
       return
     }
     privacyScreen.cover(keeping: Set([stage?.id, spareDisplay?.id].compactMap { $0 }))
     if keyboardLayout == nil { keyboardLayout = KeyboardLayoutHold() }
+    if dock == nil { dock = DockHold() }
   }
 
   /// Answers the phone's requests once its session is ready.
@@ -389,8 +393,8 @@ final class HostModel {
       guard let area = stage?.area else { return }
       pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons)
     case .event(.scroll(let x, let y, let dx, let dy, let phase)):
-      guard let area = stage?.area else { return }
-      pointer.scroll(x: x, y: y, dx: dx, dy: dy, phase: phase, in: area)
+      guard let stage else { return }
+      pointer.scroll(x: x, y: y, dx: dx, dy: dy, phase: phase, on: stage)
     case .event(.magnify(let x, let y, let amount, let phase)):
       guard let area = stage?.area else { return }
       pointer.magnify(x: x, y: y, amount: amount, phase: phase, in: area)

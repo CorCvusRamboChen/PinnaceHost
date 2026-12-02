@@ -23,7 +23,7 @@ public final class VirtualDisplay {
   public let highDynamicRange: Bool
   /// Points at the bottom of the display that no window and no pointer uses and the stream leaves out. The Dock comes
   /// up on a display when the pointer reaches its bottom edge, which the pointer then can't.
-  public nonisolated static let dockStrip = 8
+  public nonisolated static let dockStrip = 32
   /// The menu bar's height in points when macOS puts one on the display, 0 when it doesn't. The display is that much
   /// taller, and its top is left out of `area` and of the stream.
   public private(set) var menuBarHeight = 0
@@ -60,7 +60,7 @@ public final class VirtualDisplay {
     self.highDynamicRange = highDynamicRange
     // The first mode a new display gets is its 1x one, however HiDPI its settings; only a later change picks the
     // HiDPI mode. So it starts a point wider and then takes its real size.
-    await apply(width: geometry.width / 2 + 1, height: geometry.height / 2)
+    await apply(width: geometry.width / 2 + 1, height: geometry.height / 2 + Self.dockStrip)
     menuBarHeight = await measureMenuBar()
     await resize(to: geometry)
     // Some Macs, virtual machines among them, never give a virtual display its HiDPI mode, only a 1x one with twice the
@@ -105,12 +105,19 @@ public final class VirtualDisplay {
   public private(set) var pointScale = 1.0
 
   /// The part of the display where windows go, in global coordinates, top-left origin, as `CGDisplayBounds` gives
-  /// them: below the menu bar and above the strip. The stream shows the same part.
+  /// them: below the menu bar and above the strip, capped to the target size while a resize settles.
   public var area: CGRect {
     let bounds = CGDisplayBounds(id)
     let menuBar = CGFloat(menuBarHeight)
-    let strip = CGFloat(Self.dockStrip)
-    return CGRect(x: bounds.minX, y: bounds.minY + menuBar, width: bounds.width, height: bounds.height - menuBar - strip)
+    return CGRect(
+      x: bounds.minX,
+      y: bounds.minY + menuBar,
+      width: min(bounds.width, (CGFloat(geometry.width / 2) * pointScale).rounded(.up)),
+      height: min(
+        bounds.height - menuBar - CGFloat(Self.dockStrip),
+        (CGFloat(geometry.height / 2) * pointScale).rounded(.up)
+      )
+    )
   }
 
   /// Gives the display a new size, a point for each two of the phone's pixels, and returns once it has it.
@@ -145,6 +152,7 @@ public final class VirtualDisplay {
 
   /// Gives the display one mode `width` by `height` points, `pixelsPerPoint` pixels to each, and returns once it has it.
   private func apply(width: Int, height: Int) async {
+    keepPointerInside()
     let settings = CGVirtualDisplaySettings()
     settings.hiDPI = pixelsPerPoint == 2 ? 1 : 0
     settings.modes = [
@@ -155,6 +163,19 @@ public final class VirtualDisplay {
     ]
     display.apply(settings)
     await settle { $0.width == width * pixelsPerPoint && $0.height == height * pixelsPerPoint }
+    keepPointerInside()
+  }
+
+  /// Pulls a pointer on this display into `area` so a shrink never clamps it onto the bottom edge and wakes the Dock.
+  private func keepPointerInside() {
+    let bounds = CGDisplayBounds(id)
+    guard let cursor = CGEvent(source: nil)?.location, bounds.contains(cursor) else { return }
+    let safe = area
+    guard !safe.contains(cursor) else { return }
+    CGWarpMouseCursorPosition(CGPoint(
+      x: min(max(cursor.x, safe.minX), safe.maxX - 1),
+      y: min(max(cursor.y, safe.minY), safe.maxY - 1)
+    ))
   }
 
   /// Waits up to two seconds for the display's mode to match.
