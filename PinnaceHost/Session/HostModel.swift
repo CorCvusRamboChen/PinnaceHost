@@ -138,6 +138,12 @@ final class HostModel {
       case .text(let element): frontApp.textChanged(in: element)
       }
     }
+    // Quitting takes the stage with it, and the windows on it would land wherever macOS puts them, the Mac left
+    // unlocked and its pointer on a display gone: the sessions end as if their phones had left.
+    HostAppDelegate.beforeQuit = { [weak self] in
+      guard let self else { return }
+      for id in viewers.keys { await endSession(id: id) }
+    }
   }
 
   /// Shows session `id` the stage, making it first, or reusing the display a session left a moment ago, and blacks the
