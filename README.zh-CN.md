@@ -34,7 +34,7 @@ Pinnace 是一款重塑触控体验的远程桌面软件，精心设计的交互
   当前的文本框。
 - **窗口与程序坞总览抽屉。** 所有窗口的实时缩略图按 app 分组，程序坞就在旁边；点一下，它就铺满你的屏幕。
 - **声音。** Mac 本机的声音在你的设备上播放。
-- **从设备解锁。** 知道登录密码的设备可以解锁一台锁屏的 Mac。
+- **从设备解锁。** 知道登录密码的设备可以解锁一台锁屏的 Mac，会话结束后 Mac 会重新锁上。
 - **隐私屏幕。** 你连接期间，Mac 自己的显示器会被遮住，坐在电脑前的人看不到会话内容。
 - **iPhone 当摄像头。** 可选的「Pinnace 摄像头」让 Mac 上的 FaceTime、Zoom 等所有摄像头 app 都能用上 iPhone 的摄像头。
 - **随处连接。** 同一网络下设备会自己找到 Mac；在外面两端直接穿透 NAT 连接，不行时退回到你自己 Cloudflare 账号里的中继。
@@ -199,6 +199,7 @@ Mac 端用到了几个 macOS 未公开的接口，因此不能沙盒化，也不
 - `_AXUIElementGetWindow`，用于判断一个辅助功能元素属于哪个窗口。
 - `TCCAccessPreflight` 和 `TCCAccessRequest`（TCC），用于录制音频权限。
 - `DFRTouchBarSimulatorCreate`（DFRFoundation），让没有 Touch Bar 的 Mac 上的 app 也会构建 Touch Bar。
+- `SACLockScreenImmediate`（login），连接时 Mac 是锁着的，会话结束后用它重新锁上。
 
 每块虚拟显示器都使用四个固定序列号之一。ColorSync 会为每个新序列号永久登记一个设备，残留几十个之后，app 切到前台时
 会卡上好几秒；`sudo swift scripts/forget-displays.swift` 可以清掉其他工具留下的残留。

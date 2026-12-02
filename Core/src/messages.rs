@@ -91,6 +91,13 @@ pub enum Request {
     CaptureFailed {
         reason: CaptureFailure,
     },
+    FetchDockMenu {
+        path: String,
+    },
+    PressDockMenuItem {
+        path: String,
+        item: Vec<u32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,6 +200,10 @@ pub enum Response {
         camera: Option<CameraWant>,
     },
     RequestCameraKeyframe {},
+    DockMenu {
+        path: String,
+        items: Vec<MenuItem>,
+    },
 }
 
 impl Request {
@@ -247,7 +258,6 @@ pub enum AuthenticationFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnlockFailure {
     WrongPassword,
-    StillLocked,
     /// Too many wrong passwords from this device: the host didn't check this one (section 6).
     TooManyAttempts,
 }
@@ -595,6 +605,8 @@ mod tests {
             Request::CaptureFailed { reason: CaptureFailure::Background },
             Request::CaptureFailed { reason: CaptureFailure::Busy },
             Request::CaptureFailed { reason: CaptureFailure::Thermal },
+            Request::FetchDockMenu { path: "/Applications/Safari.app".into() },
+            Request::PressDockMenuItem { path: "/Applications/Safari.app".into(), item: vec![7, 0] },
         ]
     }
 
@@ -701,13 +713,16 @@ mod tests {
             Response::ScreenLocked { user: MacUser { picture: None, ..user() } },
             Response::ScreenUnlocked {},
             Response::UnlockFailed { reason: UnlockFailure::WrongPassword },
-            Response::UnlockFailed { reason: UnlockFailure::StillLocked },
             Response::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
             Response::CaptureWanted {
                 camera: Some(CameraWant { width: 1280, height: 720, fps: 30, codecs: vec![VideoCodec::Hevc, VideoCodec::H264] }),
             },
             Response::CaptureWanted { camera: None },
             Response::RequestCameraKeyframe {},
+            Response::DockMenu {
+                path: "/Applications/Safari.app".into(),
+                items: vec![MenuItem { title: "Quit".into(), is_enabled: true, mark: None, shortcut: None, submenu: None }],
+            },
         ]
     }
 

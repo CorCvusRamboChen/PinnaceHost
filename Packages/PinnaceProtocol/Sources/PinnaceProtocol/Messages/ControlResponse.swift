@@ -82,6 +82,8 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   case captureWanted(camera: CameraWant?)
   /// The host couldn't decode the camera's pictures and waits for a keyframe.
   case requestCameraKeyframe
+  /// The menu of the Dock tile of the app at `path`, as a right-click opens it, answering `fetchDockMenu`.
+  case dockMenu(path: String, items: [MenuItem])
 
   /// A message's key is its case's position, and a field's its position in the case, so new ones go at the end.
   private enum CodingKeys: Int, CodingKey {
@@ -89,7 +91,7 @@ public enum ControlResponse: Codable, Hashable, Sendable {
     case authenticationFailed, sessionReady, controller, sessionFailed, display, quality, menuBar, menu, menuFailed
     case launcher, launched, launchFailed, awaitingWindow, noWindowOpened, windowClosed, closeFailed, touchBar
     case touchBarFailed, textInputFocus, textInputMoved, screenLocked, screenUnlocked, unlockFailed
-    case captureWanted, requestCameraKeyframe
+    case captureWanted, requestCameraKeyframe, dockMenu
   }
   private enum HelloCodingKeys: Int, CodingKey { case host }
   private enum PasswordRequiredCodingKeys: Int, CodingKey { case user }
@@ -116,6 +118,7 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   private enum ScreenLockedCodingKeys: Int, CodingKey { case user }
   private enum UnlockFailedCodingKeys: Int, CodingKey { case reason }
   private enum CaptureWantedCodingKeys: Int, CodingKey { case camera }
+  private enum DockMenuCodingKeys: Int, CodingKey { case path, items }
 }
 
 public enum AuthenticationFailure: Int, Codable, Hashable, Sendable {
@@ -164,8 +167,6 @@ public enum CodeRejection: Int, Codable, Hashable, Sendable {
 public enum UnlockFailure: Int, Codable, Hashable, Sendable {
   /// The password isn't the Mac's login password; nothing was typed.
   case wrongPassword
-  /// The password was typed but the screen stayed locked, as when the lock screen didn't take the keystrokes.
-  case stillLocked
   /// Too many wrong passwords from this phone: this one wasn't checked, and the phone has to wait before the next.
   case tooManyAttempts
 }

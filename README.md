@@ -39,7 +39,8 @@ build it too.
 - **Windows and Dock in one drawer.** Live thumbnails of every window, grouped by app, and the Dock beside them; tap
   one and it fills your screen.
 - **Sound.** The Mac's own audio plays on your device.
-- **Unlock from your device.** A locked Mac can be unlocked from a device that knows its login password.
+- **Unlock from your device.** A locked Mac can be unlocked from a device that knows its login password, and locks
+  again when the session ends.
 - **Privacy screen.** While you are connected, the Mac's own displays are covered, so no one at the desk sees the
   session.
 - **iPhone as a camera.** The optional "Pinnace 摄像头" camera puts your iPhone's camera in FaceTime, Zoom and every
@@ -218,6 +219,7 @@ They are declared in `Packages/PinnaceHostKit/Sources/CGVirtualDisplay` and
 - `_AXUIElementGetWindow` to tell which window an Accessibility element is.
 - `TCCAccessPreflight` and `TCCAccessRequest` (TCC) for the audio capture permission.
 - `DFRTouchBarSimulatorCreate` (DFRFoundation) so apps build their Touch Bar on Macs without one.
+- `SACLockScreenImmediate` (login) to lock the Mac again after a session that found it locked.
 
 Every virtual display uses one of four fixed serial numbers. ColorSync registers a device for good for each new
 serial, and a few dozen leftovers make apps hang for seconds when they come forward;

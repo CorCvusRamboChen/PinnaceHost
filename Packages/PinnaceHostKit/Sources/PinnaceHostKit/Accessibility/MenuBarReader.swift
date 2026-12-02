@@ -53,6 +53,8 @@ public enum MenuBarError: Error, CustomStringConvertible {
   case notTrusted
   case noMenuBar
   case itemNotFound
+  /// The app has no tile in the Dock, for its Dock menu.
+  case notInDock
   case accessibility(AXError)
 
   init(_ error: AXError) {
@@ -68,6 +70,7 @@ public enum MenuBarError: Error, CustomStringConvertible {
     case .notTrusted: "Pinnace Host 需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能"
     case .noMenuBar: "当前 App 没有菜单栏"
     case .itemNotFound: "菜单已变化，请重新打开"
+    case .notInDock: "程序坞里没有这个 App"
     case .accessibility(.cannotComplete): "App 没有响应"
     case .accessibility(let error): "读取菜单失败（AXError \(error.rawValue)）"
     }
@@ -79,7 +82,7 @@ private let maxDepth = 5
 
 extension AXUIElement {
   /// The items of the AXMenu this menu bar item or menu item opens; nil when it opens none.
-  fileprivate var menuChildren: [AXUIElement]? {
+  var menuChildren: [AXUIElement]? {
     let children = values([kAXChildrenAttribute])[kAXChildrenAttribute] as? [AXUIElement] ?? []
     let menu = children.first { $0.values([kAXRoleAttribute])[kAXRoleAttribute] as? String == kAXMenuRole }
     return menu.map { $0.values([kAXChildrenAttribute])[kAXChildrenAttribute] as? [AXUIElement] ?? [] }
@@ -87,7 +90,7 @@ extension AXUIElement {
 }
 
 /// `elements`, the items of one menu, with their submenus.
-private func menuItems(_ elements: [AXUIElement], depth: Int) -> [MenuItem] {
+func menuItems(_ elements: [AXUIElement], depth: Int) -> [MenuItem] {
   elements.map { element in
     // One round trip per item instead of one per attribute.
     let values = element.values([

@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 import IOKit.pwr_mgt
 
-/// The Mac's lock screen: whether it is up, and unlocking it. macOS has no interface to unlock it, so the password is
-/// typed into it as someone at the Mac would, the way BLEUnlock does.
+/// The Mac's lock screen: whether it is up, locking and unlocking it. macOS has no interface to unlock it, so the password
+/// is typed into it as someone at the Mac would, the way BLEUnlock does.
 public enum ScreenLock {
   /// Posted on the distributed center as the screen locks.
   public static let didLock = Notification.Name("com.apple.screenIsLocked")
@@ -14,8 +14,18 @@ public enum ScreenLock {
     (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
   }
 
-  /// Wakes the display, types `password` into the lock screen with Return, and waits for the screen to unlock;
-  /// returns whether it did. Typing needs the Accessibility permission.
+  /// Brings the lock screen up at once, as Lock Screen in the Apple menu does. Nor is there an interface for this:
+  /// `SACLockScreenImmediate` in the private login.framework is what that menu item calls.
+  public static func lock() {
+    guard let login = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/A/login", RTLD_NOW),
+      let symbol = dlsym(login, "SACLockScreenImmediate")
+    else { return }
+    _ = unsafeBitCast(symbol, to: (@convention(c) () -> Int32).self)()
+  }
+
+  /// Wakes the display and types `password` into the lock screen with Return; returns whether the screen was unlocked
+  /// already, so nothing was typed. The lock screen takes its time to check the password and fade out, more on a busy
+  /// or just woken Mac, and `didUnlock` says when it has. Typing needs the Accessibility permission.
   public static func unlock(typing password: String) async -> Bool {
     guard isLocked else { return true }
     var activity: IOPMAssertionID = 0
@@ -41,11 +51,6 @@ public enum ScreenLock {
       }
     }
     [true, false].forEach { CGEvent(keyboardEventSource: source, virtualKey: 0x24, keyDown: $0)?.post(tap: .cghidEventTap) }
-    // The lock screen takes a moment to check the password and fade out.
-    for _ in 0..<30 {
-      try? await Task.sleep(for: .milliseconds(100))
-      if !isLocked { return true }
-    }
     return false
   }
 }

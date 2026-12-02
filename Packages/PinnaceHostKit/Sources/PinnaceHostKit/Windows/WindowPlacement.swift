@@ -29,7 +29,7 @@ public enum LaunchError: Error, CustomStringConvertible {
     case .notTrusted: "Pinnace Host 需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能"
     case .displayNotFound(let name): "Mac 上找不到名为「\(name)」的显示器"
     case .openFailed(let reason): "无法打开 App：\(reason)"
-    case .noWindow: "App 没有打开窗口"
+    case .noWindow: "App 没有可用窗口，可能是后台或状态栏应用"
     case .windowNotFound: "窗口已关闭"
     case .windowUnreachable: "够不到这个窗口：它可能在 Mac 的另一个桌面或全屏空间里"
     case .notResponding(let code): "App 没有响应辅助功能（\(code)）"

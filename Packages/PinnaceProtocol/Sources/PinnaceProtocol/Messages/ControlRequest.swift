@@ -76,13 +76,19 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   case captureState(camera: CameraState?)
   /// The phone can't send what `captureWanted` asks for.
   case captureFailed(reason: CaptureFailure)
+  /// Asks for the menu of the Dock tile of the app at `path`, a `LauncherApp`'s, as a right-click opens it. Answered
+  /// with `dockMenu`, or `menuFailed`.
+  case fetchDockMenu(path: String)
+  /// Chooses the item at index path `item` of that menu (see `MenuItem`) as if clicked. Answered only when it fails,
+  /// with `menuFailed`; a window it brings forward comes to the session's display as with `awaitingWindow`.
+  case pressDockMenuItem(path: String, item: [Int])
 
   /// A message's key is its case's position, and a field's its position in the case, so new ones go at the end.
   private enum CodingKeys: Int, CodingKey {
     case requestCode, passkeyCommit, passkeyReveal, authenticate, requestPairing, fetchPreview, beginSession, takeControl
     case resizeDisplay, requestKeyframe, setMaxBitrate, setFitsContent, text, leaveTextInput, fetchMenuBar, fetchMenu
     case pressMenuItem, fetchTouchBar, pressTouchBarItem, fetchLauncher, openApp, showWindow, closeWindow, unlock
-    case setAudio, captureState, captureFailed
+    case setAudio, captureState, captureFailed, fetchDockMenu, pressDockMenuItem
   }
   private enum RequestCodeCodingKeys: Int, CodingKey { case deviceName }
   private enum PasskeyCommitCodingKeys: Int, CodingKey { case round, commitment }
@@ -104,6 +110,8 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   private enum SetAudioCodingKeys: Int, CodingKey { case on }
   private enum CaptureStateCodingKeys: Int, CodingKey { case camera }
   private enum CaptureFailedCodingKeys: Int, CodingKey { case reason }
+  private enum FetchDockMenuCodingKeys: Int, CodingKey { case path }
+  private enum PressDockMenuItemCodingKeys: Int, CodingKey { case path, item }
 
   /// The phases this request may be sent in. A request outside them is a protocol violation.
   public var phases: Set<RelayPhase> {
@@ -114,7 +122,8 @@ public enum ControlRequest: Codable, Hashable, Sendable {
     case .fetchPreview: [.admitted, .session]
     case .takeControl, .resizeDisplay, .requestKeyframe, .setMaxBitrate, .setFitsContent, .text, .leaveTextInput,
       .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .pressTouchBarItem, .fetchLauncher, .openApp,
-      .showWindow, .closeWindow, .unlock, .setAudio, .captureState, .captureFailed: [.session]
+      .showWindow, .closeWindow, .unlock, .setAudio, .captureState, .captureFailed,
+      .fetchDockMenu, .pressDockMenuItem: [.session]
     }
   }
 }

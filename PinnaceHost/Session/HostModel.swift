@@ -50,6 +50,8 @@ final class HostModel {
   private var spareRelease: Task<Void, Never>?
   /// Where the Mac's pointer was when the first session began, for it to go back to when the last one ends.
   private var pointerHome: CGPoint?
+  /// Whether the screen was locked when the first session began, so it is locked again when the last one ends.
+  private var relocks = false
   /// Keeps the Mac's displays awake while any phone is connected, a sleeping Mac drawing nothing to capture, and until
   /// the spare display is gone, since WindowServer puts off taking a display away while they sleep: one let go then
   /// would stay until someone woke the Mac. The privacy screen keeps them black meanwhile.
@@ -184,7 +186,10 @@ final class HostModel {
       }
       throw CancellationError()
     }
-    if viewers.isEmpty { pointerHome = CGEvent(source: nil)?.location }
+    if viewers.isEmpty {
+      pointerHome = CGEvent(source: nil)?.location
+      relocks = ScreenLock.isLocked
+    }
     viewers[id] = (key, trust?.approved.first { $0.key == key }?.name ?? "另一台设备")
     activeSessionCount = viewers.count
     // Told to the others now, and to this one with `sessionReady`.
@@ -250,6 +255,8 @@ final class HostModel {
     }
     guard viewers.isEmpty, let stage else { return }
     let start = ContinuousClock.now
+    // Before the cover comes off, so the Mac a phone unlocked is never left open at the desk.
+    if relocks, !ScreenLock.isLocked { ScreenLock.lock() }
     self.stage = nil
     windows.stageClosed()
     keepSpare(stage)
@@ -300,7 +307,9 @@ final class HostModel {
   /// Answers the phone's requests once its session is ready.
   func handleControl(_ request: ControlRequest, from id: UUID, reply: Reply) async {
     switch request {
-    case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .unlock:
+    // A Dock menu shows on the Mac as it is read, so only the operating phone opens one.
+    case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .unlock, .fetchDockMenu,
+      .pressDockMenuItem:
       guard id == controller else { return }
     case .takeControl:
       return takeControl(for: id)
@@ -344,9 +353,18 @@ final class HostModel {
         return reply(.unlockFailed(reason: .tooManyAttempts))
       }
       guard isRight else { return reply(.unlockFailed(reason: .wrongPassword)) }
-      guard await ScreenLock.unlock(typing: password) else { return reply(.unlockFailed(reason: .stillLocked)) }
-      // Also when it wasn't locked any more, which no notification would tell.
+      // Typed, the screen's own unlock goes out to every phone as `screenUnlocked`, however long the Mac takes. Only one
+      // that wasn't locked any more is answered here, which no notification would tell.
+      guard await ScreenLock.unlock(typing: password) else { return }
       reply(.screenUnlocked)
+    case .fetchDockMenu(let path):
+      do throws(MenuBarError) {
+        reply(.dockMenu(path: path, items: try await DockMenuReader().items(ofAppAt: path)))
+      } catch {
+        reply(.menuFailed(message: error.description))
+      }
+    case .pressDockMenuItem(let path, let item):
+      await windows.pressDockMenuItem(item, ofAppAt: path, reply: reply.control)
     case .fetchTouchBar:
       await frontApp.fetchTouchBar(reply: reply)
     case .pressTouchBarItem(let processIdentifier, let path):

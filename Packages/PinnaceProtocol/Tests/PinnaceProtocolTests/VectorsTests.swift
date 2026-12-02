@@ -193,6 +193,8 @@ private struct Vectors: Codable, Equatable {
       .captureState(camera: CameraState(codec: .hevc, width: 720, height: 1280, fps: 30, facing: .front)),
       .captureState(camera: nil),
       .captureFailed(reason: .background),
+      .fetchDockMenu(path: "/Applications/Safari.app"),
+      .pressDockMenuItem(path: "/Applications/Safari.app", item: [0, 1]),
     ]
     let responses: [ControlResponse] = [
       .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacELD),
@@ -204,6 +206,11 @@ private struct Vectors: Codable, Equatable {
       .captureWanted(camera: CameraWant(width: 1280, height: 720, fps: 30, codecs: [.hevc, .h264])),
       .captureWanted(camera: nil),
       .requestCameraKeyframe,
+      .dockMenu(path: "/Applications/Safari.app", items: [
+        MenuItem(title: "Options", submenu: [MenuItem(title: "Open at Login", mark: "✓")]),
+        MenuItem(title: "", isEnabled: false),
+        MenuItem(title: "Quit"),
+      ]),
     ]
     let messages = try requests.map { Message(direction: "request", cbor: hex(try CBOREncoder().encode($0))) }
       + responses.map { Message(direction: "response", cbor: hex(try CBOREncoder().encode($0))) }

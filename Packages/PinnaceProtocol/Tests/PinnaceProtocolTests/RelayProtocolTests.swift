@@ -120,6 +120,8 @@ import Testing
     .captureFailed(reason: .denied),
     .captureFailed(reason: .busy),
     .captureFailed(reason: .thermal),
+    .fetchDockMenu(path: "/Applications/Parallels Desktop.app"),
+    .pressDockMenuItem(path: "/Applications/Parallels Desktop.app", item: [7, 0]),
   ]
   for request in requests {
     #expect(try decoder.decode(ControlRequest.self, from: encoder.encode(request)) == request)
@@ -169,10 +171,11 @@ import Testing
     .textInputMoved(state: TextInputState(frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.1), caret: CGRect(x: 0.2, y: 0.55, width: 0, height: 0.04))),
     .screenLocked(user: MacUser(name: "Ann", picture: nil, computerName: "Studio")),
     .screenUnlocked,
-    .unlockFailed(reason: .stillLocked),
+    .unlockFailed(reason: .tooManyAttempts),
     .captureWanted(camera: CameraWant(width: 1280, height: 720, fps: 30, codecs: [.hevc])),
     .captureWanted(camera: nil),
     .requestCameraKeyframe,
+    .dockMenu(path: "/Applications/Parallels Desktop.app", items: items),
   ]
   for response in responses {
     #expect(try decoder.decode(ControlResponse.self, from: encoder.encode(response)) == response)
@@ -193,6 +196,9 @@ import Testing
   #expect(try cbor(ControlResponse.captureWanted(camera: nil)) == [0xA1, 0x18, 0x1F, 0xA0])
   #expect(try cbor(ControlResponse.requestCameraKeyframe) == [0xA1, 0x18, 0x20, 0xA0])
   #expect(try cbor(ControlRequest.captureFailed(reason: .thermal)) == [0xA1, 0x18, 0x1A, 0xA1, 0x00, 0x03])
+  #expect(try cbor(ControlRequest.pressDockMenuItem(path: "/", item: [1]))
+    == [0xA1, 0x18, 0x1C, 0xA2, 0x00, 0x61, 0x2F, 0x01, 0x81, 0x01])
+  #expect(try cbor(ControlResponse.dockMenu(path: "/", items: [])) == [0xA1, 0x18, 0x21, 0xA2, 0x00, 0x61, 0x2F, 0x01, 0x80])
   #expect(try cbor(ControlRequest.resizeDisplay(width: 1180, height: 2556))
     == [0xA1, 0x08, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC])
   #expect(try cbor(ControlRequest.passkeyCommit(round: 1, commitment: Data([0xFB, 0xFF])))

@@ -30,8 +30,11 @@ public struct AppLauncher: Sendable {
     let wasRunning = NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.path == path }
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = true
-    // Only events about every window come, as none is watched.
-    let events = WindowServer.events(for: 30)
+    // Only events about every window come, as none is watched. A running app reopened brings back its windows, or opens
+    // one, within 0.4 s as logged, so 2 s is all one that does neither is waited for, as Parallels Desktop with its
+    // virtual machine suspended.
+    let wait: Double = wasRunning ? 2 : 30
+    let events = WindowServer.events(for: wait)
     let processIdentifier: pid_t
     do {
       processIdentifier = try await NSWorkspace.shared.openApplication(at: URL(filePath: path), configuration: configuration)
@@ -41,13 +44,19 @@ public struct AppLauncher: Sendable {
     }
     step(wasRunning ? "reopened" : "launched")
     let app = AXUIElementCreateApplication(processIdentifier)
+    // An app without a Dock icon, as one in the status bar or in the background, opens no window by being opened, so
+    // only one it already has open is shown.
+    let hasDockIcon = NSRunningApplication(processIdentifier: processIdentifier)?.activationPolicy == .regular
     // A cold launch can take many seconds before its first window, and a running app without windows opens one when
     // reopened. Accessibility lists the window by the time the window server puts it on a Space, so it is looked for
     // then, or when a Space changes, as reopening an app on another Space does, or when the app itself says a window
     // came forward.
-    guard let window = await check({ app.standardWindow }, on: events.merged(withWindowNotificationsOf: processIdentifier))
-    else {
-      log.error("\(path, privacy: .public) showed no standard window in 30 s; AX lists \(app.windows.count) windows")
+    let found = hasDockIcon
+      ? await check({ app.standardWindow }, on: events.merged(withWindowNotificationsOf: processIdentifier))
+      : app.standardWindow
+    guard let window = found else {
+      let why = hasDockIcon ? "in \(Int(wait)) s" : "having no Dock icon"
+      log.error("\(path, privacy: .public) showed no standard window, \(why, privacy: .public); AX lists \(app.windows.count) windows")
       throw .noWindow
     }
     step("standard window found")
@@ -239,11 +248,11 @@ public struct AppLauncher: Sendable {
   }
 
   /// Makes the window `placement` put on the phone's display fill `area` again, as the display changed size under it or
-  /// its app laid it out again. The window server answers whether it already does, so a window that does costs its app
-  /// nothing.
+  /// its app laid it out again. The window server answers whether it is already placed, so a window that is costs its
+  /// app nothing.
   @concurrent
   public func fill(_ placement: WindowPlacement, in area: CGRect) async {
-    guard !covers(placement.windowID, area) else { return }
+    guard !isPlaced(placement.windowID, in: area) else { return }
     let start = ContinuousClock.now
     let step = { (name: String) in
       log.notice("Fill window \(placement.windowID): \(name, privacy: .public) at \(ContinuousClock.now - start, privacy: .public)")
@@ -293,15 +302,44 @@ public struct AppLauncher: Sendable {
 
   /// Sizes `window`, already on the phone's display, until it covers `area`, as the window server shows it. Accessibility
   /// reports the frame asked for at once, while Chromium and Electron apps such as magpie apply it a moment later, if at
-  /// all. A window its app keeps larger than `area` covers it from its top-left corner, and the display makes room.
+  /// all. A window its app keeps larger than `area` covers it from its top-left corner, and the display makes room; one
+  /// it keeps smaller is centered in it.
   private func fill(_ window: AXUIElement, in area: CGRect, step: (String) -> Void) async {
-    guard let id = window.windowID, !covers(id, area) else { return }
+    guard let id = window.windowID, !isPlaced(id, in: area) else { return }
     // A fixed-size window, such as a settings window, would never take the size. Only a refusal says so: an app too busy
     // to answer leaves it unknown, and it is still asked.
-    guard window.isSettable(kAXSizeAttribute) != false else { return step("window \(id) has a fixed size") }
-    let tries = await window.setFrame(area) { self.covers(id, area) }
-    step(tries.map { "window \(id) filled the display, frame set \($0) times" }
-      ?? "window \(id) at \(String(describing: WindowServer.frame(of: id))) after 6 sets, wanted \(area)")
+    let sizable = window.isSettable(kAXSizeAttribute)
+    if sizable != false, let tries = await window.setFrame(area, until: { self.covers(id, area) }) {
+      return step("window \(id) filled the display, frame set \(tries) times")
+    }
+    // Its app keeps its own size, as for a settings window, Photo Booth's keeping its aspect ratio or Parallels Desktop's
+    // Control Center its height. An app that never answered may still take the size once it does, so its window is left
+    // to be filled again.
+    guard (sizable ?? window.isSettable(kAXSizeAttribute)) != nil, let size = WindowServer.frame(of: id)?.size else {
+      return step("window \(id) at \(String(describing: WindowServer.frame(of: id))) after 6 sets, wanted \(area)")
+    }
+    let frame = CGRect(origin: origin(of: size, centeredIn: area), size: size)
+    let tries = await window.setFrame(frame) { self.isPlaced(id, in: area) }
+    step(tries.map { "window \(id) keeps its size \(size), centered, frame set \($0) times" }
+      ?? "window \(id) at \(String(describing: WindowServer.frame(of: id))) after 6 sets, wanted \(frame)")
+  }
+
+  /// Whether window `id` is where `fill` leaves it in `area`, as the window server shows it: covering it, or kept
+  /// smaller by its app, centered in it.
+  private func isPlaced(_ id: CGWindowID, in area: CGRect) -> Bool {
+    WindowServer.frame(of: id).map {
+      let origin = origin(of: $0.size, centeredIn: area)
+      return abs($0.minX - origin.x) <= 1 && abs($0.minY - origin.y) <= 1
+    } ?? false
+  }
+
+  /// Where a window of `size` goes in `area`: centered along each side it is shorter than, and from the area's start along
+  /// each it isn't, the display making room for the rest.
+  private func origin(of size: CGSize, centeredIn area: CGRect) -> CGPoint {
+    CGPoint(
+      x: size.width < area.width - 1 ? (area.midX - size.width / 2).rounded() : area.minX,
+      y: size.height < area.height - 1 ? (area.midY - size.height / 2).rounded() : area.minY
+    )
   }
 
   /// Whether window `id` covers `area` from its top-left corner, as the window server shows it.

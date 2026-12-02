@@ -43,8 +43,10 @@ final class StageWindows {
   /// Kept until another window is shown or the phone turns, so the stage doesn't shrink and grow again with each of
   /// its app's layouts.
   private var extraRoom = CGSize.zero
-  /// The minimize, zoom and full-screen buttons of the shown window, from its top-left corner, which stays at the
-  /// stage's area's. The phone's pointer doesn't go there.
+  /// The minimize, zoom and full-screen buttons of the shown window, from its top-left corner.
+  private var windowButtons: [CGRect] = []
+  /// `windowButtons` from the stage's area's top-left corner, where the window was last placed: at it, or, kept smaller
+  /// by its app, further in. The phone's pointer doesn't go there.
   private(set) var titleBarButtons: [CGRect] = []
 
   init(
@@ -74,6 +76,34 @@ final class StageWindows {
     }
   }
 
+  /// Chooses item `item` of the Dock menu of the app at `path`, replying `menuFailed` when it can't, and puts on the
+  /// stage the window it brings forward within 10 s, as Parallels Desktop's Control Center or a virtual machine it
+  /// resumes: a new one, or one of that app's. A window of another app taking focus, as hiding or quitting the app gives
+  /// it, stays where it is.
+  func pressDockMenuItem(_ item: [Int], ofAppAt path: String, reply: (ControlResponse) -> Void) async {
+    launching += 1
+    defer { launching -= 1 }
+    let windowsBefore = WindowServer.windowIDs()
+    let focusBefore = await launcher.focusedWindow()?.id
+    do throws(MenuBarError) {
+      try await DockMenuReader().press(item, ofAppAt: path)
+    } catch {
+      return reply(.menuFailed(message: error.description))
+    }
+    let start = ContinuousClock.now
+    while ContinuousClock.now - start < .seconds(10) {
+      try? await Task.sleep(for: .milliseconds(150))
+      guard let focus = await launcher.focusedWindow(), focus.id != focusBefore, focus.id != placement?.windowID
+      else { continue }
+      let app = NSRunningApplication(processIdentifier: focus.processIdentifier)
+      guard !windowsBefore.contains(focus.id) || app?.bundleURL?.path == path else { continue }
+      lastFocus = focus.id
+      reply(.awaitingWindow(appName: app?.localizedName ?? ""))
+      return await show(window: focus.id, of: focus.processIdentifier, reply: reply)
+    }
+    lastFocus = await launcher.focusedWindow()?.id
+  }
+
   /// The stage is about to be made: the windows' frames now are where those macOS brings onto it go back to.
   func stageWillBeMade() {
     homes = WindowServer.frames()
@@ -90,6 +120,7 @@ final class StageWindows {
     windowsAtPlacement = nil
     settling?.cancel()
     settling = nil
+    windowButtons = []
     titleBarButtons = []
   }
 
@@ -176,6 +207,7 @@ final class StageWindows {
   /// shorter than the display, after it had filled it; the window server tells each move and size change.
   private func settle() {
     settling?.cancel()
+    windowButtons = []
     titleBarButtons = []
     guard let windowID = placement?.windowID, windowID != 0 else { return }
     // Made before the task starts, so no change is missed meanwhile.
@@ -183,7 +215,8 @@ final class StageWindows {
     settling = Task {
       await fitPlacedWindow()
       if let placement, placement.windowID == windowID {
-        titleBarButtons = await launcher.titleBarButtons(of: placement) ?? []
+        windowButtons = await launcher.titleBarButtons(of: placement) ?? []
+        placeButtons()
       }
       for await event in events where event == .moved(windowID) || event == .resized(windowID) {
         guard !Task.isCancelled, placement?.windowID == windowID else { return }
@@ -197,6 +230,7 @@ final class StageWindows {
   /// past the display's edge wouldn't show.
   private func fitPlacedWindow() async {
     guard let stage = stage(), let placement, placement.windowID != 0 else { return }
+    defer { placeButtons() }
     await makeRoom(for: placement.windowID)
     await launcher.fill(placement, in: stage.area)
     guard let frame = WindowServer.frame(of: placement.windowID) else { return }
@@ -206,6 +240,13 @@ final class StageWindows {
     extraRoom = CGSize(width: max(extraRoom.width, frame.width), height: max(extraRoom.height, frame.height))
     await makeRoom(for: placement.windowID)
     await launcher.fill(placement, in: stage.area)
+  }
+
+  /// Puts `titleBarButtons` where the shown window is now on the stage.
+  private func placeButtons() {
+    guard let area = stage()?.area, let windowID = placement?.windowID, let frame = WindowServer.frame(of: windowID)
+    else { return titleBarButtons = [] }
+    titleBarButtons = windowButtons.map { $0.offsetBy(dx: frame.minX - area.minX, dy: frame.minY - area.minY) }
   }
 
   /// Gives the stage's area the points window `id` needs, and no more: the phone's own size, or the smallest the window's
@@ -239,9 +280,9 @@ final class StageWindows {
     guard let focus, focus.processIdentifier == placed.processIdentifier else {
       return await awaitWindow(replacing: placed.windowID)
     }
+    // A window of the same app is already there to move, so the phone isn't told an app is opening.
     lastFocus = focus.id
     guard windowsAtPlacement?.contains(focus.id) == false else { return }
-    tellController(.awaitingWindow(appName: NSRunningApplication(processIdentifier: focus.processIdentifier)?.localizedName ?? ""))
     await show(focus)
   }
 
