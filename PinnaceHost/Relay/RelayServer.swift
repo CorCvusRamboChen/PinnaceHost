@@ -34,6 +34,7 @@ final class RelayServer {
   private let onControl: @MainActor (UUID, ControlRequest, Reply) async -> Void
   private let onStateChange: (UInt16?, String?) -> Void
   private var listener: Listener?
+  private var tailnet: Tailnet?
   /// Takes connections in until the listener is closed.
   private var serving: Task<Void, Never>?
   private var service: NetService?
@@ -80,6 +81,14 @@ final class RelayServer {
     sessions.removeAll()
   }
 
+  /// Attaches or detaches the embedded Tailscale node so overlay connections on UDP 5988 enter `accept()`.
+  func setTailnet(_ tailnet: Tailnet?) {
+    self.tailnet = tailnet
+    if let tailnet, let listener {
+      try? tailnet.attachListener(listener: listener)
+    }
+  }
+
   /// Binds the port and takes connections in until the listener closes. Bonjour is advertised only once it is bound,
   /// so a phone never finds a Mac that isn't listening.
   private func listen() async {
@@ -90,6 +99,9 @@ final class RelayServer {
       let identity = try Identity.fromDer(certificate: der.certificate, privateKey: der.privateKey)
       let bound = try await Listener.bind(identity: identity, port: Relay.defaultPort)
       listener = bound
+      if let tailnet {
+        try? tailnet.attachListener(listener: bound)
+      }
       log.info("Relay listener ready on port \(bound.port(), privacy: .public)")
       advertise(pairing: trust.isPairingOpen)
       onStateChange(bound.port(), nil)

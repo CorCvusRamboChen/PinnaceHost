@@ -9,6 +9,7 @@ pub mod identity;
 pub mod input;
 pub mod messages;
 pub mod pairing;
+pub mod tailnet;
 pub mod tls;
 pub mod transport;
 pub mod video;

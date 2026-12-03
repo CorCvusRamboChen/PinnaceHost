@@ -9,6 +9,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::{Arc, LazyLock, OnceLock};
 
+use pinnace_core::tailnet::{self, LoginSession, TailnetNode, TailnetStatus};
 use pinnace_core::tls::{self, AcceptedKeys};
 use pinnace_core::transport::{self, Carrier, IceServer, Mapping, PathKind};
 use pinnace_core::wire::{self, Channel};
@@ -73,6 +74,17 @@ impl From<transport::Error> for PinnaceError {
 impl From<identity::Error> for PinnaceError {
     fn from(error: identity::Error) -> Self {
         PinnaceError::Identity(error.to_string())
+    }
+}
+
+impl From<tailnet::Error> for PinnaceError {
+    fn from(error: tailnet::Error) -> Self {
+        match error {
+            tailnet::Error::Closed => PinnaceError::Closed,
+            tailnet::Error::Transport(inner) => inner.into(),
+            tailnet::Error::Auth(msg) | tailnet::Error::State(msg) => PinnaceError::Identity(msg),
+            other => PinnaceError::Network(other.to_string()),
+        }
     }
 }
 
@@ -563,4 +575,173 @@ pub async fn connect(
         Err(failure)
     })
     .await
+}
+
+#[uniffi::remote(Record)]
+pub struct TailnetStatus {
+    pub connected: bool,
+    pub account: String,
+    pub ipv4: String,
+    pub preferred_derp: u16,
+    pub peer_count: u32,
+    pub error: String,
+}
+
+/// Generates a persistent 32-byte hex `MachineKey` stored once per device in Keychain across Tailscale sign-outs.
+#[uniffi::export]
+pub fn tailnet_generate_machine_key() -> String {
+    tailnet::generate_machine_key()
+}
+
+/// One interactive Tailscale / Headscale browser sign-in flow: `start` registers an unauthenticated node and gives
+/// `auth_url`; `wait_authorized` awaits browser approval and returns the persistent `state_json`.
+#[derive(uniffi::Object)]
+pub struct TailnetLogin {
+    auth_url: String,
+    cancelled: watch::Sender<bool>,
+    session: Mutex<Option<LoginSession>>,
+}
+
+#[uniffi::export]
+impl TailnetLogin {
+    #[uniffi::constructor]
+    pub async fn start(
+        control_url: Option<String>,
+        hostname: String,
+        machine_key: String,
+    ) -> Result<Arc<Self>, PinnaceError> {
+        let session = on_runtime(LoginSession::start(
+            control_url.as_deref(),
+            &hostname,
+            Some(machine_key.as_str()),
+        ))
+        .await?;
+        let auth_url = session.auth_url().to_owned();
+        let (cancelled, _) = watch::channel(false);
+        Ok(Arc::new(TailnetLogin {
+            auth_url,
+            cancelled,
+            session: Mutex::new(Some(session)),
+        }))
+    }
+
+    pub fn auth_url(&self) -> String {
+        self.auth_url.clone()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.send_replace(true);
+    }
+
+    pub async fn wait_authorized(&self) -> Result<String, PinnaceError> {
+        let mut cancel_rx = self.cancelled.subscribe();
+        on_runtime(async move {
+            let session = self
+                .session
+                .lock()
+                .await
+                .take()
+                .ok_or_else(|| PinnaceError::Network("Tailscale 登录会话已结束".into()))?;
+            tokio::select! {
+                res = session.wait_authorized() => Ok(res?),
+                _ = cancel_rx.wait_for(|c| *c) => Err(PinnaceError::Closed),
+            }
+        })
+        .await
+    }
+}
+
+/// Registers a Tailnet node headlessly with an Auth Key (`tskey-auth-...`) and returns the persistent `state_json`.
+#[uniffi::export]
+pub async fn tailnet_login_with_auth_key(
+    control_url: Option<String>,
+    hostname: String,
+    auth_key: String,
+    machine_key: String,
+) -> Result<String, PinnaceError> {
+    on_runtime(tailnet::login_with_auth_key(
+        control_url.as_deref(),
+        &hostname,
+        &auth_key,
+        Some(machine_key.as_str()),
+    ))
+    .await
+    .map_err(Into::into)
+}
+
+/// Embedded userspace Tailnet node: connects to control + DERP + Disco + WireGuard without occupying the system VPN.
+#[derive(uniffi::Object)]
+pub struct Tailnet {
+    node: Arc<TailnetNode>,
+    status_rx: Mutex<watch::Receiver<TailnetStatus>>,
+}
+
+#[uniffi::export]
+impl Tailnet {
+    #[uniffi::constructor]
+    pub async fn resume(state_json: String) -> Result<Arc<Self>, PinnaceError> {
+        let node = on_runtime(TailnetNode::resume(&state_json)).await?;
+        let status_rx = Mutex::new(node.subscribe_status());
+        Ok(Arc::new(Tailnet { node, status_rx }))
+    }
+
+    pub fn status(&self) -> TailnetStatus {
+        self.node.status()
+    }
+
+    /// Awaits the next status or persisted-state change; returns `None` once the node closes.
+    pub async fn next_status(&self) -> Option<TailnetStatus> {
+        let mut closed = self.node.subscribe_closed();
+        if *closed.borrow() {
+            return None;
+        }
+        on_runtime(async {
+            let mut rx = self.status_rx.lock().await;
+            tokio::select! {
+                res = rx.changed() => res.ok().map(|()| rx.borrow_and_update().clone()),
+                _ = closed.wait_for(|c| *c) => None,
+            }
+        })
+        .await
+    }
+
+    pub fn state_json(&self) -> String {
+        self.node.state_json()
+    }
+
+    /// Routes incoming Tailnet UDP `:5988` QUIC connections into `listener`'s `accept()` queue.
+    pub fn attach_listener(&self, listener: Arc<Listener>) -> Result<(), PinnaceError> {
+        let _entered = RUNTIME.enter();
+        self.node.attach_listener(&listener.answerer)?;
+        Ok(())
+    }
+
+    /// Dials `host_key` over Tailnet (`allow_derp = false` for fast direct UDP only, `true` to permit DERP relay).
+    pub async fn dial(
+        &self,
+        identity: Arc<Identity>,
+        host_key: String,
+        allow_derp: bool,
+    ) -> Result<Option<Arc<Connection>>, PinnaceError> {
+        let node = Arc::clone(&self.node);
+        let conn = on_runtime(async move { node.dial(&identity.0, &host_key, allow_derp).await }).await?;
+        Ok(conn.map(Connection::new))
+    }
+
+    pub async fn logout(&self) {
+        let node = Arc::clone(&self.node);
+        on_runtime(async move { node.logout().await }).await;
+    }
+
+    pub fn close(&self) {
+        let _entered = RUNTIME.enter();
+        self.node.close();
+    }
+}
+
+impl Drop for Tailnet {
+    fn drop(&mut self) {
+        let _entered = RUNTIME.enter();
+        self.node.close();
+    }
 }

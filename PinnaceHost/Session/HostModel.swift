@@ -66,6 +66,8 @@ final class HostModel {
   @ObservationIgnored private var afarResponder: AfarResponder?
   /// Connecting from afar on the same iCloud account via CloudKit + silent APNs pushes; nil in builds without iCloud.
   @ObservationIgnored private(set) var cloudKitChannel: CloudKitSignalChannel?
+  /// Embedded userspace Tailscale / Headscale overlay node; nil without this Mac's key.
+  @ObservationIgnored private(set) var tailscale: TailscaleAccess?
   /// Connecting from afar through Cloudflare; nil without this Mac's key or a Cloudflare OAuth client in the build.
   @ObservationIgnored private(set) var remote: RemoteAccess?
   /// Optional; installed from the setup window.
@@ -98,6 +100,9 @@ final class HostModel {
     relayFailure = trust == nil ? "无法在钥匙串中读取或创建这台 Mac 的密钥" : nil
     if let trust {
       startRelay(trust: trust)
+      tailscale = TailscaleAccess { [weak self] node in
+        self?.relayServer?.setTailnet(node)
+      }
       let responder = AfarResponder { [weak self] agent, ufrag, pwd in
         try await self?.relayServer?.answer(agent, remoteUfrag: ufrag, remotePwd: pwd)
       }

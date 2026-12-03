@@ -124,6 +124,10 @@ impl Connection {
         self.path
     }
 
+    pub(crate) fn set_path_kind(&mut self, path: PathKind) {
+        self.path = path;
+    }
+
     /// QUIC's current estimate of the round trip; None on the stream carrier, which has none.
     pub fn rtt(&self) -> Option<Duration> {
         self.sender.rtt()
@@ -462,6 +466,15 @@ where
     Ok(())
 }
 
+/// Connects over a caller-managed overlay `quinn::Endpoint` (such as an embedded Tailnet WireGuard socket).
+pub(crate) async fn connect_overlay(
+    endpoint: quinn::Endpoint,
+    remote: SocketAddr,
+    config: Arc<rustls::ClientConfig>,
+) -> Result<Connection, Error> {
+    quic::handshake_on(endpoint, remote, config).await?.finish().await
+}
+
 /// Connects to a host by both carriers at once, on the same address and port: QUIC gets `QUIC_HEAD_START`, then the
 /// first carrier whose TLS handshake finished is kept, QUIC if both have.
 pub async fn connect(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
@@ -518,6 +531,14 @@ impl Listener {
         Ok(Listener { address, connections, server, handoff: sender, _tasks: Tasks { handles, quic: None } })
     }
 
+    #[cfg(test)]
+    pub(crate) fn virtual_only(config: Arc<rustls::ServerConfig>) -> Result<Self, Error> {
+        let server = quic::server_config(config)?;
+        let (sender, connections) = mpsc::channel(QUEUE);
+        let address = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, PORT));
+        Ok(Listener { address, connections, server, handoff: sender, _tasks: Tasks { handles: Vec::new(), quic: None } })
+    }
+
     pub fn local_addr(&self) -> SocketAddr {
         self.address
     }
@@ -561,6 +582,45 @@ impl Answerer {
             let _ = reporter.send(result);
         });
         outcome
+    }
+
+    /// Accepts incoming QUIC sessions from an overlay socket (such as Tailnet UDP `:5988`) into this listener's
+    /// admission queue until either `socket` or the listener closes.
+    pub(crate) fn serve_overlay<F>(&self, socket: Arc<dyn quinn::AsyncUdpSocket>, path_for: F) -> Result<JoinHandle<()>, Error>
+    where
+        F: Fn(SocketAddr) -> PathKind + Send + Sync + 'static,
+    {
+        let runtime = quinn::default_runtime().ok_or_else(|| Error::QuicConfig("no async runtime".into()))?;
+        let ep = quinn::Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            Some(self.server.clone()),
+            socket,
+            runtime,
+        )?;
+        let handoff = self.handoff.clone();
+        let path_for = Arc::new(path_for);
+        Ok(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    incoming = ep.accept() => {
+                        let Some(incoming) = incoming else { break };
+                        let (ep_c, tx, pf) = (ep.clone(), handoff.clone(), path_for.clone());
+                        tokio::spawn(take_in(
+                            async move {
+                                let mut conn = quic::accept(incoming, ep_c).await?;
+                                conn.path = pf(conn.address);
+                                Ok(conn)
+                            },
+                            tx,
+                        ));
+                    }
+                    () = handoff.closed() => {
+                        ep.close(quinn::VarInt::from_u32(0), b"listener closed");
+                        break;
+                    }
+                }
+            }
+        }))
     }
 }
 

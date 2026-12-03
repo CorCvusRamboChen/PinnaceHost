@@ -13,6 +13,9 @@ struct SetupNetworkStep: View {
         // Addresses change as the Mac joins another network or gets a new lease.
         TimelineView(.periodic(from: .now, by: 2)) { _ in localNetwork }
       }
+      if let tailscale = model.tailscale {
+        SetupSection(title: "通过 Tailscale 组网直连") { tailscaleCard(tailscale) }
+      }
       if let remote = model.remote {
         SetupSection(title: "通过 Cloudflare 增强连接体验") { cloudflare(remote) }
       }
@@ -55,6 +58,33 @@ struct SetupNetworkStep: View {
     // Phones get the change now rather than at the next listing.
     model.remote?.relist()
     if let trust = model.trust { Task { await trust.syncAccount() } }
+  }
+
+  @ViewBuilder private func tailscaleCard(_ tailscale: TailscaleAccess) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if case .off = tailscale.phase {
+        HStack(spacing: 14) {
+          Image(systemName: "point.3.filled.connected.trianglepath.dotted")
+            .font(.title2)
+            .foregroundStyle(.blue)
+          Text("内置轻量 Tailscale 节点，无需安装客户端或占用系统 VPN；支持 Disco 打洞直连、后台配置的自定义 DERP 与自建 Headscale。")
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 12)
+          Button("配置 Tailscale…") { tailscale.configure() }
+        }
+        if let failure = tailscale.failure {
+          Text(failure)
+            .font(.caption)
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+        }
+      } else {
+        TailscaleSection(tailscale: tailscale)
+      }
+    }
+    .padding(14)
   }
 
   @ViewBuilder private func cloudflare(_ remote: RemoteAccess) -> some View {

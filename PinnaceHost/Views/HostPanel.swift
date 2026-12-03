@@ -1,4 +1,5 @@
 import AppKit
+import PinnaceCore
 import PinnaceProtocol
 import SwiftUI
 
@@ -8,6 +9,7 @@ struct HostPanel: View {
   let model: HostModel
   let permissions: HostPermissions
   let updater: HostUpdater
+  @State private var showsTailscale = false
   @State private var showsCloudflare = false
   @Environment(\.openWindow) private var openWindow
 
@@ -36,11 +38,14 @@ struct HostPanel: View {
             .padding(.vertical, 2)
         }
       }
-      if model.cloudKitChannel != nil || model.remote != nil {
+      if model.cloudKitChannel != nil || model.tailscale != nil || model.remote != nil {
         Divider().padding(.horizontal, 8)
         section("远程连接") {
           if let cloudKit = model.cloudKitChannel {
             icloud(cloudKit)
+          }
+          if let tailscale = model.tailscale {
+            tailscaleRow(tailscale)
           }
           if let remote = model.remote {
             cloudflare(remote, hasICloud: model.cloudKitChannel != nil)
@@ -133,6 +138,52 @@ struct HostPanel: View {
       title: "iCloud",
       detail: model.trust?.accountFailure ?? cloudKit.failure ?? "同账号设备自动直连"
     )
+  }
+
+  @ViewBuilder private func tailscaleRow(_ tailscale: TailscaleAccess) -> some View {
+    switch tailscale.phase {
+    case .off:
+      PanelRow(
+        symbol: "point.3.connected.trianglepath.dotted",
+        title: "Tailscale",
+        detail: "内置节点直连与自定义 DERP"
+      ) { _ in
+        Button("开启…") { tailscale.configure() }
+      }
+      if let failure = tailscale.failure {
+        Text(failure)
+          .font(.caption)
+          .foregroundStyle(.orange)
+          .fixedSize(horizontal: false, vertical: true)
+          .textSelection(.enabled)
+          .padding(.horizontal, 8)
+      }
+    case .on(let status):
+      Button {
+        withAnimation(.snappy) { showsTailscale.toggle() }
+      } label: {
+        PanelRow(
+          symbol: "point.3.filled.connected.trianglepath.dotted",
+          active: status.connected,
+          title: "Tailscale",
+          detail: !status.ipv4.isEmpty ? status.ipv4 : (status.connected ? "已开启" : "正在连接…")
+        ) { _ in
+          Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .rotationEffect(.degrees(showsTailscale ? 90 : 0))
+        }
+      }
+      .buttonStyle(.plain)
+      if showsTailscale {
+        TailscaleSection(tailscale: tailscale)
+          .padding(.leading, 44)
+          .padding(.trailing, 8)
+          .padding(.vertical, 4)
+      }
+    default:
+      TailscaleSection(tailscale: tailscale).padding(.horizontal, 8)
+    }
   }
 
   /// One row, which folds out to the account and its usage once on; while being turned on or off, what it says.
