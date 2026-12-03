@@ -64,7 +64,11 @@ struct SetupNetworkStep: View {
           Image(systemName: "cloud.fill")
             .font(.title2)
             .foregroundStyle(.orange)
-          Text("借助 Cloudflare 提供的服务，让这台设备更便捷地在互联网上与客户端建立远程连接。")
+          Text(
+            model.cloudKitChannel != nil
+              ? "同一 iCloud 账号下的设备会自动通过 CloudKit 建立异地直连；登录 Cloudflare 还能支持跨账号连接，并在直连受阻时提供 TURN 中转。"
+              : "借助 Cloudflare 提供的服务，让这台设备更便捷地在互联网上与客户端建立远程连接。"
+          )
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: 12)

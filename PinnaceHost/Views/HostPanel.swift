@@ -36,9 +36,16 @@ struct HostPanel: View {
             .padding(.vertical, 2)
         }
       }
-      if let remote = model.remote {
+      if model.cloudKitChannel != nil || model.remote != nil {
         Divider().padding(.horizontal, 8)
-        section("远程连接") { cloudflare(remote) }
+        section("远程连接") {
+          if let cloudKit = model.cloudKitChannel {
+            icloud(cloudKit)
+          }
+          if let remote = model.remote {
+            cloudflare(remote, hasICloud: model.cloudKitChannel != nil)
+          }
+        }
       }
       if let trust = model.trust {
         Divider().padding(.horizontal, 8)
@@ -119,11 +126,23 @@ struct HostPanel: View {
     }
   }
 
+  @ViewBuilder private func icloud(_ cloudKit: CloudKitSignalChannel) -> some View {
+    PanelRow(
+      symbol: "icloud.fill",
+      active: cloudKit.failure == nil && model.trust?.accountFailure == nil,
+      title: "iCloud",
+      detail: model.trust?.accountFailure ?? cloudKit.failure ?? "同账号设备自动直连"
+    )
+  }
+
   /// One row, which folds out to the account and its usage once on; while being turned on or off, what it says.
-  @ViewBuilder private func cloudflare(_ remote: RemoteAccess) -> some View {
+  @ViewBuilder private func cloudflare(_ remote: RemoteAccess, hasICloud: Bool) -> some View {
     switch remote.phase {
     case .off:
-      PanelRow(symbol: "cloud", title: "Cloudflare", detail: "不在同一网络时也能连接") { _ in
+      PanelRow(
+        symbol: "cloud", title: "Cloudflare",
+        detail: hasICloud ? "跨账号连接与中转兜底" : "不在同一网络时也能连接"
+      ) { _ in
         Button("开启…") { remote.confirm() }
       }
       if let failure = remote.failure {

@@ -1,12 +1,10 @@
 import Foundation
+public import PinnaceProtocol
 
 /// The D1 database every device signed in to the account shares to connect from afar (v1.md section 11): a phone
 /// leaves an offer in it for a Mac, and the Mac its answer. Only a Mac makes or deletes it; a phone only finds it.
 public struct Mailbox: Codable, Sendable {
   public static let databaseName = "pinnace"
-  /// How long a signal waits for its recipient before any device's next take clears it away: longer than a phone
-  /// waits for an answer.
-  public static let signalLifetime = 300
 
   public let account: CloudflareAPI.Account
   public let database: CloudflareAPI.Database
@@ -19,10 +17,10 @@ public struct Mailbox: Codable, Sendable {
   }
 
   /// Takes the signals waiting for `recipient` out of the mailbox, oldest first, in one request: one statement
-  /// deletes them, and with them any signal older than `signalLifetime`, which no one is coming for.
+  /// deletes them, and with them any signal older than `SignalBody.lifetime`, which no one is coming for.
   public func takeSignals(for recipient: String, api: CloudflareAPI) async throws -> [Signal] {
     let rows: [Signal] = try await api.query(
-      "DELETE FROM signal WHERE recipient = ?1 OR created < unixepoch() - \(Self.signalLifetime) "
+      "DELETE FROM signal WHERE recipient = ?1 OR created < unixepoch() - \(SignalBody.lifetime) "
         + "RETURNING id, sender, recipient, body",
       [recipient], in: database, of: account
     )
@@ -137,73 +135,5 @@ public struct Signal: Decodable, Sendable {
   /// `type` it doesn't know, or a field missing or of the wrong kind.
   public var content: SignalBody? {
     try? JSONDecoder().decode(SignalBody.self, from: Data(body.utf8))
-  }
-}
-
-/// A signal's body (v1.md section 11), one JSON object whose `type` says which. Both carry the same fields.
-public enum SignalBody: Sendable, Equatable {
-  /// From a client, opening an attempt.
-  case offer(Ice)
-  /// From the host, to the offer.
-  case answer(Ice)
-
-  /// One end's side of an attempt: the attempt it belongs to, the end's ICE credentials, all its candidates, and its NAT mapping.
-  public struct Ice: Codable, Sendable, Equatable {
-    public let attempt: String
-    public let ufrag: String
-    public let pwd: String
-    public let candidates: [String]
-    public let nat: Mapping
-
-    public init(attempt: String, ufrag: String, pwd: String, candidates: [String], nat: Mapping) {
-      self.attempt = attempt
-      self.ufrag = ufrag
-      self.pwd = pwd
-      self.candidates = candidates
-      self.nat = nat
-    }
-  }
-
-  /// How an end's NAT maps its sockets, as the STUN servers saw it: which end sprays and which probes when one NAT is
-  /// symmetric (section 11).
-  public enum Mapping: String, Codable, Sendable {
-    case independent, dependent, unknown
-  }
-
-  /// A new attempt's id: 16 random bytes as lowercase hex.
-  public static func newAttempt() -> String {
-    var generator = SystemRandomNumberGenerator()
-    return (0..<16).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator)) }.joined()
-  }
-}
-
-extension SignalBody: Codable {
-  private enum Kind: String, Codable {
-    case offer, answer
-  }
-
-  private enum CodingKeys: String, CodingKey {
-    case type
-  }
-
-  // The fields sit beside `type` in the same object, so each case's struct reads and writes the whole of it.
-  public init(from decoder: Decoder) throws {
-    let ice = try Ice(from: decoder)
-    switch try decoder.container(keyedBy: CodingKeys.self).decode(Kind.self, forKey: .type) {
-    case .offer: self = .offer(ice)
-    case .answer: self = .answer(ice)
-    }
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: CodingKeys.self)
-    switch self {
-    case .offer(let ice):
-      try container.encode(Kind.offer, forKey: .type)
-      try ice.encode(to: encoder)
-    case .answer(let ice):
-      try container.encode(Kind.answer, forKey: .type)
-      try ice.encode(to: encoder)
-    }
   }
 }

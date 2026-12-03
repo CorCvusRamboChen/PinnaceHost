@@ -44,6 +44,8 @@ final class HostModel {
   /// The one session operating the Mac. The others watch: their input, launches, presses and unlocking are ignored, as
   /// two phones operating at once would fight over the pointer, the keys held and the window shown.
   private var controller: UUID?
+  private var pendingResize: DisplaySize?
+  private var isResizingStage = false
   /// The display of the last session to end, kept `spareTime` for the phone to come back to, as after a dropped
   /// connection.
   private var spareDisplay: VirtualDisplay?
@@ -61,6 +63,9 @@ final class HostModel {
   @ObservationIgnored private var dock: DockHold?
   @ObservationIgnored private var focusWatcher: FocusWatcher?
   private var relayServer: RelayServer?
+  @ObservationIgnored private var afarResponder: AfarResponder?
+  /// Connecting from afar on the same iCloud account via CloudKit + silent APNs pushes; nil in builds without iCloud.
+  @ObservationIgnored private(set) var cloudKitChannel: CloudKitSignalChannel?
   /// Connecting from afar through Cloudflare; nil without this Mac's key or a Cloudflare OAuth client in the build.
   @ObservationIgnored private(set) var remote: RemoteAccess?
   /// Optional; installed from the setup window.
@@ -88,14 +93,21 @@ final class HostModel {
     // Accessibility and Screen Recording are asked for in the setup window, not here.
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
     relayFailure = trust == nil ? "无法在钥匙串中读取或创建这台 Mac 的密钥" : nil
-    if let trust { startRelay(trust: trust) }
-    remote = trust.flatMap { trust in
-      RemoteAccess(
+    if let trust {
+      startRelay(trust: trust)
+      let responder = AfarResponder { [weak self] agent, ufrag, pwd in
+        try await self?.relayServer?.answer(agent, remoteUfrag: ufrag, remotePwd: pwd)
+      }
+      afarResponder = responder
+      if let container = trust.containerIdentifier {
+        cloudKitChannel = CloudKitSignalChannel(
+          containerIdentifier: container, deviceKey: trust.identity.key, responder: responder
+        )
+      }
+      remote = RemoteAccess(
         deviceKey: trust.identity.key,
         hasSessions: { [weak self] in (self?.activeSessionCount ?? 0) > 0 },
-        answerAttempt: { [weak self] agent, ufrag, pwd in
-          try await self?.relayServer?.answer(agent, remoteUfrag: ufrag, remotePwd: pwd)
-        }
+        responder: responder
       )
     }
     Task {
@@ -238,11 +250,19 @@ final class HostModel {
   }
 
   func resize(session id: UUID, to geometry: DisplaySize) async {
-    guard id == controller, let stage else { return }
-    await stage.resize(to: geometry)
-    // Turning the phone gives the display its own scale back, which the window may not fit.
-    await windows.stageResized()
-    relayServer?.displayResized(to: stage.geometry)
+    guard id == controller, stage != nil else { return }
+    pendingResize = geometry
+    guard !isResizingStage else { return }
+    isResizingStage = true
+    defer { isResizingStage = false }
+    while let target = pendingResize, let stage {
+      pendingResize = nil
+      windows.stageWillResize()
+      await stage.resize(to: target)
+      guard pendingResize == nil else { continue }
+      await windows.stageResized()
+      relayServer?.displayResized(to: stage.geometry)
+    }
   }
 
   /// Once the last session ends, gives the Mac back at once, then puts back the windows shown, and keeps the stage
@@ -255,6 +275,7 @@ final class HostModel {
     activeSessionCount = viewers.count
     if controller == id {
       controller = nil
+      pendingResize = nil
       // A phone gone mid-drag or with a modifier down would leave it held, and the Mac's own clicks and typing with it.
       pointer.releaseButtons()
       keys.releaseModifiers()

@@ -52,6 +52,8 @@ final class DeviceTrust {
   private(set) var accountFailure: String?
   /// This Mac's own key.
   let identity: DeviceIdentity
+  /// The signed CloudKit container identifier, or nil in an open-source build without iCloud entitlements.
+  let containerIdentifier: String?
   /// Nil in a build without the iCloud entitlement, as anyone's own build of the host is.
   private let directory: DeviceDirectory?
   /// Nil while the window is closed, as it is unless the person at the Mac opens it.
@@ -73,7 +75,8 @@ final class DeviceTrust {
     let containers = SecTaskCreateFromSelf(nil).flatMap {
       SecTaskCopyValueForEntitlement($0, "com.apple.developer.icloud-container-identifiers" as CFString, nil)
     } as? [String]
-    directory = containers?.first.map(DeviceDirectory.init(containerIdentifier:))
+    containerIdentifier = containers?.first
+    directory = containerIdentifier.map(DeviceDirectory.init(containerIdentifier:))
     accountFailure = directory == nil ? "此版本未启用 iCloud" : nil
     Task { await syncAccount() }
   }
