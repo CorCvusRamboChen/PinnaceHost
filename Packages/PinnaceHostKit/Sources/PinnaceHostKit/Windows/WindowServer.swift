@@ -75,6 +75,11 @@ public enum WindowServer {
     info(of: id).flatMap(frame(in:))
   }
 
+  /// Whether window `id` is currently ordered on screen.
+  public static func isOnScreen(_ id: CGWindowID) -> Bool {
+    info(of: id)?[kCGWindowIsOnscreen as String] as? Bool == true
+  }
+
   /// What the window server knows of window `id`, on any Space; nil when it doesn't list it.
   static func info(of id: CGWindowID) -> [String: Any]? {
     (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first

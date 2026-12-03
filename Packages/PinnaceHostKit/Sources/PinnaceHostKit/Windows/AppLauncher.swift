@@ -136,18 +136,62 @@ public struct AppLauncher: Sendable {
     return .windowUnreachable
   }
 
-  /// The standard window with keyboard focus in the frontmost app, and that app's process.
-  ///
-  /// The system-wide element's focused application fails at once (cannot complete) while some apps, such as Microsoft
-  /// Word, are in front, so the app is asked directly.
+  /// The window with keyboard focus in an app.
+  public struct FocusedWindow: Sendable {
+    public enum Kind: Sendable {
+      case standard, auxiliary, ignored
+    }
+
+    public let id: CGWindowID
+    public let kind: Kind
+    public let frame: CGRect?
+  }
+
+  /// The focused window of `processIdentifier`. The system-wide element's focused application fails while some apps,
+  /// such as Microsoft Word, are in front, so the app is asked directly.
   @concurrent
-  public func focusedWindow() async -> (id: CGWindowID, processIdentifier: pid_t)? {
-    guard let processIdentifier = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+  public func focusedWindow(of processIdentifier: pid_t) async -> FocusedWindow? {
     let app = AXUIElementCreateApplication(processIdentifier)
-    guard let window = app.element(kAXFocusedWindowAttribute),
-          window.value(kAXSubroleAttribute) as? String == kAXStandardWindowSubrole, let id = window.windowID
-    else { return nil }
-    return (id, processIdentifier)
+    AXUIElementSetMessagingTimeout(app, 1)
+    guard let window = app.element(kAXFocusedWindowAttribute), let id = window.windowID else { return nil }
+    let role = window.value(kAXRoleAttribute) as? String
+    let subrole = window.value(kAXSubroleAttribute) as? String ?? ""
+    let kind: FocusedWindow.Kind = if subrole == kAXStandardWindowSubrole {
+      .standard
+    } else if role == kAXSheetRole || subrole.isEmpty || subrole == "AXSheet" || subrole == kAXUnknownSubrole {
+      .ignored
+    } else {
+      .auxiliary
+    }
+    return FocusedWindow(id: id, kind: kind, frame: window.frame)
+  }
+
+  /// Moves an off-stage or oversized auxiliary panel (such as Quick Look or an open dialog) into `area`, shrinking it
+  /// only when it exceeds `area`, and re-applying once if an opening animation pulls it back.
+  @concurrent
+  public func fitAuxiliary(window id: CGWindowID, of processIdentifier: pid_t, in area: CGRect) async {
+    let app = AXUIElementCreateApplication(processIdentifier)
+    AXUIElementSetMessagingTimeout(app, 1)
+    let candidates = [app.element(kAXFocusedWindowAttribute)].compactMap { $0 } + app.windows
+    guard let window = candidates.first(where: { $0.windowID == id }) else { return }
+    let sizable = window.isSettable(kAXSizeAttribute) == true
+    let place = {
+      guard let current = window.frame, current.width > 0, current.height > 0 else { return }
+      let size = sizable
+        ? CGSize(width: min(current.width, area.width), height: min(current.height, area.height))
+        : current.size
+      let target = CGRect(origin: self.origin(of: size, centeredIn: area), size: size)
+      if sizable, size != current.size {
+        window.setFrame(target)
+      } else {
+        var point = target.origin
+        if let position = AXValueCreate(.cgPoint, &point) { window.set(kAXPositionAttribute, position) }
+      }
+      AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+    }
+    place()
+    try? await Task.sleep(for: .milliseconds(250))
+    if window.frame.map({ !area.insetBy(dx: -2, dy: -2).contains($0) }) == true { place() }
   }
 
   /// Puts a window back where it was before `open` or `show` moved it: at `frame`, then full screen or minimized again.
@@ -233,7 +277,7 @@ public struct AppLauncher: Sendable {
       log.error("""
         Window \(windowID) of pid \(processIdentifier) didn't move into \(String(describing: area), privacy: .public): \
         at \(String(describing: window.frame), privacy: .public), position settable \
-        position settable \(String(describing: window.isSettable(kAXPositionAttribute))), size settable \
+        \(String(describing: window.isSettable(kAXPositionAttribute))), size settable \
         \(String(describing: window.isSettable(kAXSizeAttribute)))
         """)
       throw .cannotMove
@@ -247,18 +291,18 @@ public struct AppLauncher: Sendable {
     return placement
   }
 
-  /// Makes the window `placement` put on the phone's display fill `area` again, as the display changed size under it or
-  /// its app laid it out again. The window server answers whether it is already placed, so a window that is costs its
-  /// app nothing.
+  /// Makes the window `placement` put on the phone's display fill `area` again, as the display changed size under it
+  /// (`resized`) or its app laid it out again, and returns the size its app kept when it answered and refused `area`.
   @concurrent
-  public func fill(_ placement: WindowPlacement, in area: CGRect) async {
-    guard !isPlaced(placement.windowID, in: area) else { return }
+  @discardableResult
+  public func fill(_ placement: WindowPlacement, in area: CGRect, resized: Bool = false) async -> CGSize? {
+    guard resized ? !matches(placement.windowID, area) : !isPlaced(placement.windowID, in: area) else { return nil }
     let start = ContinuousClock.now
     let step = { (name: String) in
       log.notice("Fill window \(placement.windowID): \(name, privacy: .public) at \(ContinuousClock.now - start, privacy: .public)")
     }
-    guard let window = await answeringWindow(placement, step: step) else { return }
-    await fill(window, in: area, step: step)
+    guard let window = await answeringWindow(placement, step: step) else { return nil }
+    return await fill(window, in: area, step: step)
   }
 
   /// Where the minimize, zoom and full-screen buttons of the window `placement` put on the phone's display are, from the
@@ -300,36 +344,40 @@ public struct AppLauncher: Sendable {
     return window
   }
 
-  /// Sizes `window`, already on the phone's display, until it covers `area`, as the window server shows it. Accessibility
+  /// Sizes `window`, already on the phone's display, until it matches `area`, as the window server shows it. Accessibility
   /// reports the frame asked for at once, while Chromium and Electron apps such as magpie apply it a moment later, if at
-  /// all. A window its app keeps larger than `area` covers it from its top-left corner, and the display makes room; one
-  /// it keeps smaller is centered in it.
-  private func fill(_ window: AXUIElement, in area: CGRect, step: (String) -> Void) async {
-    guard let id = window.windowID, !isPlaced(id, in: area) else { return }
+  /// all. Returns the size its app kept when it answered and refused `area`: centered when smaller, or from the top-left
+  /// corner when larger so the display can make room.
+  @discardableResult
+  private func fill(_ window: AXUIElement, in area: CGRect, step: (String) -> Void) async -> CGSize? {
+    guard let id = window.windowID, !matches(id, area) else { return nil }
     // A fixed-size window, such as a settings window, would never take the size. Only a refusal says so: an app too busy
     // to answer leaves it unknown, and it is still asked.
     let sizable = window.isSettable(kAXSizeAttribute)
-    if sizable != false, let tries = await window.setFrame(area, until: { self.covers(id, area) }) {
-      return step("window \(id) filled the display, frame set \(tries) times")
+    if sizable != false, let tries = await window.setFrame(area, until: { self.matches(id, area) }) {
+      step("window \(id) filled the display, frame set \(tries) times")
+      return nil
     }
     // Its app keeps its own size, as for a settings window, Photo Booth's keeping its aspect ratio or Parallels Desktop's
     // Control Center its height. An app that never answered may still take the size once it does, so its window is left
     // to be filled again.
     guard (sizable ?? window.isSettable(kAXSizeAttribute)) != nil, let size = WindowServer.frame(of: id)?.size else {
-      return step("window \(id) at \(String(describing: WindowServer.frame(of: id))) after 6 sets, wanted \(area)")
+      step("window \(id) at \(String(describing: WindowServer.frame(of: id))) after 6 sets, wanted \(area)")
+      return nil
     }
     let frame = CGRect(origin: origin(of: size, centeredIn: area), size: size)
-    let tries = await window.setFrame(frame) { self.isPlaced(id, in: area) }
-    step(tries.map { "window \(id) keeps its size \(size), centered, frame set \($0) times" }
+    let tries = await window.setFrame(frame) { self.isAt(id, frame.origin) }
+    step(tries.map { "window \(id) keeps its size \(size), placed in \($0) sets" }
       ?? "window \(id) at \(String(describing: WindowServer.frame(of: id))) after 6 sets, wanted \(frame)")
+    return size
   }
 
-  /// Whether window `id` is where `fill` leaves it in `area`, as the window server shows it: covering it, or kept
-  /// smaller by its app, centered in it.
+  /// Whether window `id` already fits inside `area` where `fill` puts it: filling `area`, or kept smaller by its app and
+  /// centered in it.
   private func isPlaced(_ id: CGWindowID, in area: CGRect) -> Bool {
     WindowServer.frame(of: id).map {
-      let origin = origin(of: $0.size, centeredIn: area)
-      return abs($0.minX - origin.x) <= 1 && abs($0.minY - origin.y) <= 1
+      $0.width <= area.width + 1 && $0.height <= area.height + 1
+        && isAt($0.origin, origin(of: $0.size, centeredIn: area))
     } ?? false
   }
 
@@ -342,11 +390,18 @@ public struct AppLauncher: Sendable {
     )
   }
 
-  /// Whether window `id` covers `area` from its top-left corner, as the window server shows it.
-  private func covers(_ id: CGWindowID, _ area: CGRect) -> Bool {
+  /// Whether window `id` fills `area` from its top-left corner, as the window server shows it.
+  private func matches(_ id: CGWindowID, _ area: CGRect) -> Bool {
     WindowServer.frame(of: id).map {
-      abs($0.minX - area.minX) <= 1 && abs($0.minY - area.minY) <= 1 && $0.width >= area.width - 1
-        && $0.height >= area.height - 1
+      isAt($0.origin, area.origin) && abs($0.width - area.width) <= 1 && abs($0.height - area.height) <= 1
     } ?? false
+  }
+
+  private func isAt(_ id: CGWindowID, _ point: CGPoint) -> Bool {
+    WindowServer.frame(of: id).map { isAt($0.origin, point) } ?? false
+  }
+
+  private func isAt(_ a: CGPoint, _ b: CGPoint) -> Bool {
+    abs(a.x - b.x) <= 1 && abs(a.y - b.y) <= 1
   }
 }

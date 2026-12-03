@@ -77,7 +77,10 @@ final class HostModel {
     windows = StageWindows(
       stage: { [weak self] in self?.stage },
       tellController: { [weak self] in self?.tellController($0) },
-      onDisplayChanged: { [weak self] in self?.relayServer?.displayChanged() },
+      onDisplayChanged: { [weak self] in
+        self?.relayServer?.displayChanged()
+        self?.frontApp.followFocus()
+      },
       onPlaced: { [weak self] in self?.frontApp.followFocus() }
     )
     frontApp = FrontAppFeed(
@@ -179,10 +182,7 @@ final class HostModel {
         defer { stageMaking = nil }
         if let spareDisplay, spareDisplay.highDynamicRange == options.hdr {
           self.spareDisplay = nil
-          // A display made roomier for its last window starts the session at the phone's scale.
-          if spareDisplay.geometry != options.display || spareDisplay.pointScale != 1 {
-            await spareDisplay.resize(to: options.display)
-          }
+          await spareDisplay.resize(to: options.display)
           stage = spareDisplay
           return
         }
@@ -262,6 +262,7 @@ final class HostModel {
       guard pendingResize == nil else { continue }
       await windows.stageResized()
       relayServer?.displayResized(to: stage.geometry)
+      frontApp.followFocus()
     }
   }
 

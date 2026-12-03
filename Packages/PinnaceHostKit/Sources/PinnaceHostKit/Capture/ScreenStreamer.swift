@@ -105,6 +105,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// has work; suspended, `isTicking` false, while the screen stays still, and woken by the next frame.
   private var timer: DispatchSourceTimer?
   private var isTicking = false
+  private var isReconfiguring = false
+  private var needsReconfigure = false
 
   public init(
     displayID: CGDirectDisplayID,
@@ -172,6 +174,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         return stream.stopCapture { _ in }
       }
       self.stream = stream
+      if needsReconfigure { reconfigure() }
       systemAudio = tap
       audio = AudioEncoder()
       onQuality(quality)
@@ -507,9 +510,20 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   }
 
   private func reconfigure() {
-    guard let stream else { return }
-    let configuration = configuration()
-    Task { try? await stream.updateConfiguration(configuration) }
+    needsReconfigure = true
+    guard !isReconfiguring, let stream else { return }
+    needsReconfigure = false
+    isReconfiguring = true
+    let next = configuration()
+    Task { [weak self] in
+      try? await stream.updateConfiguration(next)
+      self?.queue.async { [weak self] in
+        guard let self else { return }
+        isReconfiguring = false
+        needsKeyframe = true
+        if needsReconfigure { reconfigure() }
+      }
+    }
   }
 
   private func configuration() -> SCStreamConfiguration {

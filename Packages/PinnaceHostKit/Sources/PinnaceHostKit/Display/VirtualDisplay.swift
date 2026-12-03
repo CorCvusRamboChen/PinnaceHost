@@ -61,7 +61,7 @@ public final class VirtualDisplay {
     // The first mode a new display gets is its 1x one, however HiDPI its settings; only a later change picks the
     // HiDPI mode. So it starts a point wider and then takes its real size.
     await apply(width: geometry.width / 2 + 1, height: geometry.height / 2 + Self.dockStrip)
-    menuBarHeight = await measureMenuBar()
+    menuBarHeight = measureMenuBar()
     await resize(to: geometry)
     // Some Macs, virtual machines among them, never give a virtual display its HiDPI mode, only a 1x one with twice the
     // points, which shows Mac apps at half their size. The display then takes a 1x mode at the same points.
@@ -105,18 +105,15 @@ public final class VirtualDisplay {
   public private(set) var pointScale = 1.0
 
   /// The part of the display where windows go, in global coordinates, top-left origin, as `CGDisplayBounds` gives
-  /// them: below the menu bar and above the strip, capped to the target size while a resize settles.
+  /// them: below the menu bar and above the strip.
   public var area: CGRect {
     let bounds = CGDisplayBounds(id)
     let menuBar = CGFloat(menuBarHeight)
     return CGRect(
       x: bounds.minX,
       y: bounds.minY + menuBar,
-      width: min(bounds.width, (CGFloat(geometry.width / 2) * pointScale).rounded(.up)),
-      height: min(
-        bounds.height - menuBar - CGFloat(Self.dockStrip),
-        (CGFloat(geometry.height / 2) * pointScale).rounded(.up)
-      )
+      width: bounds.width,
+      height: bounds.height - menuBar - CGFloat(Self.dockStrip)
     )
   }
 
@@ -152,7 +149,10 @@ public final class VirtualDisplay {
 
   /// Gives the display one mode `width` by `height` points, `pixelsPerPoint` pixels to each, and returns once it has it.
   private func apply(width: Int, height: Int) async {
-    keepPointerInside()
+    let pixelWidth = width * pixelsPerPoint
+    let pixelHeight = height * pixelsPerPoint
+    guard !isSettled(pixelWidth: pixelWidth, pixelHeight: pixelHeight) else { return }
+    keepPointerInside(width: width, height: height)
     let settings = CGVirtualDisplaySettings()
     settings.hiDPI = pixelsPerPoint == 2 ? 1 : 0
     settings.modes = [
@@ -162,45 +162,54 @@ public final class VirtualDisplay {
       )
     ]
     display.apply(settings)
-    await settle { $0.width == width * pixelsPerPoint && $0.height == height * pixelsPerPoint }
-    keepPointerInside()
+    for _ in 0..<80 where !isSettled(pixelWidth: pixelWidth, pixelHeight: pixelHeight) {
+      try? await Task.sleep(for: .milliseconds(25))
+    }
   }
 
-  /// Pulls a pointer on this display into `area` so a shrink never clamps it onto the bottom edge and wakes the Dock.
-  private func keepPointerInside() {
+  /// Pulls a pointer on this display into the usable area of `width` by `height` points so a shrink never clamps it
+  /// onto the bottom edge and wakes the Dock.
+  private func keepPointerInside(width: Int, height: Int) {
     let bounds = CGDisplayBounds(id)
     guard let cursor = CGEvent(source: nil)?.location, bounds.contains(cursor) else { return }
-    let safe = area
-    guard !safe.contains(cursor) else { return }
+    let menuBar = CGFloat(menuBarHeight)
+    let safe = CGRect(
+      x: bounds.minX,
+      y: bounds.minY + menuBar,
+      width: CGFloat(width),
+      height: CGFloat(height - menuBarHeight - Self.dockStrip)
+    )
+    guard safe.width > 0, safe.height > 0, !safe.contains(cursor) else { return }
     CGWarpMouseCursorPosition(CGPoint(
       x: min(max(cursor.x, safe.minX), safe.maxX - 1),
       y: min(max(cursor.y, safe.minY), safe.maxY - 1)
     ))
   }
 
-  /// Waits up to two seconds for the display's mode to match.
-  private func settle(until matches: (DisplaySize) -> Bool) async {
-    for _ in 0..<40 {
-      if let mode = CGDisplayCopyDisplayMode(id),
-         matches(DisplaySize(width: mode.pixelWidth, height: mode.pixelHeight)) {
-        return
-      }
-      try? await Task.sleep(for: .milliseconds(50))
-    }
+  /// Whether CoreGraphics and AppKit have both settled on a mode of `pixelWidth` by `pixelHeight` pixels:
+  /// `CGDisplayCopyDisplayMode` updates before `CGDisplayBounds` and `NSScreen` do, and sizing windows or cropping the
+  /// stream before those follow clamps both to the old bounds.
+  private func isSettled(pixelWidth: Int, pixelHeight: Int) -> Bool {
+    guard let mode = CGDisplayCopyDisplayMode(id),
+          mode.pixelWidth == pixelWidth, mode.pixelHeight == pixelHeight
+    else { return false }
+    let bounds = CGDisplayBounds(id)
+    guard Int(bounds.width.rounded()) == mode.width,
+          Int(bounds.height.rounded()) == mode.height,
+          let screen = NSScreen.screens.first(where: { $0.displayID == id })
+    else { return false }
+    return Int(screen.frame.width.rounded()) == mode.width
+      && Int(screen.frame.height.rounded()) == mode.height
   }
 
-  /// The menu bar's height from its screen's frame and visible frame, which differ at the top by the bar. AppKit learns
-  /// of a new display a moment after CoreGraphics does, so it is waited for.
-  private func measureMenuBar() async -> Int {
-    for _ in 0..<20 {
-      if let screen = NSScreen.screens.first(where: { $0.displayID == id }) {
-        let height = Int((screen.frame.maxY - screen.visibleFrame.maxY).rounded())
-        log.notice("Menu bar on display \(self.id): \(height) points")
-        return height
-      }
-      try? await Task.sleep(for: .milliseconds(50))
+  /// The menu bar's height from its screen's frame and visible frame, which differ at the top by the bar.
+  private func measureMenuBar() -> Int {
+    guard let screen = NSScreen.screens.first(where: { $0.displayID == id }) else {
+      log.error("Display \(self.id) not in AppKit's screens; taken to have no menu bar")
+      return 0
     }
-    log.error("Display \(self.id) not in AppKit's screens after 1 s; taken to have no menu bar")
-    return 0
+    let height = Int((screen.frame.maxY - screen.visibleFrame.maxY).rounded())
+    log.notice("Menu bar on display \(self.id): \(height) points")
+    return height
   }
 }

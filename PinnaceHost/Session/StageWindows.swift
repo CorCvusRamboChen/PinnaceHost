@@ -29,10 +29,8 @@ final class StageWindows {
   private var homes: [CGWindowID: CGRect] = [:]
   /// Every window that existed when the last one was put on the stage: a window not among them is new.
   private var windowsAtPlacement: Set<CGWindowID>?
-  /// The focused window at the last look, while the stage shows a window.
-  private var lastFocus: CGWindowID?
-  /// Whether `awaitWindow` is looking for the window another app opens; focus changes are its own meanwhile.
-  private var awaiting = false
+  /// Another app whose window is awaited on the stage.
+  private var follow: (pid: pid_t, task: Task<Void, Never>)?
   /// Launches under way, which move windows and focus themselves.
   private var launching = 0
   /// Looks for the shown window closing, while the stage shows one.
@@ -78,13 +76,13 @@ final class StageWindows {
 
   /// Chooses item `item` of the Dock menu of the app at `path`, replying `menuFailed` when it can't, and puts on the
   /// stage the window it brings forward within 10 s, as Parallels Desktop's Control Center or a virtual machine it
-  /// resumes: a new one, or one of that app's. A window of another app taking focus, as hiding or quitting the app gives
-  /// it, stays where it is.
+  /// resumes: a new one, or one of that app's.
   func pressDockMenuItem(_ item: [Int], ofAppAt path: String, reply: (ControlResponse) -> Void) async {
+    cancelFollow(uncover: false)
     launching += 1
     defer { launching -= 1 }
     let windowsBefore = WindowServer.windowIDs()
-    let focusBefore = await launcher.focusedWindow()?.id
+    let focusBefore = await frontmostStandardWindow()?.id
     do throws(MenuBarError) {
       try await DockMenuReader().press(item, ofAppAt: path)
     } catch {
@@ -92,16 +90,14 @@ final class StageWindows {
     }
     let start = ContinuousClock.now
     while ContinuousClock.now - start < .seconds(10) {
-      try? await Task.sleep(for: .milliseconds(150))
-      guard let focus = await launcher.focusedWindow(), focus.id != focusBefore, focus.id != placement?.windowID
+      try? await Task.sleep(for: .milliseconds(100))
+      guard let focus = await frontmostStandardWindow(), focus.id != focusBefore, focus.id != placement?.windowID
       else { continue }
-      let app = NSRunningApplication(processIdentifier: focus.processIdentifier)
+      let app = NSRunningApplication(processIdentifier: focus.pid)
       guard !windowsBefore.contains(focus.id) || app?.bundleURL?.path == path else { continue }
-      lastFocus = focus.id
       reply(.awaitingWindow(appName: app?.localizedName ?? ""))
-      return await show(window: focus.id, of: focus.processIdentifier, reply: reply)
+      return await show(window: focus.id, of: focus.pid, reply: reply)
     }
-    lastFocus = await launcher.focusedWindow()?.id
   }
 
   /// The stage is about to be made: the windows' frames now are where those macOS brings onto it go back to.
@@ -109,14 +105,33 @@ final class StageWindows {
     homes = WindowServer.frames()
   }
 
-  /// The stage took the size of a phone that turned, at its own scale again, which the shown window may not fit.
-  func stageResized() async {
+  /// Stops post-launch settling and clears earlier room overrides before the stage itself changes size, so window events
+  /// emitted mid-resize don't race against the new geometry.
+  func stageWillResize() {
+    settling?.cancel()
+    settling = nil
     extraRoom = .zero
-    await fitPlacedWindow()
+  }
+
+  /// The stage took a new size at its own scale again, which the shown window and any focused auxiliary panel follow.
+  func stageResized() async {
+    await fitPlacedWindow(resized: true)
+    guard let placement, placement.windowID != 0 else { return }
+    if windowButtons.isEmpty {
+      windowButtons = await launcher.titleBarButtons(of: placement) ?? []
+      placeButtons()
+    }
+    if let area = stage()?.area,
+       let focus = await launcher.focusedWindow(of: placement.processIdentifier),
+       focus.kind == .auxiliary, let frame = focus.frame,
+       frame.width > 0, frame.height > 0, !area.insetBy(dx: -2, dy: -2).contains(frame) {
+      await launcher.fitAuxiliary(window: focus.id, of: placement.processIdentifier, in: area)
+    }
   }
 
   /// The last session ended and the stage is no longer shown.
   func stageClosed() {
+    cancelFollow(uncover: false)
     windowsAtPlacement = nil
     settling?.cancel()
     settling = nil
@@ -126,6 +141,7 @@ final class StageWindows {
 
   /// Puts every window shown on the stage back where it came from, off `stageBounds`, and returns how many.
   func restoreAll(offStage stageBounds: CGRect) async -> Int {
+    cancelFollow(uncover: false)
     let placed = [placement].compactMap { $0 } + kept
     placement = nil
     kept = []
@@ -143,6 +159,7 @@ final class StageWindows {
     reply: (ControlResponse) -> Void,
     _ body: (@escaping AppLauncher.WindowArea) async throws(LaunchError) -> WindowPlacement
   ) async {
+    cancelFollow(uncover: false)
     launching += 1
     defer { launching -= 1 }
     let start = ContinuousClock.now
@@ -170,8 +187,6 @@ final class StageWindows {
       if placement == nil { placement = earlier ?? placed }
       watchPlacements()
       windowsAtPlacement = WindowServer.windowIDs()
-      // Focus changes while the window moved were ignored; focus ends on the window shown.
-      lastFocus = placed.windowID
       // The window is on the phone's display, already filled to it, so the phone stops waiting. A window that needs more
       // room gets it after: its app is often too busy right after the move to be asked again for seconds.
       reply(.launched)
@@ -225,20 +240,18 @@ final class StageWindows {
     }
   }
 
-  /// Fills the shown window to the stage's area, after the stage changed size or the window was placed. A window still
-  /// larger than the area, its app keeping it larger than the minimum it lists, gives the stage more points: the part
-  /// past the display's edge wouldn't show.
-  private func fitPlacedWindow() async {
+  /// Fills the shown window to the stage's area, after the stage changed size or the window was placed. When its app
+  /// answers and still keeps the window larger than the area, the stage gets more points so the rest of it shows.
+  private func fitPlacedWindow(resized: Bool = false) async {
     guard let stage = stage(), let placement, placement.windowID != 0 else { return }
     defer { placeButtons() }
-    await makeRoom(for: placement.windowID)
-    await launcher.fill(placement, in: stage.area)
-    guard let frame = WindowServer.frame(of: placement.windowID) else { return }
-    let area = stage.area
-    guard frame.width > area.width + 1 || frame.height > area.height + 1 else { return }
-    log.info("Window \(placement.windowID) is \(Int(frame.width))x\(Int(frame.height)) pt on a \(Int(area.width))x\(Int(area.height)) pt area; making room")
-    extraRoom = CGSize(width: max(extraRoom.width, frame.width), height: max(extraRoom.height, frame.height))
-    await makeRoom(for: placement.windowID)
+    await makeRoom(for: placement.windowID, notify: !resized)
+    guard let kept = await launcher.fill(placement, in: stage.area, resized: resized),
+          kept.width > stage.area.width + 1 || kept.height > stage.area.height + 1
+    else { return }
+    log.info("Window \(placement.windowID) kept \(Int(kept.width))x\(Int(kept.height)) pt on a \(Int(stage.area.width))x\(Int(stage.area.height)) pt area; making room")
+    extraRoom = CGSize(width: max(extraRoom.width, kept.width), height: max(extraRoom.height, kept.height))
+    await makeRoom(for: placement.windowID, notify: !resized)
     await launcher.fill(placement, in: stage.area)
   }
 
@@ -252,68 +265,95 @@ final class StageWindows {
   /// Gives the stage's area the points window `id` needs, and no more: the phone's own size, or the smallest the window's
   /// app lets it be when that is larger, as Music's 980 pt wide window on a phone held upright, which then shows all of
   /// it, smaller. A window that fits the phone gets the phone's size back from the one before.
-  private func makeRoom(for id: CGWindowID) async {
+  private func makeRoom(for id: CGWindowID, notify: Bool = true) async {
     guard let stage = stage() else { return }
     let minimum = WindowServer.minimumSize(of: id) ?? .zero
     let needed = CGSize(width: max(minimum.width, extraRoom.width), height: max(minimum.height, extraRoom.height))
     guard await stage.fit(needed) else { return }
     log.info("Window \(id) needs at least \(Int(needed.width))x\(Int(needed.height)) pt; display points scaled \(stage.pointScale)")
-    onDisplayChanged()
+    if notify { onDisplayChanged() }
   }
 
-  /// Puts a window opened from the shown one, such as a document double-clicked in Finder, on the stage in its place.
-  /// Only a new window that takes focus from the shown one counts, so someone at the Mac switching to their own windows
-  /// keeps them. Runs on each change `FocusWatcher` reports.
+  /// Follows focus from the shown window: within the same app without covering the stream (pulling auxiliary panels such
+  /// as Quick Look onto the stage if they opened elsewhere), or into another regular app when the shown window is still
+  /// open on the stage.
   func focusChanged() async {
-    guard placement != nil else {
-      lastFocus = nil
+    guard let placed = placement, launching == 0,
+          let app = NSWorkspace.shared.frontmostApplication, app != .current, app.activationPolicy == .regular
+    else { return }
+
+    if app.processIdentifier != placed.processIdentifier {
+      guard follow?.pid != app.processIdentifier, isStillShowing(placed) else { return }
+      cancelFollow(uncover: false)
+      let pid = app.processIdentifier
+      follow = (pid, Task { await awaitWindow(of: app, replacing: placed.windowID) })
       return
     }
-    guard launching == 0, !awaiting else { return }
-    let focus = await launcher.focusedWindow()
-    guard launching == 0, !awaiting, focus?.id != lastFocus, let placed = placement, placed.windowID == lastFocus else {
-      if let focus { lastFocus = focus.id }
-      return
+
+    cancelFollow(uncover: true)
+    guard let focus = await launcher.focusedWindow(of: placed.processIdentifier),
+          placement?.windowID == placed.windowID, launching == 0, focus.id != placed.windowID
+    else { return }
+
+    switch focus.kind {
+    case .standard where windowsAtPlacement?.contains(focus.id) == false || isStillShowing(placed):
+      await show(window: focus.id, of: placed.processIdentifier, reply: tellController)
+    case .auxiliary:
+      if let area = stage()?.area, let frame = focus.frame,
+         frame.width > 0, frame.height > 0, !area.insetBy(dx: -2, dy: -2).contains(frame) {
+        await launcher.fitAuxiliary(window: focus.id, of: placed.processIdentifier, in: area)
+      }
+    default:
+      break
     }
-    // Another app came forward from the shown window. Its window can take seconds, and apps such as Microsoft Word report
-    // neither its creation nor its focus to Accessibility while they load, so it is looked for until it comes.
-    guard let focus, focus.processIdentifier == placed.processIdentifier else {
-      return await awaitWindow(replacing: placed.windowID)
-    }
-    // A window of the same app is already there to move, so the phone isn't told an app is opening.
-    lastFocus = focus.id
-    guard windowsAtPlacement?.contains(focus.id) == false else { return }
-    await show(focus)
   }
 
-  /// Looks for a new window taking focus in the frontmost app, which took it from window `shownID` on the stage, and puts
-  /// it there. The phone covers its stream from the start, so it never shows the old window for seconds. An app opening
-  /// a document comes forward with its existing windows first, so only a window that wasn't there when the shown one was
-  /// placed counts.
-  private func awaitWindow(replacing shownID: CGWindowID) async {
-    guard let app = NSWorkspace.shared.frontmostApplication else { return }
-    awaiting = true
-    defer { awaiting = false }
+  /// Watches `app` after it took focus from `shownID` on the stage: a new standard window comes over at once; an
+  /// existing focused window (such as Safari opening a new tab) comes over after `350 ms` if no new window opens first.
+  private func awaitWindow(of app: NSRunningApplication, replacing shownID: CGWindowID) async {
+    let pid = app.processIdentifier
     tellController(.awaitingWindow(appName: app.localizedName ?? ""))
     let start = ContinuousClock.now
-    // A cold launch shows its first window long after it comes forward.
+    var reusableSince: ContinuousClock.Instant?
     while ContinuousClock.now - start < .seconds(10) || !app.isFinishedLaunching && ContinuousClock.now - start < .seconds(30) {
-      try? await Task.sleep(for: .milliseconds(150))
-      // The session ended, or the phone picked a window itself.
-      guard placement?.windowID == shownID, launching == 0 else { return }
-      guard let focus = await launcher.focusedWindow() else { continue }
-      if focus.id == shownID { break }
-      guard windowsAtPlacement?.contains(focus.id) == false else { continue }
-      lastFocus = focus.id
-      awaiting = false
-      return await show(focus)
+      if let focus = await launcher.focusedWindow(of: pid), focus.kind == .standard, focus.id != shownID {
+        let isNew = windowsAtPlacement?.contains(focus.id) == false
+        if isNew || reusableSince.map({ ContinuousClock.now - $0 >= .milliseconds(350) }) == true {
+          follow = nil
+          return await show(window: focus.id, of: pid, reply: tellController)
+        }
+        if app.isFinishedLaunching, reusableSince == nil { reusableSince = .now }
+      } else {
+        reusableSince = nil
+      }
+      try? await Task.sleep(for: .milliseconds(100))
+      guard !Task.isCancelled, follow?.pid == pid, placement?.windowID == shownID, launching == 0 else { return }
     }
-    lastFocus = await launcher.focusedWindow()?.id
+    guard !Task.isCancelled, follow?.pid == pid, placement?.windowID == shownID, launching == 0 else { return }
+    follow = nil
     tellController(.noWindowOpened)
   }
 
-  private func show(_ window: (id: CGWindowID, processIdentifier: pid_t)) async {
-    await show(window: window.id, of: window.processIdentifier, reply: tellController)
+  private func cancelFollow(uncover: Bool) {
+    guard let active = follow else { return }
+    follow = nil
+    active.task.cancel()
+    if uncover { tellController(.noWindowOpened) }
+  }
+
+  private func isStillShowing(_ placed: WindowPlacement) -> Bool {
+    guard placed.windowID != 0,
+          let owner = NSRunningApplication(processIdentifier: placed.processIdentifier),
+          !owner.isTerminated, !owner.isHidden
+    else { return false }
+    return WindowServer.isOnScreen(placed.windowID)
+  }
+
+  private func frontmostStandardWindow() async -> (id: CGWindowID, pid: pid_t)? {
+    guard let app = NSWorkspace.shared.frontmostApplication, app.activationPolicy == .regular,
+          let focus = await launcher.focusedWindow(of: app.processIdentifier), focus.kind == .standard
+    else { return nil }
+    return (focus.id, app.processIdentifier)
   }
 
   /// Where `placement`'s window goes back to, off the stage. macOS remembers the display a window was on by its ID, so a
