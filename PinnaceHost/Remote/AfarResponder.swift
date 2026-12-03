@@ -5,7 +5,7 @@ import PinnaceHostKit
 import PinnaceProtocol
 import Synchronization
 
-private let log = Logger.host("Remote")
+nonisolated private let log = Logger.host("Remote")
 
 /// Writes the ICE and TURN libraries' records to the log under "ICE", for attempts that never connect.
 nonisolated private final class IceLog: LogSink {

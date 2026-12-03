@@ -357,7 +357,7 @@ final class HostModel {
       // The icons, in the launcher's order from the top: the windows' apps, the Dock, the grid. The window previews,
       // slower to capture and larger, come after, and each window shows its app's icon until its own arrives.
       var seen = Set(cachedIcons)
-      let paths = contents.windows.compactMap(\.appPath) + (contents.dock + contents.apps).map(\.path)
+      let paths = contents.windows.compactMap(\.appPath) + contents.dock.map(\.path) + contents.apps.map(\.path)
       let missing = paths.filter { seen.insert($0).inserted }
       await launcher.icons(missing) { reply.blob(.appIcon(path: $0, png: $1)) }
       log.notice("Launcher sent \(missing.count) icons by \(ContinuousClock.now - start, privacy: .public)")

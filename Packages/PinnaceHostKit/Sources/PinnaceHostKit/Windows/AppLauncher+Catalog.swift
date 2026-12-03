@@ -135,7 +135,7 @@ extension AppLauncher {
   /// The Dock's apps in its order, from the Dock's own Accessibility list: one AXList of AXDockItems, kept apps first,
   /// then running ones, then folders and the Trash. That isn't a documented contract, but has held for many macOS
   /// releases; should it change, the launcher only goes without its Dock row. Works with the Dock hidden too.
-  private func dock() -> [LauncherApp] {
+  private func dock() -> [DockApp] {
     guard let process = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return [] }
     let dock = AXUIElementCreateApplication(process.processIdentifier)
     let list = (dock.value(kAXChildrenAttribute) as? [AXUIElement] ?? []).first { $0.value(kAXRoleAttribute) as? String == kAXListRole }
@@ -150,10 +150,9 @@ extension AppLauncher {
       // The phone's launcher already is what the Apps (Launchpad) tile opens.
       guard identifier != "com.apple.apps.launcher", identifier != "com.apple.launchpad.launcher" else { return nil }
       let fileName = url.deletingPathExtension().lastPathComponent
-      return LauncherApp(
+      return DockApp(
         path: url.path,
         name: item.value(kAXTitleAttribute) as? String ?? fileName,
-        fileName: fileName,
         isRunning: identifier.map(running.contains) ?? false,
         badge: (item.value("AXStatusLabel") as? String).flatMap { $0.isEmpty ? nil : $0 }
       )
@@ -161,7 +160,6 @@ extension AppLauncher {
   }
 
   private func applications() -> [LauncherApp] {
-    let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
     let folders = ["/Applications", "/System/Applications", FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications").path]
     let bundles = folders.flatMap { appBundles(in: URL(filePath: $0), depth: 1) }
       + [URL(filePath: "/System/Library/CoreServices/Finder.app")]
@@ -185,8 +183,7 @@ extension AppLauncher {
         return LauncherApp(
           path: url.path,
           name: name ?? fileName,
-          fileName: fileName,
-          isRunning: identifier.map(running.contains) ?? false
+          fileName: fileName
         )
       }
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

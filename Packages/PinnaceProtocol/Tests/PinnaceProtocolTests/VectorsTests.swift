@@ -218,7 +218,7 @@ private struct Vectors: Codable, Equatable {
       windows: [],
       dock: [],
       apps: ["Calendar", "Mail", "Maps", "Music", "Notes", "Photos", "Reminders", "Safari"].map {
-        LauncherApp(path: "/System/Applications/\($0).app", name: $0, fileName: $0, isRunning: false)
+        LauncherApp(path: "/System/Applications/\($0).app", name: $0, fileName: $0)
       }
     )))
 

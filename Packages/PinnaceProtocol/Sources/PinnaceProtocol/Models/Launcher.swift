@@ -5,13 +5,13 @@ public struct LauncherContents: Codable, Hashable, Sendable {
   public var windows: [LauncherWindow]
   /// In the Dock's order: the apps kept there, running or not, then those only running. Empty when the Dock can't be
   /// read.
-  public var dock: [LauncherApp]
+  public var dock: [DockApp]
   /// Sorted by name.
   public var apps: [LauncherApp]
   /// Why the list is incomplete, for example when the host may not see other apps' windows.
   public var notice: String?
 
-  public init(windows: [LauncherWindow], dock: [LauncherApp], apps: [LauncherApp], notice: String? = nil) {
+  public init(windows: [LauncherWindow], dock: [DockApp], apps: [LauncherApp], notice: String? = nil) {
     self.windows = windows
     self.dock = dock
     self.apps = apps
@@ -52,6 +52,27 @@ public struct LauncherWindow: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+public struct DockApp: Codable, Hashable, Sendable, Identifiable {
+  public var path: String
+  public var name: String
+  public var isRunning: Bool
+  /// What the Dock's badge on the app says, such as an unread count.
+  public var badge: String?
+
+  public var id: String { path }
+
+  public init(path: String, name: String, isRunning: Bool, badge: String? = nil) {
+    self.path = path
+    self.name = name
+    self.isRunning = isRunning
+    self.badge = badge
+  }
+
+  enum CodingKeys: Int, CodingKey {
+    case path, name, isRunning, badge
+  }
+}
+
 public struct LauncherApp: Codable, Hashable, Sendable, Identifiable {
   /// The bundle path, for example "/System/Applications/Notes.app".
   public var path: String
@@ -59,21 +80,16 @@ public struct LauncherApp: Codable, Hashable, Sendable, Identifiable {
   public var name: String
   /// The bundle's file name without ".app", usually English, so "notes" also finds 备忘录.
   public var fileName: String
-  public var isRunning: Bool
-  /// What the Dock's badge on the app says, such as an unread count; known only for apps in the Dock.
-  public var badge: String?
 
   public var id: String { path }
 
-  public init(path: String, name: String, fileName: String, isRunning: Bool, badge: String? = nil) {
+  public init(path: String, name: String, fileName: String) {
     self.path = path
     self.name = name
     self.fileName = fileName
-    self.isRunning = isRunning
-    self.badge = badge
   }
 
   enum CodingKeys: Int, CodingKey {
-    case path, name, fileName, isRunning, badge
+    case path, name, fileName
   }
 }

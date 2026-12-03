@@ -151,8 +151,8 @@ import Testing
     .menuFailed(message: "需要辅助功能权限"),
     .launcher(contents: LauncherContents(
       windows: [LauncherWindow(id: 4242, pid: 501, title: "下载", appName: "访达", appPath: "/System/Library/CoreServices/Finder.app", width: 920, height: 436)],
-      dock: [LauncherApp(path: "/System/Applications/Mail.app", name: "邮件", fileName: "Mail", isRunning: true, badge: "447")],
-      apps: [LauncherApp(path: "/System/Applications/Notes.app", name: "备忘录", fileName: "Notes", isRunning: false)],
+      dock: [DockApp(path: "/System/Applications/Mail.app", name: "邮件", isRunning: true, badge: "447")],
+      apps: [LauncherApp(path: "/System/Applications/Notes.app", name: "备忘录", fileName: "Notes")],
       notice: "需要屏幕录制权限才能显示窗口"
     )),
     .launched,

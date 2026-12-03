@@ -453,7 +453,7 @@ pub struct MenuItem {
 #[serde(deny_unknown_fields)]
 pub struct LauncherContents {
     pub windows: Vec<LauncherWindow>,
-    pub dock: Vec<LauncherApp>,
+    pub dock: Vec<DockApp>,
     pub apps: Vec<LauncherApp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
@@ -475,13 +475,20 @@ pub struct LauncherWindow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DockApp {
+    pub path: String,
+    pub name: String,
+    pub is_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LauncherApp {
     pub path: String,
     pub name: String,
     pub file_name: String,
-    pub is_running: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub badge: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -682,10 +689,9 @@ mod tests {
                         width: 800.0,
                         height: 600.5,
                     }],
-                    dock: vec![LauncherApp {
+                    dock: vec![DockApp {
                         path: "/Applications/Mail.app".into(),
                         name: "Mail".into(),
-                        file_name: "Mail".into(),
                         is_running: true,
                         badge: Some("3".into()),
                     }],
