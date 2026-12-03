@@ -200,8 +200,8 @@ final class StageWindows {
     }
   }
 
-  /// Tells the operating session when the shown window closes, or its app quits, and the stage shows nothing, for the
-  /// phone to open its launcher. Accessibility reports no window closing reliably; the window server does.
+  /// Tells the operating session when the shown window closes and nothing remains on the stage, for the phone to open
+  /// its launcher; when an earlier window is still on the stage underneath, it takes over instead.
   private func watchPlacements() {
     placementWatch?.cancel()
     // A window without an ID was never found again anyway.
@@ -211,9 +211,21 @@ final class StageWindows {
         guard placement?.windowID == windowID else { return }
         placement = nil
         windowsAtPlacement = nil
-        tellController(.windowClosed)
+        await resumeUnderlyingWindow()
         return
       }
+    }
+  }
+
+  private func resumeUnderlyingWindow() async {
+    while placement == nil, launching == 0, let underlying = kept.last(where: isOnStage) {
+      await show(window: underlying.windowID, of: underlying.processIdentifier) { [self] response in
+        if case .launched = response { tellController(.launched) }
+      }
+      if placement == nil { kept.removeAll { $0.windowID == underlying.windowID } }
+    }
+    if placement == nil, launching == 0 {
+      tellController(.windowClosed)
     }
   }
 
@@ -347,6 +359,13 @@ final class StageWindows {
           !owner.isTerminated, !owner.isHidden
     else { return false }
     return WindowServer.isOnScreen(placed.windowID)
+  }
+
+  private func isOnStage(_ placed: WindowPlacement) -> Bool {
+    guard isStillShowing(placed), let stage = stage(), let frame = WindowServer.frame(of: placed.windowID) else {
+      return false
+    }
+    return CGDisplayBounds(stage.id).intersects(frame.insetBy(dx: 2, dy: 2))
   }
 
   private func frontmostStandardWindow() async -> (id: CGWindowID, pid: pid_t)? {

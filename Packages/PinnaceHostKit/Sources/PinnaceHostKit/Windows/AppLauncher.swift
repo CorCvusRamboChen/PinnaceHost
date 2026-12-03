@@ -156,10 +156,15 @@ public struct AppLauncher: Sendable {
     guard let window = app.element(kAXFocusedWindowAttribute), let id = window.windowID else { return nil }
     let role = window.value(kAXRoleAttribute) as? String
     let subrole = window.value(kAXSubroleAttribute) as? String ?? ""
-    let kind: FocusedWindow.Kind = if subrole == kAXStandardWindowSubrole {
-      .standard
-    } else if role == kAXSheetRole || subrole.isEmpty || subrole == "AXSheet" || subrole == kAXUnknownSubrole {
+    let identifier = window.value(kAXIdentifierAttribute) as? String
+    // Modeless open/save panels (`NSOpenPanel.begin`) report `AXStandardWindow`, though they are transient dialogs.
+    let isDialogPanel = window.value(kAXModalAttribute) as? Bool == true
+      || identifier == "open-panel" || identifier == "save-panel"
+      || (window.element(kAXCancelButtonAttribute) != nil && window.element(kAXFullScreenButtonAttribute) == nil)
+    let kind: FocusedWindow.Kind = if role == kAXSheetRole || subrole.isEmpty || subrole == "AXSheet" || subrole == kAXUnknownSubrole {
       .ignored
+    } else if subrole == kAXStandardWindowSubrole, !isDialogPanel {
+      .standard
     } else {
       .auxiliary
     }
