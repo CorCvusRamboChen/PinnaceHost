@@ -19,70 +19,84 @@ pub enum DecodedIpPacket {
     Ignored,
 }
 
-pub fn encode_udp_packet(src: SocketAddr, dst: SocketAddr, payload: &[u8]) -> Option<Vec<u8>> {
+pub const fn udp_packet_len(src: SocketAddr, dst: SocketAddr, payload_len: usize) -> Option<usize> {
     match (src, dst) {
-        (SocketAddr::V4(s), SocketAddr::V4(d)) => Some(encode_ipv4_udp(*s.ip(), s.port(), *d.ip(), d.port(), payload)),
-        (SocketAddr::V6(s), SocketAddr::V6(d)) => Some(encode_ipv6_udp(*s.ip(), s.port(), *d.ip(), d.port(), payload)),
+        (SocketAddr::V4(_), SocketAddr::V4(_)) if 28 + payload_len <= u16::MAX as usize => Some(28 + payload_len),
+        (SocketAddr::V6(_), SocketAddr::V6(_)) if 8 + payload_len <= u16::MAX as usize => Some(48 + payload_len),
         _ => None,
     }
 }
 
-fn encode_ipv4_udp(src_ip: Ipv4Addr, src_port: u16, dst_ip: Ipv4Addr, dst_port: u16, payload: &[u8]) -> Vec<u8> {
+/// Appends an IPv4/IPv6 + UDP packet directly into `buf` without intermediate allocations.
+pub fn write_udp_packet(buf: &mut Vec<u8>, src: SocketAddr, dst: SocketAddr, payload: &[u8]) {
+    match (src, dst) {
+        (SocketAddr::V4(s), SocketAddr::V4(d)) => write_ipv4_udp(buf, *s.ip(), s.port(), *d.ip(), d.port(), payload),
+        (SocketAddr::V6(s), SocketAddr::V6(d)) => write_ipv6_udp(buf, *s.ip(), s.port(), *d.ip(), d.port(), payload),
+        _ => unreachable!("validated by udp_packet_len"),
+    }
+}
+
+#[cfg(test)]
+pub fn encode_udp_packet(src: SocketAddr, dst: SocketAddr, payload: &[u8]) -> Option<Vec<u8>> {
+    let mut pkt = Vec::with_capacity(udp_packet_len(src, dst, payload.len())?);
+    write_udp_packet(&mut pkt, src, dst, payload);
+    Some(pkt)
+}
+
+fn write_ipv4_udp(buf: &mut Vec<u8>, src_ip: Ipv4Addr, src_port: u16, dst_ip: Ipv4Addr, dst_port: u16, payload: &[u8]) {
+    let base = buf.len();
     let udp_len = (8 + payload.len()) as u16;
     let total_len = (20 + 8 + payload.len()) as u16;
-    let mut pkt = Vec::with_capacity(usize::from(total_len));
 
-    pkt.extend_from_slice(&[0x45, 0x00]); // Version 4, IHL 5 (20 bytes)
-    pkt.extend_from_slice(&total_len.to_be_bytes());
-    pkt.extend_from_slice(&[0x00, 0x00, 0x40, 0x00, 64, PROTO_UDP, 0x00, 0x00]);
-    pkt.extend_from_slice(&src_ip.octets());
-    pkt.extend_from_slice(&dst_ip.octets());
+    buf.extend_from_slice(&[0x45, 0x00]); // Version 4, IHL 5 (20 bytes)
+    buf.extend_from_slice(&total_len.to_be_bytes());
+    buf.extend_from_slice(&[0x00, 0x00, 0x40, 0x00, 64, PROTO_UDP, 0x00, 0x00]);
+    buf.extend_from_slice(&src_ip.octets());
+    buf.extend_from_slice(&dst_ip.octets());
 
-    let hdr_csum = checksum(&[&pkt[0..20]]);
-    pkt[10..12].copy_from_slice(&hdr_csum.to_be_bytes());
+    let hdr_csum = checksum(&[&buf[base..base + 20]]);
+    buf[base + 10..base + 12].copy_from_slice(&hdr_csum.to_be_bytes());
 
     let udp_len_be = udp_len.to_be_bytes();
-    pkt.extend_from_slice(&src_port.to_be_bytes());
-    pkt.extend_from_slice(&dst_port.to_be_bytes());
-    pkt.extend_from_slice(&udp_len_be);
+    buf.extend_from_slice(&src_port.to_be_bytes());
+    buf.extend_from_slice(&dst_port.to_be_bytes());
+    buf.extend_from_slice(&udp_len_be);
     let udp_csum = udp_checksum(&[
         &src_ip.octets(),
         &dst_ip.octets(),
         &[0, PROTO_UDP],
         &udp_len_be,
-        &pkt[20..26],
+        &buf[base + 20..base + 26],
         payload,
     ]);
-    pkt.extend_from_slice(&udp_csum.to_be_bytes());
-    pkt.extend_from_slice(payload);
-    pkt
+    buf.extend_from_slice(&udp_csum.to_be_bytes());
+    buf.extend_from_slice(payload);
 }
 
-fn encode_ipv6_udp(src_ip: Ipv6Addr, src_port: u16, dst_ip: Ipv6Addr, dst_port: u16, payload: &[u8]) -> Vec<u8> {
+fn write_ipv6_udp(buf: &mut Vec<u8>, src_ip: Ipv6Addr, src_port: u16, dst_ip: Ipv6Addr, dst_port: u16, payload: &[u8]) {
+    let base = buf.len();
     let udp_len = (8 + payload.len()) as u16;
-    let mut pkt = Vec::with_capacity(40 + usize::from(udp_len));
 
-    pkt.extend_from_slice(&[0x60, 0x00, 0x00, 0x00]);
-    pkt.extend_from_slice(&udp_len.to_be_bytes());
-    pkt.extend_from_slice(&[PROTO_UDP, 64]);
-    pkt.extend_from_slice(&src_ip.octets());
-    pkt.extend_from_slice(&dst_ip.octets());
+    buf.extend_from_slice(&[0x60, 0x00, 0x00, 0x00]);
+    buf.extend_from_slice(&udp_len.to_be_bytes());
+    buf.extend_from_slice(&[PROTO_UDP, 64]);
+    buf.extend_from_slice(&src_ip.octets());
+    buf.extend_from_slice(&dst_ip.octets());
 
-    pkt.extend_from_slice(&src_port.to_be_bytes());
-    pkt.extend_from_slice(&dst_port.to_be_bytes());
-    pkt.extend_from_slice(&udp_len.to_be_bytes());
+    buf.extend_from_slice(&src_port.to_be_bytes());
+    buf.extend_from_slice(&dst_port.to_be_bytes());
+    buf.extend_from_slice(&udp_len.to_be_bytes());
     let upper_len_be = u32::from(udp_len).to_be_bytes();
     let csum = udp_checksum(&[
         &src_ip.octets(),
         &dst_ip.octets(),
         &upper_len_be,
         &[0, 0, 0, PROTO_UDP],
-        &pkt[40..46],
+        &buf[base + 40..base + 46],
         payload,
     ]);
-    pkt.extend_from_slice(&csum.to_be_bytes());
-    pkt.extend_from_slice(payload);
-    pkt
+    buf.extend_from_slice(&csum.to_be_bytes());
+    buf.extend_from_slice(payload);
 }
 
 pub fn decode_ip_packet(raw: &[u8]) -> DecodedIpPacket {

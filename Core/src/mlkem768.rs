@@ -592,7 +592,7 @@ fn sponge_once(rate: usize, pad: u8, parts: &[&[u8]], out: &mut [u8]) {
     sp.zeroize();
 }
 
-pub fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {
+fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {
     let mut out = [0u8; 32];
     sponge_once(136, 0x06, parts, &mut out);
     out

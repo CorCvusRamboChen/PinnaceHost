@@ -160,28 +160,56 @@ pub fn hkdf3(chaining_key: &[u8; 32], ikm: &[u8]) -> ([u8; 32], [u8; 32], [u8; 3
     (t1, t2, t3)
 }
 
+/// Pre-initialized `ChaCha20-Poly1305` transport cipher avoiding per-packet key schedule setup and extra allocations.
+pub struct AeadKey(LessSafeKey);
+
+impl AeadKey {
+    pub fn new(key: &[u8; 32]) -> Self {
+        Self(LessSafeKey::new(
+            UnboundKey::new(&CHACHA20_POLY1305, key).expect("32-byte ChaCha20-Poly1305 key"),
+        ))
+    }
+
+    /// Encrypts `buf[plain_offset..]` in place and appends the 16-byte Poly1305 authentication tag to `buf`.
+    pub fn seal_in_place(
+        &self,
+        nonce: [u8; 12],
+        aad: &[u8],
+        buf: &mut Vec<u8>,
+        plain_offset: usize,
+    ) -> Result<(), Error> {
+        let tag = self
+            .0
+            .seal_in_place_separate_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut buf[plain_offset..])
+            .map_err(|_| Error::Crypto("AEAD seal failed".into()))?;
+        buf.extend_from_slice(tag.as_ref());
+        Ok(())
+    }
+
+    pub fn open(&self, nonce: [u8; 12], aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
+        if ciphertext.len() < 16 {
+            return Err(Error::Crypto("ciphertext shorter than Poly1305 tag".into()));
+        }
+        let mut buf = ciphertext.to_vec();
+        let plain_len = self
+            .0
+            .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut buf)
+            .map_err(|_| Error::Crypto("AEAD authentication failed".into()))?
+            .len();
+        buf.truncate(plain_len);
+        Ok(buf)
+    }
+}
+
 pub fn aead_seal(key: &[u8; 32], nonce: [u8; 12], aad: &[u8], plain: &[u8]) -> Result<Vec<u8>, Error> {
-    let cipher = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| Error::Crypto("AEAD key init".into()))?);
     let mut buf = Vec::with_capacity(plain.len() + 16);
     buf.extend_from_slice(plain);
-    cipher
-        .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut buf)
-        .map_err(|_| Error::Crypto("AEAD seal failed".into()))?;
+    AeadKey::new(key).seal_in_place(nonce, aad, &mut buf, 0)?;
     Ok(buf)
 }
 
 pub fn aead_open(key: &[u8; 32], nonce: [u8; 12], aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
-    if ciphertext.len() < 16 {
-        return Err(Error::Crypto("ciphertext shorter than Poly1305 tag".into()));
-    }
-    let cipher = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| Error::Crypto("AEAD key init".into()))?);
-    let mut buf = ciphertext.to_vec();
-    let plain_len = cipher
-        .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut buf)
-        .map_err(|_| Error::Crypto("AEAD authentication failed".into()))?
-        .len();
-    buf.truncate(plain_len);
-    Ok(buf)
+    AeadKey::new(key).open(nonce, aad, ciphertext)
 }
 
 struct NaclBoxKey {

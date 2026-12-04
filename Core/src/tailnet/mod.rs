@@ -36,7 +36,7 @@ use crate::transport::{self, Answerer, Connection, PORT, PathKind};
 
 use control::{ControlSession, NetMapSnapshot, PeerInfo};
 use derp::{DerpEvent, DerpHandle, DerpMap};
-use ip_udp::{DecodedIpPacket, decode_ip_packet, encode_udp_packet};
+use ip_udp::{DecodedIpPacket, decode_ip_packet, udp_packet_len, write_udp_packet};
 pub use keys::generate_machine_key;
 use keys::{PrivateKey, TailnetState};
 use probe::{ProbeMessage, build_stun_request, local_lan_endpoints, parse_stun_reply, source_probe_key};
@@ -725,7 +725,6 @@ impl TailnetNode {
             if let Some(v6) = info.ipv6 {
                 st.by_ip.insert(IpAddr::V6(v6), info.node_key);
             }
-            let prefers_pq = is_pinnace_peer(info);
             if let Some(existing) = st.peers.get_mut(&info.node_key) {
                 let mut merged = info.clone();
                 for ep in &existing.info.endpoints {
@@ -734,13 +733,12 @@ impl TailnetNode {
                     }
                 }
                 existing.info = merged;
-                existing.wg.set_prefers_pq(prefers_pq);
             } else {
                 st.peers.insert(
                     info.node_key,
                     PeerSlot {
                         info: info.clone(),
-                        wg: WgPeerSession::new(self.node_key.clone(), info.node_key, prefers_pq),
+                        wg: WgPeerSession::new(self.node_key.clone(), info.node_key),
                         best_udp: None,
                         last_probe: None,
                         direct_notify: Arc::new(Notify::new()),
@@ -860,8 +858,9 @@ impl TailnetNode {
         rand::rng().fill_bytes(&mut tx_id);
         let ping_msg = ProbeMessage::Ping { tx_id, node_key: self.node_key.public_bytes() };
         if let Ok(ping_pkt) = probe::seal(&self.disco_key, &disco_pub, &ping_msg) {
+            let ping_bytes = Bytes::from(ping_pkt);
             for ep in endpoints {
-                self.send_udp_nowait(ep, Bytes::copy_from_slice(&ping_pkt));
+                self.send_udp_nowait(ep, ping_bytes.clone());
             }
         }
         let call_msg = ProbeMessage::Call { endpoints: our_eps };
@@ -875,16 +874,22 @@ impl TailnetNode {
             SocketAddr::V4(_) => self.udp4.as_ref(),
             SocketAddr::V6(_) => self.udp6.as_ref(),
         };
-        if let Some(sock) = sock.map(Arc::clone) {
-            tokio::spawn(async move {
-                let _ = sock.send_to(&bytes, dst).await;
-            });
+        let Some(sock) = sock else { return };
+        match sock.try_send_to(&bytes, dst) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                let sock = Arc::clone(sock);
+                tokio::spawn(async move {
+                    let _ = sock.send_to(&bytes, dst).await;
+                });
+            }
+            Err(_) => {}
         }
     }
 
     fn send_overlay_udp(&self, src: SocketAddr, dst: SocketAddr, payload: &[u8], allow_derp: bool) -> io::Result<()> {
-        let ip_pkt = encode_udp_packet(src, dst, payload)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "IP family mismatch"))?;
+        let ip_len = udp_packet_len(src, dst, payload.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "IP family mismatch or packet too large"))?;
 
         let (peer_nk, direct_addr, home_derp, wg_pkts, refresh_probe) = {
             let mut st = self.lock_overlay();
@@ -900,7 +905,7 @@ impl TailnetNode {
             }
             let wg_pkts = slot
                 .wg
-                .encapsulate(ip_pkt)
+                .encapsulate_with(ip_len, |buf| write_udp_packet(buf, src, dst, payload))
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let refresh = direct.is_none() || slot.last_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
             (nk, direct, slot.info.home_derp, wg_pkts, refresh)
@@ -908,9 +913,9 @@ impl TailnetNode {
 
         for pkt in wg_pkts {
             if let Some(addr) = direct_addr {
-                self.send_udp_nowait(addr, Bytes::from(pkt));
+                self.send_udp_nowait(addr, pkt);
             } else {
-                self.send_via_derp(home_derp, peer_nk, Bytes::from(pkt));
+                self.send_via_derp(home_derp, peer_nk, pkt);
             }
         }
         if refresh_probe {
@@ -1076,8 +1081,9 @@ impl TailnetNode {
                 rand::rng().fill_bytes(&mut tx_id);
                 let ping = ProbeMessage::Ping { tx_id, node_key: self.node_key.public_bytes() };
                 if let Ok(wire) = probe::seal(&self.disco_key, &sender_disco, &ping) {
+                    let wire_bytes = Bytes::from(wire);
                     for ep in targets {
-                        self.send_udp_nowait(ep, Bytes::copy_from_slice(&wire));
+                        self.send_udp_nowait(ep, wire_bytes.clone());
                     }
                 }
             }
@@ -1114,14 +1120,14 @@ impl TailnetNode {
             let direct = slot.active_direct_addr();
             let hd = derp_src.map_or(slot.info.home_derp, |(r, _)| r);
 
-            let mut extra_replies = Vec::new();
+            let mut extra_replies = wireguard::WgOutbound::default();
             let mut delivery = None;
             if let WgInputOutcome::IpPacket { ref packet, .. } = outcome
                 && !packet.is_empty()
             {
                 match decode_ip_packet(packet) {
                     DecodedIpPacket::ReplyPacket(icmp_reply) => {
-                        if let Ok(enc) = slot.wg.encapsulate(icmp_reply) {
+                        if let Ok(enc) = slot.wg.encapsulate(&icmp_reply) {
                             extra_replies = enc;
                         }
                     }
@@ -1153,9 +1159,9 @@ impl TailnetNode {
 
         for wire_pkt in outcome {
             if let Some(addr) = direct_addr {
-                self.send_udp_nowait(addr, Bytes::from(wire_pkt));
+                self.send_udp_nowait(addr, wire_pkt);
             } else {
-                self.send_via_derp(home_derp, nk, Bytes::from(wire_pkt));
+                self.send_via_derp(home_derp, nk, wire_pkt);
             }
         }
         if let Some((tx, dgram)) = route_target {
@@ -1517,13 +1523,6 @@ mod tests {
         assert_eq!(client_conn.peer_key(), host_key);
         assert_eq!(client_conn.path_kind(), PathKind::Relayed);
         assert!(client_conn.is_post_quantum());
-        assert!(
-            phone_node
-                .lock_overlay()
-                .peers
-                .values()
-                .all(|p| p.wg.is_post_quantum())
-        );
 
         let bottle = client_conn.recv().await.unwrap();
         assert_eq!(bottle.channel, Channel::Bottle);
