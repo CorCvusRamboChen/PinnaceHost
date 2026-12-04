@@ -92,6 +92,11 @@ pub enum Request {
         path: String,
         item: Vec<u32>,
     },
+    SetTouchBarValue {
+        pid: i32,
+        path: Vec<u32>,
+        value: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,7 +173,7 @@ pub enum Response {
     },
     TouchBar {
         pid: i32,
-        elements: Vec<TouchBarElement>,
+        items: Vec<TouchBarItem>,
     },
     TouchBarFailed {
         message: String,
@@ -491,21 +496,38 @@ pub struct LauncherApp {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TouchBarElement {
-    pub role: String,
+pub enum TouchBarItem {
+    Buttons { items: Vec<TouchBarButton> },
+    Scrubber { id: Vec<u32>, items: Vec<TouchBarButton> },
+    Slider { item: TouchBarSlider },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TouchBarButton {
+    pub path: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
-    pub is_pressable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
     pub is_enabled: bool,
     pub is_selected: bool,
-    pub frame: Rect,
-    pub children: Vec<TouchBarElement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TouchBarSlider {
+    pub path: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    pub is_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -603,21 +625,18 @@ mod tests {
             Request::CaptureFailed { reason: CaptureFailure::Off },
             Request::FetchDockMenu { path: "/Applications/Safari.app".into() },
             Request::PressDockMenuItem { path: "/Applications/Safari.app".into(), item: vec![7, 0] },
+            Request::SetTouchBarValue { pid: 501, path: vec![0, 2], value: 0.5 },
         ]
     }
 
     fn all_responses() -> Vec<Response> {
-        let element = TouchBarElement {
-            role: "AXButton".into(),
+        let button = TouchBarButton {
+            path: vec![0, 0],
             title: Some("Play".into()),
-            label: None,
-            value: None,
             symbol: Some("play.fill".into()),
-            is_pressable: true,
+            color: Some(0xFF2600),
             is_enabled: true,
-            is_selected: false,
-            frame: rect(),
-            children: vec![],
+            is_selected: true,
         };
         vec![
             Response::Hello {
@@ -696,7 +715,20 @@ mod tests {
             Response::CloseFailed { message: "No".into() },
             Response::TouchBar {
                 pid: 501,
-                elements: vec![TouchBarElement { children: vec![element.clone()], ..element }],
+                items: vec![
+                    TouchBarItem::Buttons { items: vec![button.clone()] },
+                    TouchBarItem::Scrubber { id: vec![0, 1], items: vec![button] },
+                    TouchBarItem::Slider {
+                        item: TouchBarSlider {
+                            path: vec![0, 2],
+                            title: Some("Red".into()),
+                            symbol: None,
+                            value: 0.5,
+                            color: Some(0xFF383C),
+                            is_enabled: true,
+                        },
+                    },
+                ],
             },
             Response::TouchBarFailed { message: "No".into() },
             Response::TextInputFocus { state: Some(TextInputState { frame: rect(), caret: Some(rect()) }) },

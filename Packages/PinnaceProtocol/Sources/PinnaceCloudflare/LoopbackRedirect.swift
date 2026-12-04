@@ -84,7 +84,7 @@ final class LoopbackRedirect: Sendable {
     let signedIn = query?["code"] != nil
     let title = signedIn ? "已登录 Cloudflare" : "未完成 Cloudflare 登录"
     let detail = signedIn
-      ? "授权已完成，Pinnace 正在自动完成远程连接配置。现在可以关闭此标签页并回到应用。"
+      ? "Pinnace 正在自动完成远程配置，你现在可以关闭此标签页了。"
       : "授权已取消或未完成，请关闭此页面并回到 Pinnace 重新尝试。"
     let reason = signedIn ? nil : (query?["error_description"] ?? query?["error"]).map(escapeHTML)
     let reasonHTML = reason.map { "<p class=\"reason\">\($0)</p>" } ?? ""
@@ -107,7 +107,6 @@ final class LoopbackRedirect: Sendable {
         --card:rgba(13,25,44,.84);
         --fg:#edf5ff;
         --muted:rgba(226,238,255,.68);
-        --faint:rgba(203,221,245,.46);
         --line:rgba(148,184,228,.16);
         --shadow:0 28px 60px -18px rgba(0,0,0,.65),0 10px 24px -10px rgba(0,0,0,.42);
         --pill:rgba(148,184,228,.09);
@@ -124,7 +123,6 @@ final class LoopbackRedirect: Sendable {
           --card:rgba(255,255,255,.92);
           --fg:#0b1b2e;
           --muted:#47596e;
-          --faint:#708296;
           --line:rgba(11,27,46,.1);
           --shadow:0 24px 52px -18px rgba(13,42,69,.16),0 8px 20px -10px rgba(13,42,69,.08);
           --pill:rgba(11,27,46,.04);
@@ -147,7 +145,7 @@ final class LoopbackRedirect: Sendable {
       }
       .card{
         width:min(420px,100%);
-        padding:36px 32px 30px;
+        padding:36px 32px;
         border-radius:24px;
         background:var(--card);
         border:1px solid var(--line);
@@ -167,15 +165,17 @@ final class LoopbackRedirect: Sendable {
       .app-mark,.cf-mark{
         width:48px;height:48px;border-radius:13px;
         display:grid;place-items:center;
-        border:1px solid var(--line);
       }
       .app-mark{
-        background:linear-gradient(160deg,#0f2d4a 0%,#08182b 100%);
-        box-shadow:0 8px 18px -6px rgba(2,132,199,.35);
+        overflow:hidden;
+        box-shadow:0 8px 18px -6px rgba(11,13,18,.38);
       }
-      .app-mark svg{width:27px;height:27px}
-      .cf-mark{background:rgba(255,122,47,.12);color:#ff7a2f}
-      .cf-mark svg{width:25px;height:25px}
+      .app-mark svg{width:100%;height:100%;display:block}
+      .cf-mark{
+        background:rgba(243,128,32,.1);
+        border:1px solid rgba(243,128,32,.18);
+      }
+      .cf-mark svg{width:30px;height:30px;display:block}
       .status-dot{
         width:28px;height:28px;border-radius:99px;
         display:grid;place-items:center;
@@ -191,12 +191,6 @@ final class LoopbackRedirect: Sendable {
         font:12px/1.5 ui-monospace,"SF Mono",Menlo,monospace;color:var(--muted);
         word-break:break-word;
       }
-      .foot{
-        margin-top:22px;padding-top:16px;border-top:1px solid var(--line);
-        display:flex;align-items:center;justify-content:center;gap:6px;
-        font-size:12px;color:var(--faint);
-      }
-      .foot svg{width:13px;height:13px;opacity:.8}
       @media (prefers-reduced-motion:reduce){.card{animation:none}}
       </style>
       </head>
@@ -204,25 +198,46 @@ final class LoopbackRedirect: Sendable {
       <main class="card">
         <div class="bridge" aria-hidden="true">
           <div class="app-mark">
-            <svg viewBox="262 238 490 520">
-              <path fill="#38bdf8" d="M 392.98 260.43 A 25 25 0 0 1 436.9 250.51 A 726.16 726.16 0 0 1 594.81 711.16 A 26 26 0 0 1 567.76 736.83 A 3446.5 3446.5 0 0 0 298.9 736.42 A 26 26 0 0 1 273.1 702.71 A 6187.17 6187.17 0 0 0 392.98 260.43 Z"/>
-              <path fill="#bae6fd" fill-opacity=".88" d="M 491.12 433.15 A 23 23 0 0 1 526.73 415.96 A 514.68 514.68 0 0 1 740.22 713.83 A 26 26 0 0 1 714.03 746.44 A 3005.12 3005.12 0 0 0 469.9 746.52 A 24 24 0 0 1 445.56 717.04 A 1989 1989 0 0 0 491.12 433.15 Z"/>
+            <svg viewBox="0 0 1024 1024" fill="none">
+              <defs>
+                <linearGradient id="pnBg" x1="307" y1="0" x2="717" y2="1024" gradientUnits="userSpaceOnUse">
+                  <stop offset="0" stop-color="#181B22"/>
+                  <stop offset="1" stop-color="#0B0D12"/>
+                </linearGradient>
+                <linearGradient id="pnPorcelain" x1="300" y1="250" x2="590" y2="740" gradientUnits="userSpaceOnUse">
+                  <stop offset="0" stop-color="#FDFDFF"/>
+                  <stop offset="1" stop-color="#E4E7F1"/>
+                </linearGradient>
+                <linearGradient id="pnPrism" x1="512" y1="440" x2="512" y2="740" gradientUnits="userSpaceOnUse">
+                  <stop offset="0" stop-color="#42DCFF"/>
+                  <stop offset="1" stop-color="#FF8A24"/>
+                </linearGradient>
+                <linearGradient id="pnCrystal" x1="450" y1="420" x2="735" y2="746" gradientUnits="userSpaceOnUse">
+                  <stop offset="0" stop-color="rgba(255,255,255,0.34)"/>
+                  <stop offset="1" stop-color="rgba(115,196,255,0.48)"/>
+                </linearGradient>
+                <clipPath id="pnEmberClip">
+                  <path d="M 501.65 459.24 A 20 20 0 0 1 532.07 443.92 A 441.78 441.78 0 0 1 727.34 706.92 A 22 22 0 0 1 705.08 734.53 A 2487.12 2487.12 0 0 0 479.32 734.60 A 20 20 0 0 1 459.03 709.64 A 1528.50 1528.50 0 0 0 501.65 459.24 Z"/>
+                </clipPath>
+              </defs>
+              <rect width="1024" height="1024" rx="230" fill="url(#pnBg)"/>
+              <rect x="6" y="6" width="1012" height="1012" rx="224" stroke="rgba(255,255,255,0.14)" stroke-width="12"/>
+              <path d="M 392.98 260.43 A 25 25 0 0 1 436.90 250.51 A 726.16 726.16 0 0 1 594.81 711.16 A 26 26 0 0 1 567.76 736.83 A 3446.50 3446.50 0 0 0 298.90 736.42 A 26 26 0 0 1 273.10 702.71 A 6187.17 6187.17 0 0 0 392.98 260.43 Z" fill="url(#pnPorcelain)"/>
+              <path d="M 397.83 262.32 A 25 25 0 0 1 441.72 252.34 A 721.47 721.47 0 0 1 599.61 710.99 A 26 26 0 0 1 572.40 736.66 A 3421.77 3421.77 0 0 0 304.68 734.64 A 26 26 0 0 1 279.03 700.93 A 6092.76 6092.76 0 0 0 397.83 262.32 Z" fill="url(#pnPrism)" clip-path="url(#pnEmberClip)"/>
+              <path d="M 491.12 433.15 A 23 23 0 0 1 526.73 415.96 A 514.68 514.68 0 0 1 740.22 713.83 A 26 26 0 0 1 714.03 746.44 A 3005.12 3005.12 0 0 0 469.90 746.52 A 24 24 0 0 1 445.56 717.04 A 1989 1989 0 0 0 491.12 433.15 Z" fill="url(#pnCrystal)" stroke="rgba(255,255,255,0.48)" stroke-width="6"/>
             </svg>
           </div>
           <div class="status-dot \(statusClass)">\(statusGlyph)</div>
           <div class="cf-mark">
-            <svg viewBox="0 0 24 24" fill="currentColor">
-              <path d="M16.5 17.5h-9a3.5 3.5 0 0 1-.4-6.98A5.2 5.2 0 0 1 17 9.8a3.86 3.86 0 0 1-.5 7.7Z"/>
+            <svg viewBox="0 0 24 24">
+              <path fill="#F38020" d="M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268z"/>
+              <path fill="#FAAE40" d="M19.2656 11.2813c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727z"/>
             </svg>
           </div>
         </div>
         <h1>\(title)</h1>
         <p class="lead">\(detail)</p>
         \(reasonHTML)
-        <div class="foot">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-          <span>端到端加密 · 本机直连回调</span>
-        </div>
       </main>
       </body>
       </html>

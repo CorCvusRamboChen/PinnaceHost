@@ -153,10 +153,18 @@ final class HostModel {
     focusWatcher = FocusWatcher { [weak self] event in
       guard let self else { return }
       switch event {
-      case .window: Task { await self.windows.focusChanged() }
-      case .title: frontApp.followTitleChange()
-      case .focus: frontApp.followFocus()
-      case .text(let element): frontApp.textChanged(in: element)
+      case .window:
+        Task { await self.windows.focusChanged() }
+        frontApp.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
+      case .title:
+        frontApp.scheduleTouchBarSync(delay: .milliseconds(300), capturePreview: true)
+      case .focus:
+        frontApp.followFocus()
+        frontApp.scheduleTouchBarSync(delay: .milliseconds(90))
+      case .uiChanged:
+        frontApp.scheduleTouchBarSync(delay: .milliseconds(90))
+      case .text(let element):
+        frontApp.textChanged(in: element)
       }
     }
     // Quitting takes the stage with it, and the windows on it would land wherever macOS puts them, the Mac left
@@ -345,8 +353,8 @@ final class HostModel {
   func handleControl(_ request: ControlRequest, from id: UUID, reply: Reply) async {
     switch request {
     // A Dock menu shows on the Mac as it is read, so only the operating phone opens one.
-    case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .unlock, .fetchDockMenu,
-      .pressDockMenuItem:
+    case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .setTouchBarValue,
+      .unlock, .fetchDockMenu, .pressDockMenuItem:
       guard id == controller else { return }
     case .takeControl:
       return takeControl(for: id)
@@ -406,6 +414,8 @@ final class HostModel {
       await frontApp.fetchTouchBar(reply: reply)
     case .pressTouchBarItem(let processIdentifier, let path):
       await frontApp.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
+    case .setTouchBarValue(let processIdentifier, let path, let value):
+      await frontApp.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
     default:
       guard let response = await frontApp.menuResponse(to: request) else { return }
       reply(response)

@@ -109,6 +109,7 @@ import Testing
     .pressMenuItem(pid: 501, path: [2, 4, 0]),
     .fetchTouchBar,
     .pressTouchBarItem(pid: 501, path: [1, 0]),
+    .setTouchBarValue(pid: 501, path: [1, 2], value: 0.5),
     .fetchLauncher(cachedIcons: ["/System/Applications/Notes.app"]),
     .openApp(path: "/System/Applications/Notes.app"),
     .showWindow(id: 4242, pid: 501),
@@ -160,9 +161,8 @@ import Testing
     .noWindowOpened,
     .windowClosed,
     .closeFailed(message: "App 没有关闭这个窗口"),
-    .touchBar(pid: 501, elements: [
-      TouchBarElement(role: "AXButton", title: "上一个", label: "上一个", symbol: "backward.end.fill", isPressable: true,
-        isEnabled: false, frame: CGRect(x: 79, y: -1, width: 66, height: 32)),
+    .touchBar(pid: 501, items: [
+      .buttons([TouchBarButton(path: [0, 1], title: "上一个", symbol: "backward.end.fill", isEnabled: false)]),
     ]),
     .touchBarFailed(message: "这个按钮已经消失"),
     .textInputFocus(state: TextInputState(frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.1), caret: nil)),

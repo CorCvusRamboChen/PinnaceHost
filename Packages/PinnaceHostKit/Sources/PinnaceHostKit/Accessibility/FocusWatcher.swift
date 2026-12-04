@@ -13,6 +13,8 @@ public final class FocusWatcher {
     case focus
     /// The text or the selection of `element` changed.
     case text(AXUIElement)
+    /// In-app UI structure, selection, or popovers changed, which often updates the Touch Bar.
+    case uiChanged
   }
 
   private let onEvent: @MainActor (Event) -> Void
@@ -54,10 +56,16 @@ public final class FocusWatcher {
       MainActor.assumeIsolated {
         let watcher = Unmanaged<FocusWatcher>.fromOpaque(context).takeUnretainedValue()
         switch notification as String {
-        case kAXTitleChangedNotification: watcher.onEvent(.title)
-        case kAXFocusedUIElementChangedNotification: watcher.onEvent(.focus)
-        case kAXValueChangedNotification, kAXSelectedTextChangedNotification: watcher.onEvent(.text(element))
-        default: watcher.onEvent(.window)
+        case kAXTitleChangedNotification:
+          watcher.onEvent(.title)
+        case kAXFocusedUIElementChangedNotification:
+          watcher.onEvent(.focus)
+        case kAXValueChangedNotification, kAXSelectedTextChangedNotification:
+          watcher.onEvent(.text(element))
+        case kAXLayoutChangedNotification, kAXSelectedChildrenChangedNotification, kAXUIElementDestroyedNotification:
+          watcher.onEvent(.uiChanged)
+        default:
+          watcher.onEvent(.window)
         }
       }
     }
@@ -108,6 +116,7 @@ private func makeObserver(
   [
     kAXFocusedWindowChangedNotification, kAXWindowCreatedNotification, kAXTitleChangedNotification,
     kAXFocusedUIElementChangedNotification, kAXValueChangedNotification, kAXSelectedTextChangedNotification,
+    kAXLayoutChangedNotification, kAXSelectedChildrenChangedNotification, kAXUIElementDestroyedNotification,
   ].forEach {
     AXObserverAddNotification(created, app, $0 as CFString, context.pointer)
   }
@@ -130,4 +139,3 @@ extension NSRunningApplication {
       }
   }
 }
-

@@ -1,22 +1,25 @@
-import CoreGraphics
 import Foundation
 @testable import PinnaceProtocol
 import Testing
 
-@Test func `touch bar elements survive a CBOR round trip`() throws {
+@Test func `touch bar items survive a CBOR round trip`() throws {
   let bar = ControlResponse.touchBar(
     pid: 501,
-    elements: [
-      TouchBarElement(
-        role: "AXFunctionRowTopLevelElement",
-        frame: CGRect(x: 80, y: 0, width: 685, height: 30),
-        children: [
-          TouchBarElement(
-            role: "AXButton", title: "上一个", label: "上一个", symbol: "backward.end.fill", isPressable: true,
-            isEnabled: false, frame: CGRect(x: 79, y: -1, width: 66, height: 32)),
-          TouchBarElement(role: "AXSlider", label: "时间线", value: "〇秒", frame: CGRect(x: 290, y: 0, width: 470, height: 30)),
+    items: [
+      .buttons([
+        TouchBarButton(path: [0, 0, 0], symbol: "chevron.left", isEnabled: false),
+        TouchBarButton(path: [0, 0, 1], symbol: "chevron.right"),
+      ]),
+      .scrubber(
+        id: [0, 1],
+        items: [
+          TouchBarButton(path: [0, 1, 0], symbol: "circle.slash"),
+          TouchBarButton(path: [0, 1, 1], color: 0xFF2600, isSelected: true),
         ]
-      )
+      ),
+      .slider(
+        TouchBarSlider(path: [0, 2], title: "透明度", value: 0.75, color: 0x0088FF)
+      ),
     ]
   )
   let decoded = try ControlResponse.decode(CBOREncoder().encode(bar))

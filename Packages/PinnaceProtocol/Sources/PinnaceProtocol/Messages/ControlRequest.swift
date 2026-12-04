@@ -78,13 +78,15 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   /// Chooses the item at index path `item` of that menu (see `MenuItem`) as if clicked. Answered only when it fails,
   /// with `menuFailed`; a window it brings forward comes to the session's display as with `awaitingWindow`.
   case pressDockMenuItem(path: String, item: [Int])
+  /// Sets the continuous value of the Touch Bar slider at `path`.
+  case setTouchBarValue(pid: Int32, path: [Int], value: Double)
 
   /// A message's key is its case's position, and a field's its position in the case, so new ones go at the end.
   private enum CodingKeys: Int, CodingKey {
     case requestCode, passkeyCommit, passkeyReveal, authenticate, requestPairing, fetchPreview, beginSession, takeControl
     case resizeDisplay, requestKeyframe, setMaxBitrate, setFitsContent, text, leaveTextInput, fetchMenuBar, fetchMenu
     case pressMenuItem, fetchTouchBar, pressTouchBarItem, fetchLauncher, openApp, showWindow, closeWindow, unlock
-    case setAudio, captureFailed, fetchDockMenu, pressDockMenuItem
+    case setAudio, captureFailed, fetchDockMenu, pressDockMenuItem, setTouchBarValue
   }
   private enum RequestCodeCodingKeys: Int, CodingKey { case client }
   private enum PasskeyCommitCodingKeys: Int, CodingKey { case round, commitment }
@@ -107,6 +109,7 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   private enum CaptureFailedCodingKeys: Int, CodingKey { case reason }
   private enum FetchDockMenuCodingKeys: Int, CodingKey { case path }
   private enum PressDockMenuItemCodingKeys: Int, CodingKey { case path, item }
+  private enum SetTouchBarValueCodingKeys: Int, CodingKey { case pid, path, value }
 
   /// The phases this request may be sent in. A request outside them is a protocol violation.
   public var phases: Set<RelayPhase> {
@@ -116,8 +119,8 @@ public enum ControlRequest: Codable, Hashable, Sendable {
     case .beginSession: [.admitted]
     case .fetchPreview: [.admitted, .session]
     case .takeControl, .resizeDisplay, .requestKeyframe, .setMaxBitrate, .setFitsContent, .text, .leaveTextInput,
-      .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .pressTouchBarItem, .fetchLauncher, .openApp,
-      .showWindow, .closeWindow, .unlock, .setAudio, .captureFailed,
+      .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .pressTouchBarItem, .setTouchBarValue, .fetchLauncher,
+      .openApp, .showWindow, .closeWindow, .unlock, .setAudio, .captureFailed,
       .fetchDockMenu, .pressDockMenuItem: [.session]
     }
   }
