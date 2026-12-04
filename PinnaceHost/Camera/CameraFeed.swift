@@ -15,7 +15,7 @@ nonisolated final class CameraFeed: @unchecked Sendable {
   static let shared = CameraFeed()
   /// What the host asks of a phone's camera: the size apps see "Pinnace 摄像头" at.
   static let want = CameraWant(
-    width: UInt32(CameraSink.width), height: UInt32(CameraSink.height), fps: 30, codecs: [.hevc])
+    size: DisplaySize(width: CameraSink.width, height: CameraSink.height), fps: 30, codecs: [.hevc])
 
   private let queue = DispatchQueue(label: "PinnaceHost.camera", qos: .userInteractive)
   private var owner: Owner?

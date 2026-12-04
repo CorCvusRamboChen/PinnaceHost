@@ -1,50 +1,56 @@
 import PinnaceProtocol
 import SwiftUI
 
-/// A small card in place of 添加新设备 while the pairing window is open: the code to type, which changes every 30
-/// seconds, and, once a code passed, that the phone is asked for the password.
+/// Inline 6-digit pairing code box shown while the pairing window is open.
 struct PairingView: View {
   let trust: DeviceTrust
   let window: DeviceTrust.PairingWindow
+  var showsHeader = true
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Text("添加新设备").font(.headline)
-        Spacer()
-        Text(timerInterval: Date.now...max(window.end, .now), countsDown: true)
-          .monospacedDigit()
-          .foregroundStyle(.secondary)
-        Button("停止", systemImage: "xmark.circle.fill") { trust.closePairingWindow() }
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .foregroundStyle(.secondary)
-          .help("停止添加")
+    VStack(spacing: 8) {
+      if showsHeader {
+        HStack {
+          Text("添加新设备").font(.subheadline.weight(.semibold))
+          Spacer()
+          Text(timerInterval: Date.now...max(window.end, .now), countsDown: true)
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+          Button("取消", systemImage: "xmark.circle.fill") { trust.closePairingWindow() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+        }
       }
-      let device = window.typingDevice.map { "「\($0)」" } ?? "客户端"
+      let device = window.typingClient.map { "「\($0.name)」" }
       if let checking = trust.awaitingPassword.last {
         HStack(spacing: 8) {
           ProgressView().controlSize(.small)
-          Text("正在验证「\(checking.name)」的密码…")
+          Text("正在验证「\(checking.name)」…")
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, minHeight: 64)
+        .frame(maxWidth: .infinity, minHeight: 52)
       } else if window.codePassed {
-        Label("在\(device)上输入这台 Mac 的登录密码", systemImage: "lock.iphone")
-          .frame(maxWidth: .infinity, minHeight: 64)
+        Label(
+          device.map { "在\($0)上输入本机登录密码" } ?? "在客户端输入本机登录密码",
+          systemImage: "lock.iphone"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, minHeight: 52)
       } else {
         CodeView(codes: window.codes)
-        Text("在\(device)上轻点「添加设备」，选择这台 Mac，输入以上数字。数字每 30 秒更换一次。")
+        Text(device.map { "\($0) 正在输入…" } ?? "在客户端输入配对码")
           .font(.caption)
           .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
       }
     }
-    .padding(12)
-    .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 12))
   }
 }
 
-/// The code to type, a digit to a tile in two groups of three, over a bar that empties until it changes.
+/// Six digits in two groups of three over a 30-second countdown bar.
 private struct CodeView: View {
   let codes: Pairing.CodeSchedule
 
@@ -52,16 +58,16 @@ private struct CodeView: View {
     TimelineView(.periodic(from: .now, by: 0.1)) { context in
       let current = codes.current(at: context.date)
       let left = max(0, current.until.timeIntervalSince(context.date))
-      VStack(spacing: 10) {
-        HStack(spacing: 6) {
+      VStack(spacing: 7) {
+        HStack(spacing: 5) {
           ForEach(Array(current.code.enumerated()), id: \.offset) { index, digit in
             Text(String(digit))
-              .font(.system(size: 26, weight: .semibold, design: .rounded))
+              .font(.system(size: 21, weight: .semibold, design: .monospaced))
               .monospacedDigit()
               .contentTransition(.numericText())
-              .frame(width: 36, height: 44)
-              .background(.background, in: .rect(cornerRadius: 8))
-              .padding(.leading, index == 3 ? 10 : 0)
+              .frame(width: 32, height: 38)
+              .background(.background.opacity(0.85), in: .rect(cornerRadius: 7))
+              .padding(.leading, index == 3 ? 8 : 0)
           }
         }
         .animation(.snappy, value: current.code)

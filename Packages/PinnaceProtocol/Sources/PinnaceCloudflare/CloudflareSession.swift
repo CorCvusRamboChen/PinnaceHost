@@ -26,10 +26,8 @@ public actor CloudflareSession {
     let fresh = try result.mapError { error in
       error is CloudflareError ? CloudflareError.signInExpired(error.localizedDescription) : error
     }.get()
-    if fresh.refreshToken != tokens.refreshToken {
-      tokens = fresh
-      saved(fresh)
-    }
+    tokens = fresh
+    saved(fresh)
     return CloudflareAPI(token: fresh.accessToken)
   }
 

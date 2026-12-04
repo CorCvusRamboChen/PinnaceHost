@@ -196,6 +196,10 @@ final class RemoteAccess {
           }
         }
         failure = nil
+      } catch is CancellationError {
+        return
+      } catch let urlError as URLError where urlError.code == .cancelled {
+        return
       } catch CloudflareError.signInExpired(let reason) {
         log.error("Cloudflare sign-in expired: \(reason)")
         signOut()

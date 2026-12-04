@@ -98,7 +98,7 @@ import Testing
   let requests: [ControlRequest] = [
     .beginSession(options: options, role: .observe),
     .takeControl,
-    .resizeDisplay(width: 2622, height: 1200),
+    .resizeDisplay(DisplaySize(width: 2622, height: 1200)),
     .requestKeyframe,
     .setMaxBitrate(bitrate: 3_000_000),
     .setFitsContent(fits: true),
@@ -115,11 +115,10 @@ import Testing
     .closeWindow(id: 4242, pid: 501),
     .unlock(password: "pw"),
     .setAudio(on: true),
-    .captureState(camera: CameraState(codec: .hevc, width: 720, height: 1280, fps: 30, facing: .back)),
-    .captureState(camera: nil),
     .captureFailed(reason: .denied),
     .captureFailed(reason: .busy),
     .captureFailed(reason: .thermal),
+    .captureFailed(reason: .off),
     .fetchDockMenu(path: "/Applications/Parallels Desktop.app"),
     .pressDockMenuItem(path: "/Applications/Parallels Desktop.app", item: [7, 0]),
   ]
@@ -161,10 +160,10 @@ import Testing
     .noWindowOpened,
     .windowClosed,
     .closeFailed(message: "App 没有关闭这个窗口"),
-    .touchBar(pid: 501, snapshot: TouchBarSnapshot(bundleID: "com.apple.Safari", elements: [
+    .touchBar(pid: 501, elements: [
       TouchBarElement(role: "AXButton", title: "上一个", label: "上一个", symbol: "backward.end.fill", isPressable: true,
         isEnabled: false, frame: CGRect(x: 79, y: -1, width: 66, height: 32)),
-    ])),
+    ]),
     .touchBarFailed(message: "这个按钮已经消失"),
     .textInputFocus(state: TextInputState(frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.1), caret: nil)),
     .textInputFocus(state: nil),
@@ -172,7 +171,7 @@ import Testing
     .screenLocked(user: MacUser(name: "Ann", picture: nil, computerName: "Studio")),
     .screenUnlocked,
     .unlockFailed(reason: .tooManyAttempts),
-    .captureWanted(camera: CameraWant(width: 1280, height: 720, fps: 30, codecs: [.hevc])),
+    .captureWanted(camera: CameraWant(size: DisplaySize(width: 1280, height: 720), fps: 30, codecs: [.hevc])),
     .captureWanted(camera: nil),
     .requestCameraKeyframe,
     .dockMenu(path: "/Applications/Parallels Desktop.app", items: items),
@@ -195,12 +194,12 @@ import Testing
   #expect(try cbor(ControlResponse.textInputFocus(state: nil)) == [0xA1, 0x18, 0x1A, 0xA0])
   #expect(try cbor(ControlResponse.captureWanted(camera: nil)) == [0xA1, 0x18, 0x1F, 0xA0])
   #expect(try cbor(ControlResponse.requestCameraKeyframe) == [0xA1, 0x18, 0x20, 0xA0])
-  #expect(try cbor(ControlRequest.captureFailed(reason: .thermal)) == [0xA1, 0x18, 0x1A, 0xA1, 0x00, 0x03])
+  #expect(try cbor(ControlRequest.captureFailed(reason: .thermal)) == [0xA1, 0x18, 0x19, 0xA1, 0x00, 0x03])
   #expect(try cbor(ControlRequest.pressDockMenuItem(path: "/", item: [1]))
-    == [0xA1, 0x18, 0x1C, 0xA2, 0x00, 0x61, 0x2F, 0x01, 0x81, 0x01])
+    == [0xA1, 0x18, 0x1B, 0xA2, 0x00, 0x61, 0x2F, 0x01, 0x81, 0x01])
   #expect(try cbor(ControlResponse.dockMenu(path: "/", items: [])) == [0xA1, 0x18, 0x21, 0xA2, 0x00, 0x61, 0x2F, 0x01, 0x80])
-  #expect(try cbor(ControlRequest.resizeDisplay(width: 1180, height: 2556))
-    == [0xA1, 0x08, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC])
+  #expect(try cbor(ControlRequest.resizeDisplay(DisplaySize(width: 1180, height: 2556)))
+    == [0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC])
   #expect(try cbor(ControlRequest.passkeyCommit(round: 1, commitment: Data([0xFB, 0xFF])))
     == [0xA1, 0x01, 0xA2, 0x00, 0x01, 0x01, 0x42, 0xFB, 0xFF])
 
@@ -308,17 +307,16 @@ import Testing
 
 @Test func requestsAreAllowedOnlyInTheirPhases() {
   #expect(ControlRequest.passkeyCommit(round: 0, commitment: Data()).phases == [.admission])
-  #expect(ControlRequest.authenticate(password: "pw", deviceName: "iPhone").phases == [.admission])
+  #expect(ControlRequest.authenticate(password: "pw", client: ClientInfo(name: "iPhone", kind: .iphone)).phases == [.admission])
   #expect(ControlRequest.requestPairing.phases == [.admission, .admitted])
   #expect(ControlRequest.beginSession(options: SessionOptions(
     display: DisplaySize(width: 1, height: 1), maxBitrate: 1, fullChroma: false,
     hdr: false, maxFPS: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
   ), role: .control).phases == [.admitted])
   #expect(ControlRequest.fetchPreview.phases == [.admitted, .session])
-  #expect(ControlRequest.resizeDisplay(width: 1, height: 1).phases == [.session])
+  #expect(ControlRequest.resizeDisplay(DisplaySize(width: 1, height: 1)).phases == [.session])
   #expect(ControlRequest.unlock(password: "pw").phases == [.session])
   #expect(ControlRequest.setAudio(on: true).phases == [.session])
-  #expect(ControlRequest.captureState(camera: nil).phases == [.session])
   #expect(ControlRequest.captureFailed(reason: .denied).phases == [.session])
 }
 

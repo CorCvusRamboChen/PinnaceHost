@@ -62,7 +62,7 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   /// `closeWindow` could not be done, or the window is still open, as when its app asks whether to save it.
   case closeFailed(message: String)
   /// App `pid`'s Touch Bar, empty when it has none or it can't be read. Its tab previews arrive as blobs.
-  case touchBar(pid: Int32, snapshot: TouchBarSnapshot)
+  case touchBar(pid: Int32, elements: [TouchBarElement])
   /// A Touch Bar press could not be done.
   case touchBarFailed(message: String)
   /// Focus moved into a text input on the phone's display, or out of one with no state; also sent when another app
@@ -111,7 +111,7 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   private enum LaunchFailedCodingKeys: Int, CodingKey { case message }
   private enum AwaitingWindowCodingKeys: Int, CodingKey { case appName }
   private enum CloseFailedCodingKeys: Int, CodingKey { case message }
-  private enum TouchBarCodingKeys: Int, CodingKey { case pid, snapshot }
+  private enum TouchBarCodingKeys: Int, CodingKey { case pid, elements }
   private enum TouchBarFailedCodingKeys: Int, CodingKey { case message }
   private enum TextInputFocusCodingKeys: Int, CodingKey { case state }
   private enum TextInputMovedCodingKeys: Int, CodingKey { case state }

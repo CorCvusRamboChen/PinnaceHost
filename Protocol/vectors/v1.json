@@ -90,7 +90,43 @@
       "direction" : "request"
     },
     {
+      "cbor" : "a100a100a200666950686f6e650100",
+      "direction" : "request"
+    },
+    {
+      "cbor" : "a100a100a20064695061640101",
+      "direction" : "request"
+    },
+    {
+      "cbor" : "a100a100a2006344756f0102",
+      "direction" : "request"
+    },
+    {
+      "cbor" : "a100a100a20065506978656c0103",
+      "direction" : "request"
+    },
+    {
+      "cbor" : "a100a100a200644d6174650104",
+      "direction" : "request"
+    },
+    {
+      "cbor" : "a100a100a200634d61630105",
+      "direction" : "request"
+    },
+    {
+      "cbor" : "a100a100a2006250430106",
+      "direction" : "request"
+    },
+    {
+      "cbor" : "a103a20062707701a20064695061640101",
+      "direction" : "request"
+    },
+    {
       "cbor" : "a106a200a800a20019049c011909fc011a01312d0002f503f405f5068200010782000108f50100",
+      "direction" : "request"
+    },
+    {
+      "cbor" : "a108a100a20019049c011909fc",
       "direction" : "request"
     },
     {
@@ -106,23 +142,19 @@
       "direction" : "request"
     },
     {
-      "cbor" : "a11819a100a50000011902d00219050003181e0401",
+      "cbor" : "a11819a10001",
       "direction" : "request"
     },
     {
-      "cbor" : "a11819a0",
+      "cbor" : "a11819a10004",
       "direction" : "request"
     },
     {
-      "cbor" : "a1181aa10001",
+      "cbor" : "a1181aa10078182f4170706c69636174696f6e732f5361666172692e617070",
       "direction" : "request"
     },
     {
-      "cbor" : "a1181ba10078182f4170706c69636174696f6e732f5361666172692e617070",
-      "direction" : "request"
-    },
-    {
-      "cbor" : "a1181ca20078182f4170706c69636174696f6e732f5361666172692e61707001820001",
+      "cbor" : "a1181ba20078182f4170706c69636174696f6e732f5361666172692e61707001820001",
       "direction" : "request"
     },
     {
@@ -150,7 +182,7 @@
       "direction" : "response"
     },
     {
-      "cbor" : "a1181fa100a400190500011902d002181e03820001",
+      "cbor" : "a1181fa100a300a200190500011902d001181e02820001",
       "direction" : "response"
     },
     {

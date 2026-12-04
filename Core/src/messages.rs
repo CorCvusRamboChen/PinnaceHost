@@ -11,7 +11,7 @@ use crate::wire::{Channel, Error, REPORT_LEN};
 #[serde(deny_unknown_fields)]
 pub enum Request {
     RequestCode {
-        device_name: String,
+        client: ClientInfo,
     },
     PasskeyCommit {
         round: u8,
@@ -25,7 +25,7 @@ pub enum Request {
     },
     Authenticate {
         password: String,
-        device_name: String,
+        client: ClientInfo,
     },
     RequestPairing {},
     FetchPreview {},
@@ -35,8 +35,7 @@ pub enum Request {
     },
     TakeControl {},
     ResizeDisplay {
-        width: u32,
-        height: u32,
+        display: DisplaySize,
     },
     RequestKeyframe {},
     SetMaxBitrate {
@@ -82,11 +81,6 @@ pub enum Request {
     },
     SetAudio {
         on: bool,
-    },
-    /// What the phone's camera sends now; no `camera` when it sends nothing.
-    CaptureState {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        camera: Option<CameraState>,
     },
     CaptureFailed {
         reason: CaptureFailure,
@@ -174,7 +168,7 @@ pub enum Response {
     },
     TouchBar {
         pid: i32,
-        snapshot: TouchBarSnapshot,
+        elements: Vec<TouchBarElement>,
     },
     TouchBarFailed {
         message: String,
@@ -194,7 +188,7 @@ pub enum Response {
     UnlockFailed {
         reason: UnlockFailure,
     },
-    /// What the host wants from the phone's camera now, sent again on each change; no `camera` when it wants nothing.
+    /// What the host wants from the client's camera now, sent again on each change; no `camera` when it wants nothing.
     CaptureWanted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera: Option<CameraWant>,
@@ -271,32 +265,36 @@ pub enum CaptureFailure {
     /// Another app holds the camera.
     Busy,
     Thermal,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CameraFacing {
-    Back,
-    Front,
+    /// The user turned the camera off in the app.
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CameraWant {
-    pub width: u32,
-    pub height: u32,
+    pub size: DisplaySize,
     pub fps: u32,
     /// Most preferred first.
     pub codecs: Vec<VideoCodec>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceKind {
+    #[default]
+    Iphone,
+    Ipad,
+    Duo,
+    Android,
+    Harmony,
+    Mac,
+    Pc,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CameraState {
-    pub codec: VideoCodec,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub facing: CameraFacing,
+pub struct ClientInfo {
+    pub name: String,
+    pub kind: DeviceKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,7 +333,7 @@ pub struct HostInfo {
     pub computer_name: String,
     pub platform: Platform,
     pub features: Vec<Feature>,
-    /// The device operating the Mac in another connection; absent when none, or when it is this device.
+    /// The device operating the host in another connection; absent when none, or when it is this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<String>,
     /// Whose password unlocks the screen; absent when it is unlocked.
@@ -359,7 +357,7 @@ pub struct SessionOptions {
     pub video_codecs: Vec<VideoCodec>,
     /// Most preferred first.
     pub audio_codecs: Vec<AudioCodec>,
-    /// The host sends the Mac's sound; `SetAudio` changes it.
+    /// The host sends its sound; `SetAudio` changes it.
     pub audio: bool,
 }
 
@@ -380,7 +378,7 @@ pub struct StreamQuality {
     pub hdr: bool,
 }
 
-/// How video arrived over one reporting interval: the payload of a `report` frame, phone to Mac, once the session is
+/// How video arrived over one reporting interval: the payload of a `report` frame, client to host, once the session is
 /// ready. Telemetry rather than a request, so it is binary on its own channel, not CBOR (`Host/Protocol/v1.md`,
 /// sections 4 and 5.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -493,14 +491,6 @@ pub struct LauncherApp {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TouchBarSnapshot {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle_id: Option<String>,
-    pub elements: Vec<TouchBarElement>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TouchBarElement {
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -572,16 +562,24 @@ mod tests {
 
     fn all_requests() -> Vec<Request> {
         vec![
-            Request::RequestCode { device_name: "iPhone".into() },
+            Request::RequestCode { client: ClientInfo { name: "iPhone".into(), kind: DeviceKind::Iphone } },
+            Request::RequestCode { client: ClientInfo { name: "Duo".into(), kind: DeviceKind::Duo } },
+            Request::RequestCode { client: ClientInfo { name: "Pixel".into(), kind: DeviceKind::Android } },
+            Request::RequestCode { client: ClientInfo { name: "Mate".into(), kind: DeviceKind::Harmony } },
+            Request::RequestCode { client: ClientInfo { name: "Mac".into(), kind: DeviceKind::Mac } },
+            Request::RequestCode { client: ClientInfo { name: "PC".into(), kind: DeviceKind::Pc } },
             Request::PasskeyCommit { round: 0, commitment: vec![1; 32] },
             Request::PasskeyReveal { round: 19, nonce: vec![2; 32] },
-            Request::Authenticate { password: "hunter2".into(), device_name: "iPhone".into() },
+            Request::Authenticate {
+                password: "hunter2".into(),
+                client: ClientInfo { name: "Pad".into(), kind: DeviceKind::Ipad },
+            },
             Request::RequestPairing {},
             Request::FetchPreview {},
             Request::BeginSession { options: options(), role: SessionRole::Control },
             Request::BeginSession { options: SessionOptions { max_fps: Some(60), ..options() }, role: SessionRole::Observe },
             Request::TakeControl {},
-            Request::ResizeDisplay { width: 1180, height: 2556 },
+            Request::ResizeDisplay { display: DisplaySize { width: 1180, height: 2556 } },
             Request::RequestKeyframe {},
             Request::SetMaxBitrate { bitrate: 20_000_000 },
             Request::SetFitsContent { fits: false },
@@ -598,20 +596,11 @@ mod tests {
             Request::CloseWindow { id: 42, pid: 501 },
             Request::Unlock { password: "hunter2".into() },
             Request::SetAudio { on: false },
-            Request::CaptureState {
-                camera: Some(CameraState {
-                    codec: VideoCodec::Hevc,
-                    width: 720,
-                    height: 1280,
-                    fps: 30,
-                    facing: CameraFacing::Front,
-                }),
-            },
-            Request::CaptureState { camera: None },
             Request::CaptureFailed { reason: CaptureFailure::Denied },
             Request::CaptureFailed { reason: CaptureFailure::Background },
             Request::CaptureFailed { reason: CaptureFailure::Busy },
             Request::CaptureFailed { reason: CaptureFailure::Thermal },
+            Request::CaptureFailed { reason: CaptureFailure::Off },
             Request::FetchDockMenu { path: "/Applications/Safari.app".into() },
             Request::PressDockMenuItem { path: "/Applications/Safari.app".into(), item: vec![7, 0] },
         ]
@@ -707,10 +696,7 @@ mod tests {
             Response::CloseFailed { message: "No".into() },
             Response::TouchBar {
                 pid: 501,
-                snapshot: TouchBarSnapshot {
-                    bundle_id: Some("com.apple.Music".into()),
-                    elements: vec![TouchBarElement { children: vec![element.clone()], ..element }],
-                },
+                elements: vec![TouchBarElement { children: vec![element.clone()], ..element }],
             },
             Response::TouchBarFailed { message: "No".into() },
             Response::TextInputFocus { state: Some(TextInputState { frame: rect(), caret: Some(rect()) }) },
@@ -721,7 +707,11 @@ mod tests {
             Response::UnlockFailed { reason: UnlockFailure::WrongPassword },
             Response::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
             Response::CaptureWanted {
-                camera: Some(CameraWant { width: 1280, height: 720, fps: 30, codecs: vec![VideoCodec::Hevc, VideoCodec::H264] }),
+                camera: Some(CameraWant {
+                    size: DisplaySize { width: 1280, height: 720 },
+                    fps: 30,
+                    codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
+                }),
             },
             Response::CaptureWanted { camera: None },
             Response::RequestCameraKeyframe {},
@@ -759,8 +749,11 @@ mod tests {
 
     #[test]
     fn fields_are_keyed_by_declaration_order() {
-        let resize = Request::ResizeDisplay { width: 1180, height: 2556 };
-        assert_eq!(resize.encode().unwrap(), [0xA1, 0x08, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC]);
+        let resize = Request::ResizeDisplay { display: DisplaySize { width: 1180, height: 2556 } };
+        assert_eq!(
+            resize.encode().unwrap(),
+            [0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC]
+        );
     }
 
     #[test]
@@ -813,9 +806,9 @@ mod tests {
 
     #[test]
     fn missing_fields_and_wrong_types_are_errors() {
-        assert!(Request::decode(&[0xA1, 0x08, 0xA1, 0x00, 0x19, 0x04, 0x9C]).is_err());
-        assert!(Request::decode(&[0xA1, 0x08, 0xA2, 0x00, 0xF9, 0x3C, 0x00, 0x01, 0x19, 0x09, 0xFC]).is_err());
-        assert!(Request::decode(&[0xA1, 0x08, 0xA2, 0x00, 0xF6, 0x01, 0x19, 0x09, 0xFC]).is_err());
+        assert!(Request::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA1, 0x00, 0x19, 0x04, 0x9C]).is_err());
+        assert!(Request::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0xF9, 0x3C, 0x00, 0x01, 0x19, 0x09, 0xFC]).is_err());
+        assert!(Request::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0xF6, 0x01, 0x19, 0x09, 0xFC]).is_err());
     }
 
     #[test]

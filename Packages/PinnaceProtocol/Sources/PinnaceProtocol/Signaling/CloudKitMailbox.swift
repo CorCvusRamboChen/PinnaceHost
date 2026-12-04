@@ -21,30 +21,49 @@ public actor CloudKitMailbox {
 
   /// Ensures the signals zone exists and subscribes this device to silent APNs pushes whenever a signal is written.
   public func subscribe() async throws {
-    try await ensureZone()
+    try await withSignalingQoS { db in
+      try await self.subscribeConfigured(in: db)
+    }
+  }
+
+  private func subscribeConfigured(in db: CKDatabase) async throws {
+    try await ensureZone(in: db)
     guard !subscribed else { return }
     let subscription = CKRecordZoneSubscription(zoneID: Self.zone, subscriptionID: Self.subscriptionID)
     let info = CKSubscription.NotificationInfo()
     info.shouldSendContentAvailable = true
     subscription.notificationInfo = info
-    _ = try await database.modifySubscriptions(saving: [subscription], deleting: [])
+    _ = try await db.modifySubscriptions(saving: [subscription], deleting: [])
     subscribed = true
   }
 
   /// Leaves `body` in the private database for `recipient`, both ends named by their device keys.
   public func send(_ body: SignalBody, from sender: String, to recipient: String) async throws {
-    try await ensureZone()
-    let record = CKRecord(recordType: Self.recordType, recordID: CKRecord.ID(recordName: UUID().uuidString, zoneID: Self.zone))
-    record["recipient"] = recipient
-    record["sender"] = sender
-    record["body"] = String(decoding: try JSONEncoder().encode(body), as: UTF8.self)
-    record["created"] = Date.now
+    let encodedBody = String(decoding: try JSONEncoder().encode(body), as: UTF8.self)
+    try await withSignalingQoS { db in
+      try await self.sendConfigured(encodedBody, from: sender, to: recipient, in: db)
+    }
+  }
+
+  private func sendConfigured(_ encodedBody: String, from sender: String, to recipient: String, in db: CKDatabase) async throws {
+    try await ensureZone(in: db)
+    let makeRecord = {
+      let record = CKRecord(
+        recordType: Self.recordType,
+        recordID: CKRecord.ID(recordName: UUID().uuidString, zoneID: Self.zone)
+      )
+      record["recipient"] = recipient
+      record["sender"] = sender
+      record["body"] = encodedBody
+      record["created"] = Date.now
+      return record
+    }
     do {
-      _ = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys)
+      _ = try await db.modifyRecords(saving: [makeRecord()], deleting: [], savePolicy: .allKeys)
     } catch let error as CKError where error.code == .zoneNotFound {
       zoneReady = false
-      try await ensureZone()
-      _ = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys)
+      try await ensureZone(in: db)
+      _ = try await db.modifyRecords(saving: [makeRecord()], deleting: [], savePolicy: .allKeys)
     }
   }
 
@@ -52,6 +71,12 @@ public actor CloudKitMailbox {
   /// `SignalBody.lifetime` that nobody came for. Because consumed and expired signals are deleted at once, the zone
   /// holds at most a handful of live records and needs no CloudKit query index.
   public func takeSignals(for recipient: String) async throws -> [SignalEnvelope] {
+    try await withSignalingQoS { db in
+      try await self.takeSignalsConfigured(for: recipient, in: db)
+    }
+  }
+
+  private func takeSignalsConfigured(for recipient: String, in db: CKDatabase) async throws -> [SignalEnvelope] {
     let cutoff = Date.now.addingTimeInterval(-TimeInterval(SignalBody.lifetime))
     var matched: [(created: Date, id: String, envelope: SignalEnvelope)] = []
     var obsolete: [CKRecord.ID] = []
@@ -59,7 +84,7 @@ public actor CloudKitMailbox {
     var moreComing = true
     do {
       while moreComing {
-        let changes = try await database.recordZoneChanges(inZoneWith: Self.zone, since: token)
+        let changes = try await db.recordZoneChanges(inZoneWith: Self.zone, since: token)
         for (id, result) in changes.modificationResultsByID {
           guard let record = try? result.get().record, record.recordType == Self.recordType else { continue }
           let created = (record["created"] as? Date) ?? record.creationDate ?? .distantPast
@@ -83,17 +108,24 @@ public actor CloudKitMailbox {
       return []
     }
     if !obsolete.isEmpty {
-      _ = try? await database.modifyRecords(saving: [], deleting: obsolete)
+      _ = try? await db.modifyRecords(saving: [], deleting: obsolete)
     }
     return matched
       .sorted { ($0.created, $0.id) < ($1.created, $1.id) }
       .map(\.envelope)
   }
 
-  private func ensureZone() async throws {
+  private func ensureZone(in db: CKDatabase) async throws {
     guard !zoneReady else { return }
-    _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: Self.zone)], deleting: [])
+    _ = try await db.modifyRecordZones(saving: [CKRecordZone(zoneID: Self.zone)], deleting: [])
     zoneReady = true
+  }
+
+  /// Runs real-time signaling requests at `.userInitiated` QoS instead of CloudKit's default discretionary scheduling.
+  private func withSignalingQoS<T: Sendable>(_ body: @Sendable (CKDatabase) async throws -> T) async throws -> T {
+    let config = CKOperation.Configuration()
+    config.qualityOfService = .userInitiated
+    return try await database.configuredWith(configuration: config, body: body)
   }
 
   // MARK: Push notifications

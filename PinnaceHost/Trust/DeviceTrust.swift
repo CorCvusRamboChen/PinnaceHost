@@ -17,9 +17,17 @@ final class DeviceTrust {
   struct Approved: Codable, Identifiable {
     var key: String
     var name: String
-    var addedAt = Date.now
+    var kind: DeviceKind
+    var addedAt: Date
 
     var id: String { key }
+
+    init(key: String, name: String, kind: DeviceKind = .iphone, addedAt: Date = .now) {
+      self.key = key
+      self.name = name
+      self.kind = kind
+      self.addedAt = addedAt
+    }
   }
 
   /// One opening of the pairing window, as `PairingView` shows it.
@@ -27,9 +35,9 @@ final class DeviceTrust {
     var end: Date
     /// The codes to type, which change every 30 seconds.
     var codes: Pairing.CodeSchedule
-    /// The phone that last asked for a code.
-    var typingDevice: String?
-    /// A code passed, and its phone is being asked for the password.
+    /// The client that last asked for a code.
+    var typingClient: ClientInfo?
+    /// A code passed, and its client is being asked for the password.
     var codePassed = false
   }
 
@@ -43,6 +51,8 @@ final class DeviceTrust {
   }
 
   private(set) var approved: [Approved]
+  /// User-defined custom display names keyed by `DeviceIdentity.key`, covering both iCloud and manually paired devices.
+  private(set) var aliases: [String: String]
   /// Phones whose password is being checked. Listing one doesn't let it connect, so a second connection from it
   /// meanwhile still has to give it.
   private(set) var awaitingPassword: [Approved] = []
@@ -67,10 +77,14 @@ final class DeviceTrust {
   @ObservationIgnored private var accountLook: Task<Void, Never>?
   /// When the last look at iCloud for an unknown key began.
   @ObservationIgnored private var lastAccountLook: ContinuousClock.Instant?
+  /// Coalesced in-flight `syncAccount()` task so view disappearance doesn't cancel an active CloudKit request.
+  @ObservationIgnored private var syncTask: Task<Void, Never>?
+  @ObservationIgnored private var needsResync = false
 
   init(identity: DeviceIdentity) {
     self.identity = identity
     approved = Self.savedApproved()
+    aliases = UserDefaults.standard.dictionary(forKey: Self.aliasesDefaultsKey) as? [String: String] ?? [:]
     // Read from the signature rather than written here, so the open-source host names no one's container.
     let containers = SecTaskCreateFromSelf(nil).flatMap {
       SecTaskCopyValueForEntitlement($0, "com.apple.developer.icloud-container-identifiers" as CFString, nil)
@@ -143,11 +157,11 @@ final class DeviceTrust {
     if wasOpen { onPairingWindowChanged?(false) }
   }
 
-  /// A phone asks to type a code; the panel names it. Returns why not, or nil.
-  func requestCode(deviceName: String) -> AuthenticationFailure? {
+  /// A client asks to type a code; the panel names it. Returns why not, or nil.
+  func requestCode(_ client: ClientInfo) -> AuthenticationFailure? {
     guard isPairingOpen, let pairingWindow else { return .pairingClosed }
     guard pairingWindow.codes.failures < Pairing.CodeSchedule.maxFailures else { return .tooManyAttempts }
-    self.pairingWindow?.typingDevice = deviceName
+    self.pairingWindow?.typingClient = client
     return nil
   }
 
@@ -212,7 +226,7 @@ final class DeviceTrust {
   /// stop password checks for everyone for a while; see `PairingLimiter`. A phone that gave a wrong one may try again
   /// in the same connection: it waits out its wait here, if short, rather than being turned away.
   func admit(
-    key: String, source: String, deviceName: String, password: String, paired: Bool
+    key: String, source: String, client: ClientInfo, password: String, paired: Bool
   ) async -> AuthenticationFailure? {
     let wait = limiter.waitLeft(key: key, source: source)
     guard wait <= Self.longestPasswordWait else { return .tooManyAttempts }
@@ -226,7 +240,7 @@ final class DeviceTrust {
     limiter.isChecking = true
     defer { limiter.isChecking = false }
     awaitingPassword.removeAll { $0.key == key }
-    awaitingPassword.append(Approved(key: key, name: deviceName))
+    awaitingPassword.append(Approved(key: key, name: client.name, kind: client.kind))
     defer { awaitingPassword.removeAll { $0.key == key } }
     guard await LocalMac.isLoginPassword(password) else {
       limiter.failed(key: key, source: source)
@@ -237,7 +251,7 @@ final class DeviceTrust {
       return .wrongPassword
     }
     limiter.succeeded(key: key, source: source)
-    approve(key: key, name: deviceName)
+    approve(key: key, name: client.name, kind: client.kind)
     // One phone per window: the next one needs the person at the Mac to open it again.
     if paired { closePairingWindow() }
     return nil
@@ -258,16 +272,38 @@ final class DeviceTrust {
     return true
   }
 
+  /// Preferred display name for `key` on this Mac, honoring any custom alias set in `HostPanel`.
+  func displayName(for key: String, fallback: String) -> String {
+    if let alias = aliases[key], !alias.isEmpty { return alias }
+    if let saved = approved.first(where: { $0.key == key })?.name, !saved.isEmpty { return saved }
+    if let cloud = accountDevices.first(where: { $0.key == key })?.name, !cloud.isEmpty { return cloud }
+    return fallback
+  }
+
+  /// Sets or clears a custom name for `key` without overwriting the device's own reported `name`.
+  func rename(_ key: String, to newName: String, defaultName: String) {
+    let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty || trimmed == defaultName {
+      aliases.removeValue(forKey: key)
+    } else {
+      aliases[key] = trimmed
+    }
+    UserDefaults.standard.set(aliases, forKey: Self.aliasesDefaultsKey)
+  }
+
   /// Takes back a phone's approval; it has to give the password again the next time it connects, and pair first
   /// unless it is on the iCloud account.
   func remove(_ key: String) {
     approved.removeAll { $0.key == key }
     awaitingPassword.removeAll { $0.key == key }
+    aliases.removeValue(forKey: key)
+    UserDefaults.standard.set(aliases, forKey: Self.aliasesDefaultsKey)
     persist()
   }
 
   private static let defaultsKey = "approvedPhones"
   private static let sealDefaultsKey = "approvedPhonesSeal"
+  private static let aliasesDefaultsKey = "deviceAliases"
 
   /// The saved list, if it carries this Mac's seal. Anything that runs as this user can write the defaults, and a
   /// phone listed there connects without the password and operates the Mac with what this app is allowed, so the list
@@ -301,9 +337,9 @@ final class DeviceTrust {
     return SymmetricKey(data: fresh)
   }
 
-  private func approve(key: String, name: String) {
+  private func approve(key: String, name: String, kind: DeviceKind) {
     approved.removeAll { $0.key == key }
-    approved.append(Approved(key: key, name: name))
+    approved.append(Approved(key: key, name: name, kind: kind))
     persist()
   }
 
@@ -317,20 +353,35 @@ final class DeviceTrust {
     UserDefaults.standard.set(Data(HMAC<SHA256>.authenticationCode(for: data, using: key)), forKey: Self.sealDefaultsKey)
   }
 
-  /// Lists this Mac in iCloud with its current addresses, and reads which devices are on the account, as setup does
-  /// while it shows the account's phones.
+  /// Lists this Mac in iCloud with its current addresses, and reads which devices are on the account. Concurrent
+  /// callers share one unstructured task so tab switches don't cancel in-flight CloudKit operations.
   func syncAccount() async {
     guard let directory else { return }
-    let own = DeviceDirectory.Entry(
-      key: identity.key, role: .host, name: LocalMac.name, addresses: LocalMac.addresses
-    )
-    do {
-      accountDevices = try await directory.sync(publishing: own)
-      accountFailure = nil
-      log.info("iCloud lists \(self.accountDevices.count) devices")
-    } catch {
-      accountFailure = "无法读取 iCloud：\(error.localizedDescription)"
-      log.error("iCloud sync failed: \(String(describing: error), privacy: .public)")
+    if let existing = syncTask {
+      needsResync = true
+      await existing.value
+      return
     }
+    let task = Task {
+      repeat {
+        needsResync = false
+        let own = DeviceDirectory.Entry(
+          key: identity.key, role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac
+        )
+        do {
+          accountDevices = try await directory.sync(publishing: own)
+          accountFailure = nil
+          log.info("iCloud lists \(self.accountDevices.count) devices")
+        } catch where error.isCloudKitCancellation {
+          break
+        } catch {
+          accountFailure = "无法读取 iCloud：\(error.localizedDescription)"
+          log.error("iCloud sync failed: \(String(describing: error), privacy: .public)")
+        }
+      } while needsResync && !Task.isCancelled
+      syncTask = nil
+    }
+    syncTask = task
+    await task.value
   }
 }

@@ -89,7 +89,9 @@ public struct CloudflareOAuth: Sendable {
     guard let body, (response as? HTTPURLResponse)?.statusCode == 200, let accessToken = body.access_token else {
       throw CloudflareError.denied(body?.error_description ?? body?.error ?? String(decoding: data, as: UTF8.self))
     }
-    guard let refreshToken = body.refresh_token else { throw CloudflareError.noRefreshToken }
+    guard let refreshToken = body.refresh_token ?? form["refresh_token"] else {
+      throw CloudflareError.noRefreshToken
+    }
     return CloudflareTokens(
       accessToken: accessToken,
       refreshToken: refreshToken,

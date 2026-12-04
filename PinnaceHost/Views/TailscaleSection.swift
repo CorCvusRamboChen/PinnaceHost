@@ -4,53 +4,59 @@ import SwiftUI
 /// Embedded Tailscale / Headscale configuration and status view shared by `HostPanel` and `SetupNetworkStep`.
 struct TailscaleSection: View {
   @Bindable var tailscale: TailscaleAccess
-  @State private var showsAdvanced = false
+  var showsIPAddress = true
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 7) {
       switch tailscale.phase {
       case .off:
-        EmptyView()
+        HStack(spacing: 8) {
+          Button("自定义服务器…") {
+            withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
+              tailscale.configure()
+            }
+          }
+          .controlSize(.small)
+
+          Spacer()
+
+          Button("登录") { tailscale.signIn(custom: false) }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
       case .configuring:
         configuration
       case .signingIn:
-        HStack {
+        HStack(spacing: 8) {
           ProgressView().controlSize(.small)
-          Text(tailscale.hasAuthURL ? "请在浏览器中完成 Tailscale 授权…" : "正在连接控制服务器…")
-            .font(.callout)
-            .fixedSize(horizontal: false, vertical: true)
+          Text(tailscale.hasAuthURL ? "等待浏览器授权…" : "正在连接…")
+            .font(.caption)
+            .foregroundStyle(.secondary)
           Spacer()
           if tailscale.hasAuthURL {
             Button("重开网页") { tailscale.reopenAuthURL() }
+              .controlSize(.small)
           }
           Button("取消") { tailscale.cancel() }
+            .controlSize(.small)
         }
       case .on(let status):
-        Label(status.account.isEmpty ? "已登录" : status.account, systemImage: "person.crop.circle")
-          .lineLimit(1)
-        if !status.ipv4.isEmpty {
+        if showsIPAddress, !status.ipv4.isEmpty {
           HStack(spacing: 6) {
             Text("节点 IP").font(.caption).foregroundStyle(.secondary)
             CopyableText(text: status.ipv4)
           }
-        } else {
-          Text("正在同步组网地址…")
+        }
+        HStack(spacing: 8) {
+          Text(statusSummary(status))
             .font(.caption)
             .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          Spacer()
+          Button("退出") { tailscale.signOut() }
+            .controlSize(.small)
         }
-        Text(
-          status.connected
-            ? "在线 · 同网段 \(status.peerCount) 台对端设备\(status.preferredDerp > 0 ? " · DERP #\(status.preferredDerp)" : "")"
-            : "正在重连控制平面…"
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        Button("退出 Tailscale…", role: .destructive) {
-          tailscale.signOut()
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.red)
-        .padding(.top, 2)
       }
       if let failure = tailscale.failure {
         Text(failure)
@@ -62,28 +68,35 @@ struct TailscaleSection: View {
     }
   }
 
+  private func statusSummary(_ status: TailnetStatus) -> String {
+    if !status.connected { return "正在重连…" }
+    if !status.account.isEmpty { return status.account }
+    return "在线 · \(status.peerCount) 台对端设备"
+  }
+
   private var configuration: some View {
     let usesAuthKey = !tailscale.authKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    return VStack(alignment: .leading, spacing: 8) {
-      Text("将在应用内置入独立的轻量 Tailscale 节点，不创建系统虚拟网卡、不改变其他应用的网络出口，并自动使用你在后台配置的自定义 DERP。")
-        .foregroundStyle(.secondary)
-      DisclosureGroup("Headscale / Auth Key（可选）", isExpanded: $showsAdvanced) {
-        VStack(alignment: .leading, spacing: 6) {
-          TextField("控制服务器 URL（留空使用 Tailscale 官方）", text: $tailscale.customControlURL)
-            .textFieldStyle(.roundedBorder)
-          SecureField("Auth Key（tskey-auth-…，留空则浏览器登录）", text: $tailscale.authKey)
-            .textFieldStyle(.roundedBorder)
-        }
-        .padding(.top, 4)
-      }
+    return VStack(alignment: .leading, spacing: 6) {
+      TextField("控制服务器 URL（留空使用官方）", text: $tailscale.customControlURL)
+        .textFieldStyle(.roundedBorder)
+        .controlSize(.small)
+      SecureField("Auth Key（可选）", text: $tailscale.authKey)
+        .textFieldStyle(.roundedBorder)
+        .controlSize(.small)
       HStack {
-        Button("取消") { tailscale.cancel() }
+        Button("返回") {
+          withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
+            tailscale.cancel()
+          }
+        }
+        .controlSize(.small)
         Spacer()
-        Button(usesAuthKey ? "使用密钥接入" : "浏览器登录") { tailscale.signIn() }
+        Button(usesAuthKey ? "密钥登录" : "登录") { tailscale.signIn(custom: true) }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
           .keyboardShortcut(.defaultAction)
       }
     }
     .font(.caption)
-    .fixedSize(horizontal: false, vertical: true)
   }
 }

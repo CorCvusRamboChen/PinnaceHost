@@ -51,11 +51,9 @@ final class TailscaleAccess {
   }
 
   func cancel() {
-    activeLogin?.cancel()
-    activeLogin = nil
+    clearPendingLogin()
     work?.cancel()
     work = nil
-    authURL = nil
     phase = .off
   }
 
@@ -63,10 +61,10 @@ final class TailscaleAccess {
     if let authURL { NSWorkspace.shared.open(authURL) }
   }
 
-  func signIn() {
-    let control = customControlURL.trimmingCharacters(in: .whitespacesAndNewlines)
+  func signIn(custom: Bool = true) {
+    let control = custom ? customControlURL.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     let controlURL = control.isEmpty ? nil : control
-    let key = authKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = custom ? authKey.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     let hostname = LocalMac.localName ?? LocalMac.name
     let machineKey = loadOrCreateMachineKey()
 
@@ -91,21 +89,18 @@ final class TailscaleAccess {
             NSWorkspace.shared.open(url)
           }
           stateJson = try await login.waitAuthorized()
-          activeLogin = nil
+          clearPendingLogin()
           NSApp.activate()
         }
-        authURL = nil
         stateItem.save(stateJson)
         try await startNode(stateJson)
       } catch is CancellationError, PinnaceError.Closed {
-        activeLogin = nil
-        authURL = nil
+        clearPendingLogin()
         phase = .off
       } catch {
         let message = Self.message(of: error)
         log.error("Tailscale sign-in failed: \(message, privacy: .public)")
-        activeLogin = nil
-        authURL = nil
+        clearPendingLogin()
         failure = message
         phase = .off
       }
@@ -113,13 +108,11 @@ final class TailscaleAccess {
   }
 
   func signOut() {
-    activeLogin?.cancel()
-    activeLogin = nil
+    clearPendingLogin()
     watching?.cancel()
     watching = nil
     work?.cancel()
     work = nil
-    authURL = nil
     stateItem.delete()
     onNodeChanged(nil)
     let previous = node
@@ -128,6 +121,12 @@ final class TailscaleAccess {
     phase = .off
     previous?.close()
     Task { [previous] in await previous?.logout() }
+  }
+
+  private func clearPendingLogin() {
+    activeLogin?.cancel()
+    activeLogin = nil
+    authURL = nil
   }
 
   private func loadOrCreateMachineKey() -> String {
@@ -143,7 +142,13 @@ final class TailscaleAccess {
     } catch is CancellationError {
       return
     } catch {
-      if case .Identity? = error as? PinnaceError { stateItem.delete() }
+      if case .Identity(let msg)? = error as? PinnaceError {
+        stateItem.delete()
+        if msg.hasPrefix("Tailscale state error:") {
+          phase = .off
+          return
+        }
+      }
       let message = Self.message(of: error)
       log.error("Resuming Tailscale node failed: \(message, privacy: .public)")
       failure = message

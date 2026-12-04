@@ -3,9 +3,9 @@ import Foundation
 @testable import PinnaceProtocol
 import Testing
 
-@Test func `snapshot survives a CBOR round trip`() throws {
-  let snapshot = TouchBarSnapshot(
-    bundleID: "com.apple.Music",
+@Test func `touch bar elements survive a CBOR round trip`() throws {
+  let bar = ControlResponse.touchBar(
+    pid: 501,
     elements: [
       TouchBarElement(
         role: "AXFunctionRowTopLevelElement",
@@ -19,6 +19,6 @@ import Testing
       )
     ]
   )
-  let decoded = try CBORDecoder().decode(TouchBarSnapshot.self, from: CBOREncoder().encode(snapshot))
-  #expect(decoded == snapshot)
+  let decoded = try ControlResponse.decode(CBOREncoder().encode(bar))
+  #expect(decoded == bar)
 }

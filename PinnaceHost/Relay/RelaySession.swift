@@ -283,10 +283,12 @@ nonisolated final class RelaySession: @unchecked Sendable {
     case .checking, .finishing:
       return violation(request)
     case .pairingOffered:
-      guard case .requestCode(let deviceName) = request, Pairing.deviceName(deviceName) == deviceName else {
+      guard case .requestCode(let client) = request,
+            Pairing.deviceName(client.name) == client.name
+      else {
         return violation(request)
       }
-      return offerCode(deviceName: deviceName)
+      return offerCode(client)
     case .awaitingCode:
       guard case .passkeyCommit(0, let commitment) = request else { return violation(request) }
       return beginCodeAttempt(phoneCommitment: commitment)
@@ -294,8 +296,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
       return passkeyRound(request, code: code, round: round, phoneCommitment: phoneCommitment, hostNonce: hostNonce)
     case .awaitingPassword(let paired):
       switch request {
-      case .authenticate(let password, let deviceName) where Pairing.deviceName(deviceName) == deviceName:
-        return admit(password: password, deviceName: deviceName, paired: paired)
+      case .authenticate(let password, let client) where Pairing.deviceName(client.name) == client.name:
+        return admit(password: password, client: client, paired: paired)
       case .requestPairing where !paired:
         return pairAnyway()
       default:
@@ -314,8 +316,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
       return
     }
     switch request {
-    case .resizeDisplay(let pixelWidth, let pixelHeight):
-      Task { [onResize] in await onResize(DisplaySize(width: pixelWidth, height: pixelHeight)) }
+    case .resizeDisplay(let display):
+      Task { [onResize] in await onResize(display) }
     case .requestKeyframe:
       streamer?.requestKeyframe()
     case .setMaxBitrate(let bitrate):
@@ -326,9 +328,6 @@ nonisolated final class RelaySession: @unchecked Sendable {
       streamer?.setAudio(on)
     case .text(let text):
       input.yield(.text(text))
-    case .captureState:
-      // The sink letterboxes whatever shape the pictures have, so there's nothing to change.
-      return
     case .captureFailed(let reason):
       log.notice("Client \(self.id.uuidString, privacy: .public) can't send its camera: \(String(describing: reason), privacy: .public)")
     default:
@@ -391,12 +390,12 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  /// The phone asked to pair: the Mac shows the code to type.
-  private func offerCode(deviceName: String) {
+  /// The client asked to pair: the host shows the code to type.
+  private func offerCode(_ client: ClientInfo) {
     admission = .checking
-    log.info("Client \(self.id.uuidString, privacy: .public) typing a code as \(deviceName, privacy: .public) from \(self.source, privacy: .public)")
+    log.info("Client \(self.id.uuidString, privacy: .public) typing a code as \(client.name, privacy: .public) from \(self.source, privacy: .public)")
     Task { [weak self, trust] in
-      let failure = await trust.requestCode(deviceName: deviceName)
+      let failure = await trust.requestCode(client)
       self?.queue.async { [weak self] in
         guard let self, !stopped, case .checking = admission else { return }
         if let failure { return sendControl(.authenticationFailed(reason: failure), closesAfter: true) }
@@ -497,14 +496,14 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  /// Checks the password the phone gave, and lets it in, asks again after a wrong one, or closes the connection.
-  private func admit(password: String, deviceName: String, paired: Bool) {
+  /// Checks the password the client gave, and lets it in, asks again after a wrong one, or closes the connection.
+  private func admit(password: String, client: ClientInfo, paired: Bool) {
     guard let key = peerKey else { return stop() }
     admission = .finishing
-    log.info("Client \(self.id.uuidString, privacy: .public) gave the password as \(deviceName, privacy: .public) from \(self.source, privacy: .public)")
+    log.info("Client \(self.id.uuidString, privacy: .public) gave the password as \(client.name, privacy: .public) from \(self.source, privacy: .public)")
     pairingTask = Task { [weak self, trust, source, capabilities] in
       let failure = await trust.admit(
-        key: key, source: source, deviceName: deviceName, password: password, paired: paired
+        key: key, source: source, client: client, password: password, paired: paired
       )
       let told = await capabilities(key)
       self?.queue.async { [weak self] in

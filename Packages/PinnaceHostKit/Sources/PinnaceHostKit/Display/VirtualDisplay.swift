@@ -59,21 +59,27 @@ public final class VirtualDisplay {
     self.geometry = geometry
     self.highDynamicRange = highDynamicRange
     // The first mode a new display gets is its 1x one, however HiDPI its settings; only a later change picks the
-    // HiDPI mode. So it starts a point wider and then takes its real size.
-    await apply(width: geometry.width / 2 + 1, height: geometry.height / 2 + Self.dockStrip)
+    // HiDPI mode. Start one point narrower (so 4096-capped widths never overflow 4096) and then apply the real size.
+    let initial = usablePoints(for: geometry, chrome: Self.dockStrip)
+    let probeWidth = max(1, initial.width - 1)
+    await apply(width: probeWidth, height: initial.height + Self.dockStrip)
     menuBarHeight = measureMenuBar()
+    // Virtual machines that ignore `hiDPI = 1` outright already settle at `probeWidth` 1x here, avoiding an extra pass.
+    if let mode = CGDisplayCopyDisplayMode(id), mode.width == probeWidth, mode.pixelWidth == mode.width {
+      log.notice("Display \(self.id) has no HiDPI mode; using 1x mode with 1.25x point density")
+      pixelsPerPoint = 1
+    }
     await resize(to: geometry)
-    // Some Macs, virtual machines among them, never give a virtual display its HiDPI mode, only a 1x one with twice the
-    // points, which shows Mac apps at half their size. The display then takes a 1x mode at the same points.
-    if let mode = CGDisplayCopyDisplayMode(id), mode.pixelWidth == mode.width {
-      log.notice("Display \(self.id) has no HiDPI mode; one pixel to a point")
+    // Other Macs without HiDPI give a 1x mode at twice the points on the second apply; switch them to 1.25x density too.
+    if pixelsPerPoint == 2, let mode = CGDisplayCopyDisplayMode(id), mode.pixelWidth == mode.width {
+      log.notice("Display \(self.id) has no HiDPI mode; using 1x mode with 1.25x point density")
       pixelsPerPoint = 1
       await resize(to: geometry)
     }
   }
 
-  /// Two when macOS gives the display its HiDPI mode, one when it doesn't. The display has the same points either way,
-  /// and the stream the same pixels, scaled up from a 1x display.
+  /// Two when macOS gives the display its HiDPI mode, one when it doesn't (where logical points are boosted 1.25x so
+  /// apps rasterize ~56% more real pixels per glyph while capturing 1:1 native pixels).
   private var pixelsPerPoint = 2
 
   /// How many displays ColorSync keeps registered that aren't connected. Each one slows every app coming forward after
@@ -117,13 +123,32 @@ public final class VirtualDisplay {
     )
   }
 
-  /// Gives the display a new size, a point for each two of the phone's pixels, and returns once it has it.
+  /// Usable window-area size in points for `geometry`, clamped within `CGVirtualDisplay`'s 4096-pixel side limit
+  /// including `chrome`. On a 1x display without HiDPI, logical points are boosted 1.25x (`geometry * 0.625`, even-
+  /// aligned) so CoreText/AppKit rasterize ~56% more real pixels per glyph while `ScreenStreamer` captures 1:1.
+  private func evenIf1x(_ value: Int, roundingUp: Bool = false) -> Int {
+    pixelsPerPoint == 1 ? ((value + (roundingUp ? 1 : 0)) & ~1) : value
+  }
+
+  private func usablePoints(for geometry: DisplaySize, chrome: Int) -> (width: Int, height: Int) {
+    let factor = pixelsPerPoint == 2 ? 0.5 : 0.625
+    let rawWidth = Double(geometry.width) * factor
+    let rawHeight = Double(geometry.height) * factor
+    let most = Double(4096 / pixelsPerPoint)
+    let scale = min(1, most / max(rawWidth, 1), max(2, most - Double(chrome)) / max(rawHeight, 1))
+    return (
+      max(2, evenIf1x(Int((rawWidth * scale).rounded()))),
+      max(2, evenIf1x(Int((rawHeight * scale).rounded())))
+    )
+  }
+
+  /// Gives the display a new size and returns once CoreGraphics and AppKit have settled on it.
   public func resize(to geometry: DisplaySize) async {
     self.geometry = geometry
     pointScale = 1
-    await apply(
-      width: geometry.width / 2, height: geometry.height / 2 + menuBarHeight + Self.dockStrip
-    )
+    let chrome = menuBarHeight + Self.dockStrip
+    let usable = usablePoints(for: geometry, chrome: chrome)
+    await apply(width: usable.width, height: usable.height + chrome)
   }
 
   /// Gives `area` just the room for `size` in points, keeping the display's shape, and no less than the phone's own size,
@@ -131,15 +156,19 @@ public final class VirtualDisplay {
   /// to the phone's size for one that can. Returns whether the display's points changed.
   @discardableResult
   public func fit(_ size: CGSize) async -> Bool {
-    let width = Double(geometry.width / 2)
-    let height = Double(geometry.height / 2)
     let chrome = menuBarHeight + Self.dockStrip
+    let usable = usablePoints(for: geometry, chrome: chrome)
+    let width = Double(usable.width)
+    let height = Double(usable.height)
     // The descriptor allows 4096 pixels a side, menu bar and strip included.
     let most = Double(4096 / pixelsPerPoint)
     let scale = min(max(size.width / width, size.height / height, 1), most / width, (most - Double(chrome)) / height)
     guard scale != pointScale else { return false }
     pointScale = scale
-    await apply(width: Int((width * scale).rounded(.up)), height: Int((height * scale).rounded(.up)) + chrome)
+    await apply(
+      width: evenIf1x(Int((width * scale).rounded(.up)), roundingUp: true),
+      height: evenIf1x(Int((height * scale).rounded(.up)), roundingUp: true) + chrome
+    )
     return true
   }
 
@@ -149,9 +178,7 @@ public final class VirtualDisplay {
 
   /// Gives the display one mode `width` by `height` points, `pixelsPerPoint` pixels to each, and returns once it has it.
   private func apply(width: Int, height: Int) async {
-    let pixelWidth = width * pixelsPerPoint
-    let pixelHeight = height * pixelsPerPoint
-    guard !isSettled(pixelWidth: pixelWidth, pixelHeight: pixelHeight) else { return }
+    guard !isSettled(width: width, height: height, allowFallback1x: false) else { return }
     keepPointerInside(width: width, height: height)
     let settings = CGVirtualDisplaySettings()
     settings.hiDPI = pixelsPerPoint == 2 ? 1 : 0
@@ -162,7 +189,7 @@ public final class VirtualDisplay {
       )
     ]
     display.apply(settings)
-    for _ in 0..<80 where !isSettled(pixelWidth: pixelWidth, pixelHeight: pixelHeight) {
+    for _ in 0..<80 where !isSettled(width: width, height: height, allowFallback1x: true) {
       try? await Task.sleep(for: .milliseconds(25))
     }
   }
@@ -186,13 +213,18 @@ public final class VirtualDisplay {
     ))
   }
 
-  /// Whether CoreGraphics and AppKit have both settled on a mode of `pixelWidth` by `pixelHeight` pixels:
-  /// `CGDisplayCopyDisplayMode` updates before `CGDisplayBounds` and `NSScreen` do, and sizing windows or cropping the
-  /// stream before those follow clamps both to the old bounds.
-  private func isSettled(pixelWidth: Int, pixelHeight: Int) -> Bool {
-    guard let mode = CGDisplayCopyDisplayMode(id),
-          mode.pixelWidth == pixelWidth, mode.pixelHeight == pixelHeight
-    else { return false }
+  /// Whether CoreGraphics and AppKit have both settled on the requested mode (`width * pixelsPerPoint` pixels, or
+  /// `width` 1x pixels when a VM ignores `hiDPI = 1`): `CGDisplayCopyDisplayMode` updates before `CGDisplayBounds`
+  /// and `NSScreen` do, and sizing windows or cropping the stream before those follow clamps both to the old bounds.
+  private func isSettled(width: Int, height: Int, allowFallback1x: Bool) -> Bool {
+    let pixelWidth = width * pixelsPerPoint
+    let pixelHeight = height * pixelsPerPoint
+    guard let mode = CGDisplayCopyDisplayMode(id) else { return false }
+    let matchesTarget = mode.pixelWidth == pixelWidth && mode.pixelHeight == pixelHeight
+    let matchesFallback1x = allowFallback1x && pixelsPerPoint == 2
+      && mode.width == width && mode.height == height
+      && mode.pixelWidth == width && mode.pixelHeight == height
+    guard matchesTarget || matchesFallback1x else { return false }
     let bounds = CGDisplayBounds(id)
     guard Int(bounds.width.rounded()) == mode.width,
           Int(bounds.height.rounded()) == mode.height,

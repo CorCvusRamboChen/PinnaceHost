@@ -1,4 +1,5 @@
 import Foundation
+import PinnaceProtocol
 import Testing
 @testable import PinnaceCloudflare
 
@@ -166,8 +167,8 @@ struct CloudflareAPITests {
         {"key":"k2","name":"Broken","addresses":"studio.local"}
       ]}]}
       """#.utf8)
-    let results: [CloudflareAPI.QueryResult<Mailbox.Host.Row>]? = try CloudflareAPI.result(of: reply)
-    let hosts = (results ?? []).flatMap(\.results).compactMap(Mailbox.Host.init)
+    let results: [CloudflareAPI.QueryResult<Mailbox.HostRow>]? = try CloudflareAPI.result(of: reply)
+    let hosts = (results ?? []).flatMap(\.results).compactMap(\.host)
     #expect(hosts == [Mailbox.Host(key: "k1", name: "Studio", addresses: ["studio.local", "192.168.1.20", "10.0.0.2"])])
   }
 

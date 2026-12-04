@@ -37,16 +37,15 @@ public final class TouchBarReader: @unchecked Sendable {
   }
 
   @concurrent
-  public func snapshot(of processIdentifier: pid_t, bundleIdentifier: String?) async throws(TouchBarReadError) -> TouchBarSnapshot {
+  public func elements(of processIdentifier: pid_t) async throws(TouchBarReadError) -> [TouchBarElement] {
     let root = AXUIElementCreateApplication(processIdentifier)
     var raw: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(root, "AXFunctionRowTopLevelElements" as CFString, &raw)
     switch error {
     case .success:
-      let elements = (raw as? [AXUIElement] ?? []).shownBars.map(\.touchBarElement)
-      return TouchBarSnapshot(bundleID: bundleIdentifier, elements: elements)
+      return (raw as? [AXUIElement] ?? []).shownBars.map(\.touchBarElement)
     case .noValue, .attributeUnsupported:
-      return TouchBarSnapshot(bundleID: bundleIdentifier, elements: [])
+      return []
     case .apiDisabled:
       throw .notTrusted
     default:
@@ -82,10 +81,10 @@ public final class TouchBarReader: @unchecked Sendable {
   /// when the bar has no selected scrubber item, the window shows no web page, or Screen Recording is not allowed.
   @concurrent
   public func selectedTabPreview(
-    of processIdentifier: pid_t, in snapshot: TouchBarSnapshot
+    of processIdentifier: pid_t, in elements: [TouchBarElement]
   ) async -> (title: String, jpeg: Data)? {
     guard CGPreflightScreenCaptureAccess(),
-          let title = snapshot.elements.selectedScrubberItemTitle,
+          let title = elements.selectedScrubberItemTitle,
           let window = AXUIElementCreateApplication(processIdentifier).element(kAXFocusedWindowAttribute),
           var windowID = window.windowID,
           let windowFrame = window.frame,

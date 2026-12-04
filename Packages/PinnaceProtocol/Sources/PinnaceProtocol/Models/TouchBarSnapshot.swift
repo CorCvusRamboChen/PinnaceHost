@@ -1,20 +1,5 @@
 import CoreGraphics
 
-/// The Touch Bar an app currently shows, as read from its accessibility tree.
-public struct TouchBarSnapshot: Codable, Hashable, Sendable {
-  public var bundleID: String?
-  public var elements: [TouchBarElement]
-
-  public init(bundleID: String?, elements: [TouchBarElement]) {
-    self.bundleID = bundleID
-    self.elements = elements
-  }
-
-  enum CodingKeys: Int, CodingKey {
-    case bundleID, elements
-  }
-}
-
 /// One Touch Bar item. `frame` is in Touch Bar coordinates (points, origin at the bar's left edge).
 public struct TouchBarElement: Hashable, Sendable {
   public var role: String

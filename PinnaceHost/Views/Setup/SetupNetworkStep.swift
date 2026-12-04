@@ -67,11 +67,13 @@ struct SetupNetworkStep: View {
           Image(systemName: "point.3.filled.connected.trianglepath.dotted")
             .font(.title2)
             .foregroundStyle(.blue)
-          Text("内置轻量 Tailscale 节点，无需安装客户端或占用系统 VPN；支持 Disco 打洞直连、后台配置的自定义 DERP 与自建 Headscale。")
+          Text("内置轻量 Tailscale 节点，无需安装客户端或占用系统 VPN；支持打洞直连、自定义 DERP 与自建服务器。")
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: 12)
-          Button("配置 Tailscale…") { tailscale.configure() }
+          Button("自定义服务器…") { tailscale.configure() }
+          Button("登录 Tailscale") { tailscale.signIn(custom: false) }
+            .buttonStyle(.borderedProminent)
         }
         if let failure = tailscale.failure {
           Text(failure)

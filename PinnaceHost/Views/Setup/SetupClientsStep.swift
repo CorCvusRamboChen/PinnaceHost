@@ -52,11 +52,11 @@ struct SetupClientsStep: View {
     }
     return SetupSection(title: "客户端", footer: manualGuide) {
       ForEach(trust.approved) { device in
-        client(device.name, state: "已允许")
+        client(trust.displayName(for: device.key, fallback: device.name), kind: device.kind, state: "已允许")
         Divider()
       }
       ForEach(onAccount, id: \.key) { entry in
-        client(entry.name, state: "同一 iCloud 账户")
+        client(trust.displayName(for: entry.key, fallback: entry.name), kind: entry.kind, state: "同一 iCloud 账户")
         Divider()
       }
       if trust.approved.isEmpty, onAccount.isEmpty {
@@ -88,9 +88,11 @@ struct SetupClientsStep: View {
     }
   }
 
-  private func client(_ name: String, state: String) -> some View {
+  private func client(_ name: String, kind: DeviceKind, state: String) -> some View {
     SetupRow {
-      Image(systemName: "iphone").foregroundStyle(.secondary)
+      DeviceIcon(kind: kind)
+        .foregroundStyle(.secondary)
+        .frame(width: 18, height: 18)
       Text(name)
       Spacer()
       Label(state, systemImage: "checkmark.circle.fill")

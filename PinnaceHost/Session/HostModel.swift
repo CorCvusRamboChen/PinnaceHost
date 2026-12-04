@@ -214,7 +214,7 @@ final class HostModel {
       pointerHome = CGEvent(source: nil)?.location
       relocks = ScreenLock.isLocked
     }
-    viewers[id] = (key, trust?.approved.first { $0.key == key }?.name ?? "另一台设备")
+    viewers[id] = (key, trust?.displayName(for: key, fallback: "另一台设备") ?? "另一台设备")
     activeSessionCount = viewers.count
     // Told to the others now, and to this one with `sessionReady`.
     if role == .control { takeControl(for: id) }

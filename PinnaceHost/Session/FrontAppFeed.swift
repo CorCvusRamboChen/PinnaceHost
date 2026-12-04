@@ -141,9 +141,9 @@ final class FrontAppFeed {
   /// `app`'s Touch Bar for the phone, empty when it can't be read, so the phone never presses into the app before; then
   /// the preview of its selected tab, freshly captured, or of every tab it has.
   private func touchBar(of app: NSRunningApplication, withEveryPreview: Bool) async -> (bar: ControlResponse, previews: [Blob]) {
-    let snapshot = await readTouchBar(of: app)
-    let captured = await touchBarReader?.selectedTabPreview(of: app.processIdentifier, in: snapshot)
-    let titles = snapshot.elements.scrubberItemTitles
+    let elements = await readTouchBar(of: app)
+    let captured = await touchBarReader?.selectedTabPreview(of: app.processIdentifier, in: elements)
+    let titles = elements.scrubberItemTitles
     // Tabs that closed long ago are let go once many have piled up.
     if tabPreviews.count > 100 { tabPreviews = tabPreviews.filter { titles.contains($0.key) } }
     if let captured { tabPreviews[captured.title] = captured.jpeg }
@@ -151,20 +151,19 @@ final class FrontAppFeed {
       ? titles.compactMap { title in tabPreviews[title].map { (title, $0) } }
       : [captured].compactMap { $0 }
     return (
-      .touchBar(pid: app.processIdentifier, snapshot: snapshot),
+      .touchBar(pid: app.processIdentifier, elements: elements),
       previews.map { Blob.touchBarPreview(title: $0.0, jpeg: $0.1) }
     )
   }
 
   /// Reads `app`'s Touch Bar for the phone, empty when it can't be read.
-  private func readTouchBar(of app: NSRunningApplication) async -> TouchBarSnapshot {
-    let empty = TouchBarSnapshot(bundleID: app.bundleIdentifier, elements: [])
-    guard let touchBarReader else { return empty }
+  private func readTouchBar(of app: NSRunningApplication) async -> [TouchBarElement] {
+    guard let touchBarReader else { return [] }
     do throws(TouchBarReadError) {
-      return try await touchBarReader.snapshot(of: app.processIdentifier, bundleIdentifier: app.bundleIdentifier)
+      return try await touchBarReader.elements(of: app.processIdentifier)
     } catch {
       log.error("Touch Bar of \(app.localizedName ?? "?", privacy: .public) unreadable: \(String(describing: error), privacy: .public)")
-      return empty
+      return []
     }
   }
 

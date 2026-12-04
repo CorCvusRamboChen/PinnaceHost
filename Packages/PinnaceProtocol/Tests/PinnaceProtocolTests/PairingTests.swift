@@ -140,9 +140,9 @@ private func passkeyExchangePasses(phoneCode: String, hostCode: String) -> Bool 
 
 @Test func pairingMessagesRoundTrip() throws {
   let requests: [ControlRequest] = [
-    .requestCode(deviceName: "iPhone"),
+    .requestCode(client: ClientInfo(name: "iPhone", kind: .iphone)),
     .passkeyCommit(round: 2, commitment: Data([4])), .passkeyReveal(round: 2, nonce: Data([5])),
-    .authenticate(password: "pw", deviceName: "iPhone"), .requestPairing, .fetchPreview,
+    .authenticate(password: "pw", client: ClientInfo(name: "Pad", kind: .ipad)), .requestPairing, .fetchPreview,
   ]
   for request in requests {
     #expect(try CBORDecoder().decode(ControlRequest.self, from: CBOREncoder().encode(request)) == request)

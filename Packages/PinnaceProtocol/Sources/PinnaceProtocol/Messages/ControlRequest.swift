@@ -3,45 +3,44 @@ import Foundation
 /// Client → host control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.1). Input events
 /// and attachments aren't here: see `InputEvent` and `Blob`. Closing the relay connection ends the session.
 public enum ControlRequest: Codable, Hashable, Sendable {
-  /// Answers `pairingRequired`: the Mac shows a code to type, and answers `enterCode`. `deviceName` is what the Mac
-  /// shows and lists the phone as. See `Pairing`.
-  case requestCode(deviceName: String)
-  /// The phone's commitment to bit `round` of the code its person typed, after `enterCode` or `codeRejected`; round 0
+  /// Answers `pairingRequired`: the host shows a code to type, and answers `enterCode`. See `Pairing`.
+  case requestCode(client: ClientInfo)
+  /// The client's commitment to bit `round` of the code its person typed, after `enterCode` or `codeRejected`; round 0
   /// starts an attempt. See `Passkey`.
   case passkeyCommit(round: Int, commitment: Data)
-  /// Opens the phone's commitment for `round`, once the Mac committed to its own.
+  /// Opens the client's commitment for `round`, once the host committed to its own.
   case passkeyReveal(round: Int, nonce: Data)
-  /// Answers `passwordRequired` with the Mac's login password, which the phone keeps to unlock the Mac with. Sent only
-  /// to a Mac the phone knows, by the key it saved for it or from its iCloud account, or one whose commitments opened
-  /// to the code typed on the phone for every round in this connection. Answered with `hello`, or with
+  /// Answers `passwordRequired` with the host's login password, which the client keeps to unlock the host with. Sent
+  /// only to a host the client knows, by the key it saved for it or from its account, or one whose commitments opened
+  /// to the code typed on the client for every round in this connection. Answered with `hello`, or with
   /// `authenticationFailed`.
-  case authenticate(password: String, deviceName: String)
-  /// Asks a host that greeted with `hello` or `passwordRequired` to pair anyway, before `beginSession`: the phone
-  /// doesn't know the Mac's key yet, as after the Mac's identity changed, so it can't tell the Mac from a device posing
-  /// as it. Answered with `pairingRequired`, or `authenticationFailed(.pairingClosed)`.
+  case authenticate(password: String, client: ClientInfo)
+  /// Asks a host that greeted with `hello` or `passwordRequired` to pair anyway, before `beginSession`: the client
+  /// doesn't know the host's key yet, as after the host's identity changed, so it can't tell the host from a device
+  /// posing as it. Answered with `pairingRequired`, or `authenticationFailed(.pairingClosed)`.
   case requestPairing
-  /// Asks for a small picture of the Mac's screen as it is now, answered with a `preview` blob. Heard once the phone is
-  /// let in, with or without a session, so a phone can show its Macs' screens in its list.
+  /// Asks for a small picture of the host's screen as it is now, answered with a `preview` blob. Heard once the client
+  /// is let in, with or without a session, so a client can show its hosts' screens in its list.
   case fetchPreview
-  /// Starts the session. Every session shows the same display, made at the size of the first one's phone; `role` says
-  /// whether this one operates the Mac or watches.
+  /// Starts the session. Every session shows the same display, made at the size of the first one's client; `role` says
+  /// whether this one operates the host or watches.
   case beginSession(options: SessionOptions, role: SessionRole)
-  /// Makes this session the one that operates the Mac, the one that did watching from then on. Every session is told
+  /// Makes this session the one that operates the host, the one that did watching from then on. Every session is told
   /// with `controller`.
   case takeControl
-  /// Resizes the display, for example when the phone turns; only the operating session's is heard. Every session is
+  /// Resizes the display, for example when the device turns; only the operating session's is heard. Every session is
   /// sent `display`.
-  case resizeDisplay(width: Int, height: Int)
-  /// Asks for a keyframe, after the phone could not decode the stream.
+  case resizeDisplay(DisplaySize)
+  /// Asks for a keyframe, after the client could not decode the stream.
   case requestKeyframe
   /// Changes `SessionOptions.maxBitrate` while the session runs.
   case setMaxBitrate(bitrate: Int)
   /// Changes `SessionOptions.fitsContent` while the session runs.
   case setFitsContent(fits: Bool)
-  /// Types `text` with the modifiers held, as if each character were typed on the Mac's keyboard.
+  /// Types `text` with the modifiers held, as if each character were typed on the host's keyboard.
   case text(String)
-  /// Takes keyboard focus out of the text input it is in, as the phone puts its keyboard away. The Mac tells where focus
-  /// went with `textInputFocus`, as for any move.
+  /// Takes keyboard focus out of the text input it is in, as the client puts its keyboard away. The host tells where
+  /// focus went with `textInputFocus`, as for any move.
   case leaveTextInput
   /// Asks for the frontmost app's menu bar; the host answers with `menuBar` and pushes it again whenever another app
   /// comes forward.
@@ -66,15 +65,12 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   case showWindow(id: UInt32, pid: Int32)
   /// Closes window `id` as its close button does. Answered with `launcher` once it closed, or `closeFailed`.
   case closeWindow(id: UInt32, pid: Int32)
-  /// Unlocks the Mac's screen with its login password, typed into the lock screen once the Mac checked it. Answered
+  /// Unlocks the host's screen with its login password, typed into the lock screen once the host checked it. Answered
   /// with `screenUnlocked`, or `unlockFailed`.
   case unlock(password: String)
-  /// Changes `SessionOptions.audio` while the session runs, as the phone mutes the Mac or stops showing the session.
+  /// Changes `SessionOptions.audio` while the session runs, as the client mutes the host or stops showing the session.
   case setAudio(on: Bool)
-  /// What the phone's camera sends now, on `video`; nil when it sends nothing. Sent whenever it changes, as on
-  /// `captureWanted`.
-  case captureState(camera: CameraState?)
-  /// The phone can't send what `captureWanted` asks for.
+  /// The client isn't sending what `captureWanted` asks for.
   case captureFailed(reason: CaptureFailure)
   /// Asks for the menu of the Dock tile of the app at `path`, a `LauncherApp`'s, as a right-click opens it. Answered
   /// with `dockMenu`, or `menuFailed`.
@@ -88,14 +84,14 @@ public enum ControlRequest: Codable, Hashable, Sendable {
     case requestCode, passkeyCommit, passkeyReveal, authenticate, requestPairing, fetchPreview, beginSession, takeControl
     case resizeDisplay, requestKeyframe, setMaxBitrate, setFitsContent, text, leaveTextInput, fetchMenuBar, fetchMenu
     case pressMenuItem, fetchTouchBar, pressTouchBarItem, fetchLauncher, openApp, showWindow, closeWindow, unlock
-    case setAudio, captureState, captureFailed, fetchDockMenu, pressDockMenuItem
+    case setAudio, captureFailed, fetchDockMenu, pressDockMenuItem
   }
-  private enum RequestCodeCodingKeys: Int, CodingKey { case deviceName }
+  private enum RequestCodeCodingKeys: Int, CodingKey { case client }
   private enum PasskeyCommitCodingKeys: Int, CodingKey { case round, commitment }
   private enum PasskeyRevealCodingKeys: Int, CodingKey { case round, nonce }
-  private enum AuthenticateCodingKeys: Int, CodingKey { case password, deviceName }
+  private enum AuthenticateCodingKeys: Int, CodingKey { case password, client }
   private enum BeginSessionCodingKeys: Int, CodingKey { case options, role }
-  private enum ResizeDisplayCodingKeys: Int, CodingKey { case width, height }
+  private enum ResizeDisplayCodingKeys: Int, CodingKey { case _0 }
   private enum SetMaxBitrateCodingKeys: Int, CodingKey { case bitrate }
   private enum SetFitsContentCodingKeys: Int, CodingKey { case fits }
   private enum TextCodingKeys: Int, CodingKey { case _0 }
@@ -108,7 +104,6 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   private enum CloseWindowCodingKeys: Int, CodingKey { case id, pid }
   private enum UnlockCodingKeys: Int, CodingKey { case password }
   private enum SetAudioCodingKeys: Int, CodingKey { case on }
-  private enum CaptureStateCodingKeys: Int, CodingKey { case camera }
   private enum CaptureFailedCodingKeys: Int, CodingKey { case reason }
   private enum FetchDockMenuCodingKeys: Int, CodingKey { case path }
   private enum PressDockMenuItemCodingKeys: Int, CodingKey { case path, item }
@@ -122,7 +117,7 @@ public enum ControlRequest: Codable, Hashable, Sendable {
     case .fetchPreview: [.admitted, .session]
     case .takeControl, .resizeDisplay, .requestKeyframe, .setMaxBitrate, .setFitsContent, .text, .leaveTextInput,
       .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .pressTouchBarItem, .fetchLauncher, .openApp,
-      .showWindow, .closeWindow, .unlock, .setAudio, .captureState, .captureFailed,
+      .showWindow, .closeWindow, .unlock, .setAudio, .captureFailed,
       .fetchDockMenu, .pressDockMenuItem: [.session]
     }
   }

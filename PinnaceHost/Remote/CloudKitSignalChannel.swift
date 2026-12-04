@@ -48,6 +48,8 @@ final class CloudKitSignalChannel {
     do {
       try await mailbox.subscribe()
       failure = nil
+    } catch where error.isCloudKitCancellation {
+      return
     } catch {
       log.error("CloudKit signal subscription failed: \(String(describing: error), privacy: .public)")
       failure = "无法订阅 iCloud 连接通知：\(error.localizedDescription)"

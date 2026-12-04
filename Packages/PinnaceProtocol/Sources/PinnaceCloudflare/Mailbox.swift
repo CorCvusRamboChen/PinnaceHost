@@ -39,16 +39,23 @@ public struct Mailbox: Codable, Sendable {
   /// it, making the mailbox's tables first: a Mac does this each time it starts remote access, and every hour after,
   /// so its row follows its name and addresses and its TURN credentials stay fresh.
   public func register(_ host: Host, iceServers: [IceServers.Server], api: CloudflareAPI) async throws {
-    let _: [NoRow] = try await api.query(Self.schema, in: database, of: account)
-    let _: [NoRow] = try await api.query(
-      "INSERT INTO host (key, name, addresses, iceServers) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key) DO UPDATE SET "
-        + "name = excluded.name, addresses = excluded.addresses, iceServers = excluded.iceServers",
-      [
-        host.key, host.name, String(decoding: JSONEncoder().encode(host.addresses), as: UTF8.self),
-        String(decoding: JSONEncoder().encode(iceServers), as: UTF8.self),
-      ],
-      in: database, of: account
-    )
+    let insert = {
+      let _: [NoRow] = try await api.query(
+        "INSERT INTO host (key, name, addresses, iceServers) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key) DO UPDATE SET "
+          + "name = excluded.name, addresses = excluded.addresses, iceServers = excluded.iceServers",
+        [
+          host.key, host.name, String(decoding: JSONEncoder().encode(host.addresses), as: UTF8.self),
+          String(decoding: JSONEncoder().encode(iceServers), as: UTF8.self),
+        ],
+        in: database, of: account
+      )
+    }
+    do {
+      try await insert()
+    } catch let error as CloudflareError where error.localizedDescription.localizedCaseInsensitiveContains("no such table") {
+      let _: [NoRow] = try await api.query(Self.schema, in: database, of: account)
+      try await insert()
+    }
   }
 
   /// The STUN and TURN servers the Mac known by `key` listed for reaching it; nil when it isn't listed.
@@ -66,8 +73,8 @@ public struct Mailbox: Codable, Sendable {
 
   /// The Macs that can be asked through the mailbox, leaving out a row it can't read.
   public func hosts(api: CloudflareAPI) async throws -> [Host] {
-    let rows: [Host.Row] = try await api.query("SELECT key, name, addresses FROM host", in: database, of: account)
-    return rows.compactMap(Host.init)
+    let rows: [HostRow] = try await api.query("SELECT key, name, addresses FROM host", in: database, of: account)
+    return rows.compactMap(\.host)
   }
 
   static let schema = """
@@ -96,30 +103,18 @@ public struct Mailbox: Codable, Sendable {
   /// A statement's rows when it gives none that matter.
   struct NoRow: Decodable {}
 
-  /// A Mac listed in the mailbox (v1.md section 11), as it last said: its device key, its computer name, and where it
-  /// answers on its own network, at most 3 names or IP addresses.
-  public struct Host: Sendable, Hashable {
-    public let key: String
-    public let name: String
-    public let addresses: [String]
+  /// Shared discovered-host model across CloudKit and Cloudflare D1.
+  public typealias Host = AccountHost
 
-    public init(key: String, name: String, addresses: [String]) {
-      self.key = key
-      self.name = name
-      self.addresses = Array(addresses.prefix(3))
-    }
+  /// A row as D1 gives it, with `addresses` still JSON text.
+  struct HostRow: Decodable {
+    let key: String
+    let name: String
+    let addresses: String
 
-    /// Nil when `addresses` isn't a JSON array of strings.
-    init?(_ row: Row) {
-      guard let addresses = try? JSONDecoder().decode([String].self, from: Data(row.addresses.utf8)) else { return nil }
-      self.init(key: row.key, name: row.name, addresses: addresses)
-    }
-
-    /// A row as D1 gives it, with `addresses` still JSON text.
-    struct Row: Decodable {
-      let key: String
-      let name: String
-      let addresses: String
+    var host: AccountHost? {
+      guard let decoded = try? JSONDecoder().decode([String].self, from: Data(addresses.utf8)) else { return nil }
+      return AccountHost(key: key, name: name, addresses: decoded)
     }
   }
 }

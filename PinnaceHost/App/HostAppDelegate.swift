@@ -7,13 +7,23 @@ private let log = Logger.host("Push")
 
 /// Keeps setup going across a quit for a permission: macOS gives Screen Recording only to a new process, so System
 /// Settings offers 退出并重新打开 once it is allowed, and the setup window comes back where it was. Before the app goes,
-/// `beforeQuit` puts the Mac back as a session's end does. Also registers for silent CloudKit remote notifications so
-/// incoming ICE offers on the iCloud account wake `CloudKitSignalChannel` immediately.
+/// `beforeQuit` puts the Mac back as a session's end does. Also hosts the status bar `NSPopover` and registers for
+/// silent CloudKit remote notifications so incoming ICE offers on the iCloud account wake `CloudKitSignalChannel`.
 final class HostAppDelegate: NSObject, NSApplicationDelegate {
   static var beforeQuit: (() async -> Void)?
 
+  let model = HostModel()
+  let permissions = HostPermissions()
+  let updater = HostUpdater()
+  private var statusBar: StatusBarController?
+
   func applicationDidFinishLaunching(_ notification: Notification) {
+    statusBar = StatusBarController(model: model, permissions: permissions, updater: updater)
     NSApplication.shared.registerForRemoteNotifications()
+  }
+
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    false
   }
 
   func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {

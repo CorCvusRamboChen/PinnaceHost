@@ -182,17 +182,25 @@ private struct Vectors: Codable, Equatable {
 
     let requests: [ControlRequest] = [
       .takeControl,
+      .requestCode(client: ClientInfo(name: "iPhone")),
+      .requestCode(client: ClientInfo(name: "iPad", kind: .ipad)),
+      .requestCode(client: ClientInfo(name: "Duo", kind: .duo)),
+      .requestCode(client: ClientInfo(name: "Pixel", kind: .android)),
+      .requestCode(client: ClientInfo(name: "Mate", kind: .harmony)),
+      .requestCode(client: ClientInfo(name: "Mac", kind: .mac)),
+      .requestCode(client: ClientInfo(name: "PC", kind: .pc)),
+      .authenticate(password: "pw", client: ClientInfo(name: "iPad", kind: .ipad)),
       .beginSession(options: SessionOptions(
         display: DisplaySize(width: 1180, height: 2556), maxBitrate: 20_000_000,
         fullChroma: true, hdr: false, maxFPS: nil, fitsContent: true,
         videoCodecs: [.hevc, .h264], audioCodecs: [.aacELD, .opus], audio: true
       ), role: .control),
+      .resizeDisplay(DisplaySize(width: 1180, height: 2556)),
       .passkeyCommit(round: 0, commitment: Data(repeating: 0xAB, count: 32)),
       .unlock(password: "pw"),
       .setAudio(on: false),
-      .captureState(camera: CameraState(codec: .hevc, width: 720, height: 1280, fps: 30, facing: .front)),
-      .captureState(camera: nil),
       .captureFailed(reason: .background),
+      .captureFailed(reason: .off),
       .fetchDockMenu(path: "/Applications/Safari.app"),
       .pressDockMenuItem(path: "/Applications/Safari.app", item: [0, 1]),
     ]
@@ -203,7 +211,7 @@ private struct Vectors: Codable, Equatable {
       .screenLocked(user: MacUser(name: "Ann", picture: nil, computerName: "Studio")),
       .unlockFailed(reason: .wrongPassword),
       .unlockFailed(reason: .tooManyAttempts),
-      .captureWanted(camera: CameraWant(width: 1280, height: 720, fps: 30, codecs: [.hevc, .h264])),
+      .captureWanted(camera: CameraWant(size: DisplaySize(width: 1280, height: 720), fps: 30, codecs: [.hevc, .h264])),
       .captureWanted(camera: nil),
       .requestCameraKeyframe,
       .dockMenu(path: "/Applications/Safari.app", items: [

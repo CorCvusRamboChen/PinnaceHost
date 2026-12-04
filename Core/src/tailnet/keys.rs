@@ -379,16 +379,11 @@ pub struct TailnetState {
     pub node_key_hex: String,
     pub nl_pub_hex: String,
     pub backend_log_id: String,
-    #[serde(default)]
     pub login_name: String,
-    #[serde(default)]
     pub tailnet_name: String,
-    #[serde(default)]
     pub ipv4: Option<Ipv4Addr>,
-    #[serde(default)]
     pub ipv6: Option<Ipv6Addr>,
     /// Remembers which Tailnet VIP belongs to each Pinnace `host_key` so subsequent connects dial directly.
-    #[serde(default)]
     pub host_peers: HashMap<String, IpAddr>,
 }
 
@@ -530,6 +525,7 @@ mod tests {
 
         let restored = TailnetState::from_json(&relogin.to_json().unwrap()).unwrap();
         assert_eq!(restored.machine_key_hex, mk);
+        assert_eq!(restored.nl_public().unwrap().len(), 32);
     }
 
     #[test]

@@ -34,6 +34,10 @@ public struct HostInfo: Codable, Hashable, Sendable {
 
 public enum HostPlatform: Int, Codable, Hashable, Sendable {
   case macos, windows, linux
+
+  public var deviceKind: DeviceKind {
+    self == .macos ? .mac : .pc
+  }
 }
 
 public enum HostFeature: Int, Codable, Hashable, Sendable {
