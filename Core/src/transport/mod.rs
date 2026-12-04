@@ -106,6 +106,7 @@ pub struct Connection {
     carrier: Carrier,
     /// Set by the ICE path after the connection is made over it.
     path: PathKind,
+    post_quantum: bool,
     peer_key: String,
     address: SocketAddr,
     sender: Sender,
@@ -122,6 +123,11 @@ impl Connection {
     /// The path as it was when the connection was made: ICE's selected pair, or `Direct` without ICE.
     pub fn path_kind(&self) -> PathKind {
         self.path
+    }
+
+    /// Whether the connection's TLS 1.3 handshake negotiated post-quantum hybrid key exchange (`X25519MLKEM768`).
+    pub fn is_post_quantum(&self) -> bool {
+        self.post_quantum
     }
 
     pub(crate) fn set_path_kind(&mut self, path: PathKind) {
@@ -339,6 +345,7 @@ impl Drop for Tasks {
 
 fn connection(
     carrier: Carrier,
+    post_quantum: bool,
     peer_key: String,
     address: SocketAddr,
     sender: Sender,
@@ -347,7 +354,7 @@ fn connection(
 ) -> Connection {
     tasks.handles.push(tokio::spawn(keepalive(sender.clone())));
     let link = sender.inner.link.clone();
-    Connection { carrier, path: PathKind::Direct, peer_key, address, sender, frames, link, _tasks: tasks }
+    Connection { carrier, path: PathKind::Direct, post_quantum, peer_key, address, sender, frames, link, _tasks: tasks }
 }
 
 async fn keepalive(sender: Sender) {

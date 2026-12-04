@@ -8,6 +8,7 @@ pub mod cbor;
 pub mod identity;
 pub mod input;
 pub mod messages;
+pub mod mlkem768;
 pub mod pairing;
 pub mod tailnet;
 pub mod tls;

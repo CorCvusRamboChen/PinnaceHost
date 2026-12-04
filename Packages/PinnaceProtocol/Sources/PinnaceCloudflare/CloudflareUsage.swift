@@ -27,6 +27,62 @@ public struct CloudflareUsage: Sendable {
   /// TURN egress free each month, on every plan.
   public static let turnFreeBytes = 1_000_000_000_000
 
+  public struct Meter: Sendable {
+    public let title: String
+    public let used: Int
+    public let limit: Int
+    public let isRows: Bool
+    public let resets: Date
+
+    public var fraction: Double { min(Double(used) / Double(limit), 1) }
+
+    public var summaryText: String {
+      let percent = used > 0 && fraction < 0.01 ? "<1%" : fraction.formatted(.percent.precision(.fractionLength(0)))
+      let resetText = resets.timeIntervalSinceNow < 86_400
+        ? resets.formatted(date: .omitted, time: .shortened)
+        : resets.formatted(.dateTime.month().day())
+      return "已使用 \(percent) · \(resetText)重置"
+    }
+
+    public var detailTooltip: String {
+      let format = { (value: Int) in
+        isRows ? value.formatted(.number.notation(.compactName)) : Int64(value).formatted(.byteCount(style: .decimal))
+      }
+      return "\(format(used)) / \(format(limit))"
+    }
+  }
+
+  public func meters(paysForWorkers: Bool, now: Date = .now) -> [Meter] {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .gmt
+    let allowance = paysForWorkers ? Allowance.workersPaid : .free
+    let d1Resets = calendar.dateInterval(of: allowance.daily ? .day : .month, for: now)!.end
+    let monthResets = calendar.dateInterval(of: .month, for: now)!.end
+    return [
+      Meter(
+        title: "D1 读取",
+        used: allowance.daily ? rowsReadToday : rowsReadThisMonth,
+        limit: allowance.rowsRead,
+        isRows: true,
+        resets: d1Resets
+      ),
+      Meter(
+        title: "D1 写入",
+        used: allowance.daily ? rowsWrittenToday : rowsWrittenThisMonth,
+        limit: allowance.rowsWritten,
+        isRows: true,
+        resets: d1Resets
+      ),
+      Meter(
+        title: "TURN 流量",
+        used: turnEgressThisMonth,
+        limit: Self.turnFreeBytes,
+        isRows: false,
+        resets: monthResets
+      ),
+    ]
+  }
+
   public static func fetch(in account: CloudflareAPI.Account, api: CloudflareAPI, now: Date = .now) async throws
     -> CloudflareUsage
   {

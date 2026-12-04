@@ -1,21 +1,134 @@
 //! Section 1: TLS 1.3 with ALPN `pinnace/1`, both ends presenting a self-signed certificate, each accepting the other
 //! by its key alone. Names, dates and chains are never looked at; the handshake signatures are checked by the ring
-//! provider.
+//! provider, and key exchange uses post-quantum hybrid `X25519MLKEM768` (`0x11ec`).
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, verify_tls13_signature};
+use rustls::crypto::{
+    ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup,
+    WebPkiSupportedAlgorithms, verify_tls13_signature,
+};
+use rustls::ffdhe_groups::FfdheGroup;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName, PeerIncompatible, SignatureScheme};
+use rustls::{
+    CertificateError, DigitallySignedStruct, DistinguishedName, NamedGroup, PeerIncompatible,
+    PeerMisbehaved, ProtocolVersion, SignatureScheme,
+};
+use zeroize::Zeroize;
 
 use crate::identity::{self, Identity};
+use crate::mlkem768::{self, CT_LEN, DecapsulationKey, EK_LEN, SS_LEN};
 
 pub const ALPN: &[u8] = b"pinnace/1";
 /// The name a client puts in its hello. Nobody checks it.
 pub const SERVER_NAME: &str = "pinnace";
+
+const X25519_LEN: usize = 32;
+const CLIENT_SHARE_LEN: usize = EK_LEN + X25519_LEN; // 1216 bytes: mlkem768_ek (1184) || x25519_pub (32)
+const SERVER_SHARE_LEN: usize = CT_LEN + X25519_LEN; // 1120 bytes: mlkem768_ct (1088) || x25519_pub (32)
+const COMBINED_SECRET_LEN: usize = SS_LEN + X25519_LEN; // 64 bytes: mlkem768_ss (32) || x25519_ss (32)
+
+fn combine_secrets(mut pq_ss: [u8; SS_LEN], classical_ss: &[u8]) -> SharedSecret {
+    let mut combined = [0u8; COMBINED_SECRET_LEN];
+    combined[..SS_LEN].copy_from_slice(&pq_ss);
+    combined[SS_LEN..].copy_from_slice(classical_ss);
+    pq_ss.zeroize();
+    let secret = SharedSecret::from(&combined[..]);
+    combined.zeroize();
+    secret
+}
+
+/// IETF `X25519MLKEM768` (`0x11ec`, `draft-ietf-tls-ecdhe-mlkem`, `post_quantum_first = true`).
+#[derive(Debug)]
+pub struct X25519MlKem768;
+
+pub static X25519_MLKEM768: X25519MlKem768 = X25519MlKem768;
+
+impl SupportedKxGroup for X25519MlKem768 {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
+        let x25519 = rustls::crypto::ring::kx_group::X25519.start()?;
+        let pq_dk = Box::new(DecapsulationKey::generate());
+        let mut combined_pub = Vec::with_capacity(CLIENT_SHARE_LEN);
+        combined_pub.extend_from_slice(pq_dk.encapsulation_key());
+        combined_pub.extend_from_slice(x25519.pub_key());
+        Ok(Box::new(ActiveHybrid { x25519, pq_dk, combined_pub }))
+    }
+
+    fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, rustls::Error> {
+        if client_share.len() != CLIENT_SHARE_LEN {
+            return Err(PeerMisbehaved::InvalidKeyShare.into());
+        }
+        let ek: &[u8; EK_LEN] = client_share[..EK_LEN].try_into().expect("checked EK_LEN");
+        let (ct, pq_ss) = mlkem768::encapsulate(ek).ok_or(PeerMisbehaved::InvalidKeyShare)?;
+        let classical = rustls::crypto::ring::kx_group::X25519.start_and_complete(&client_share[EK_LEN..])?;
+
+        let mut server_share = Vec::with_capacity(SERVER_SHARE_LEN);
+        server_share.extend_from_slice(&ct);
+        server_share.extend_from_slice(&classical.pub_key);
+
+        Ok(CompletedKeyExchange {
+            group: self.name(),
+            pub_key: server_share,
+            secret: combine_secrets(pq_ss, classical.secret.secret_bytes()),
+        })
+    }
+
+    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
+        None
+    }
+
+    fn name(&self) -> NamedGroup {
+        NamedGroup::X25519MLKEM768
+    }
+
+    fn usable_for_version(&self, version: ProtocolVersion) -> bool {
+        version == ProtocolVersion::TLSv1_3
+    }
+}
+
+struct ActiveHybrid {
+    x25519: Box<dyn ActiveKeyExchange>,
+    pq_dk: Box<DecapsulationKey>,
+    combined_pub: Vec<u8>,
+}
+
+impl ActiveKeyExchange for ActiveHybrid {
+    fn complete(self: Box<Self>, server_share: &[u8]) -> Result<SharedSecret, rustls::Error> {
+        if server_share.len() != SERVER_SHARE_LEN {
+            return Err(PeerMisbehaved::InvalidKeyShare.into());
+        }
+        let ct: &[u8; CT_LEN] = server_share[..CT_LEN].try_into().expect("checked CT_LEN");
+        let classical_ss = self.x25519.complete(&server_share[CT_LEN..])?;
+        let pq_ss = self.pq_dk.decapsulate(ct);
+        Ok(combine_secrets(pq_ss, classical_ss.secret_bytes()))
+    }
+
+    fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
+        Some((self.x25519.group(), self.x25519.pub_key()))
+    }
+
+    fn complete_hybrid_component(
+        self: Box<Self>,
+        peer_pub_key: &[u8],
+    ) -> Result<SharedSecret, rustls::Error> {
+        self.x25519.complete(peer_pub_key)
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        &self.combined_pub
+    }
+
+    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
+        None
+    }
+
+    fn group(&self) -> NamedGroup {
+        NamedGroup::X25519MLKEM768
+    }
+}
 
 /// Which peer keys a handshake lets through. A host accepts every client key and decides after the handshake
 /// (section 6), so that it can tell a client why it is turned away; a client accepts the key of the host it paired
@@ -39,8 +152,28 @@ impl AcceptedKeys {
     }
 }
 
+/// `pinnace/1` end-to-end provider: mandates post-quantum hybrid `X25519MLKEM768` with no classical downgrade path.
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    let mut base = rustls::crypto::ring::default_provider();
+    base.kx_groups = vec![&X25519_MLKEM768];
+    Arc::new(base)
+}
+
+/// Public HTTPS provider (Tailscale control plane, Headscale, DERP): prefers `X25519MLKEM768` first and retains
+/// classical ECDHE groups (`X25519`, `SECP256R1`, `SECP384R1`) via `hybrid_component` for 1-RTT fallback.
+pub fn webpki_provider() -> Arc<CryptoProvider> {
+    let mut base = rustls::crypto::ring::default_provider();
+    let mut kx_groups: Vec<&'static dyn SupportedKxGroup> = Vec::with_capacity(1 + base.kx_groups.len());
+    kx_groups.push(&X25519_MLKEM768);
+    kx_groups.extend(base.kx_groups);
+    base.kx_groups = kx_groups;
+    Arc::new(base)
+}
+
+/// Whether `provider` negotiates post-quantum `X25519MLKEM768` exclusively.
+pub fn is_pq_only(provider: &CryptoProvider) -> bool {
+    !provider.kx_groups.is_empty()
+        && provider.kx_groups.iter().all(|kx| kx.name() == NamedGroup::X25519MLKEM768)
 }
 
 pub fn server_config(identity: &Identity, accepted: AcceptedKeys) -> Result<rustls::ServerConfig, rustls::Error> {
@@ -211,12 +344,53 @@ mod tests {
     }
 
     #[test]
-    fn configs_build_for_tls13_with_alpn() {
+    fn configs_build_for_tls13_with_alpn_and_pq_only() {
         let identity = Identity::generate().unwrap();
         let server = server_config(&identity, AcceptedKeys::Any).unwrap();
         assert_eq!(server.alpn_protocols, vec![ALPN.to_vec()]);
+        assert!(is_pq_only(server.crypto_provider()));
         let client = client_config(&identity, AcceptedKeys::Any).unwrap();
         assert_eq!(client.alpn_protocols, vec![ALPN.to_vec()]);
+        assert!(is_pq_only(client.crypto_provider()));
+    }
+
+    #[test]
+    fn hybrid_kx_group_roundtrip_and_classical_component() {
+        let client_kx = X25519_MLKEM768.start().unwrap();
+        assert_eq!(client_kx.pub_key().len(), CLIENT_SHARE_LEN);
+        assert_eq!(client_kx.group(), NamedGroup::X25519MLKEM768);
+
+        let server_done = X25519_MLKEM768.start_and_complete(client_kx.pub_key()).unwrap();
+        assert_eq!(server_done.pub_key.len(), SERVER_SHARE_LEN);
+        let client_secret = client_kx.complete(&server_done.pub_key).unwrap();
+        assert_eq!(client_secret.secret_bytes(), server_done.secret.secret_bytes());
+        assert_eq!(client_secret.secret_bytes().len(), COMBINED_SECRET_LEN);
+
+        let client_kx2 = X25519_MLKEM768.start().unwrap();
+        let (classic_group, classic_pub) = client_kx2.hybrid_component().unwrap();
+        assert_eq!(classic_group, NamedGroup::X25519);
+        let server_classic = rustls::crypto::ring::kx_group::X25519.start_and_complete(classic_pub).unwrap();
+        let client_classic_ss = client_kx2.complete_hybrid_component(&server_classic.pub_key).unwrap();
+        assert_eq!(client_classic_ss.secret_bytes(), server_classic.secret.secret_bytes());
+    }
+
+    #[tokio::test]
+    async fn stream_carrier_negotiates_x25519_mlkem768_end_to_end() {
+        use std::net::{Ipv4Addr, SocketAddr};
+
+        let host_id = Identity::generate().unwrap();
+        let client_id = Identity::generate().unwrap();
+        let server_cfg = Arc::new(server_config(&host_id, AcceptedKeys::Any).unwrap());
+        let client_cfg = Arc::new(client_config(&client_id, AcceptedKeys::only([host_id.key()])).unwrap());
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 5988));
+        let (c_io, s_io) = tokio::io::duplex(64 * 1024);
+
+        let (c_res, s_res) = tokio::join!(
+            crate::transport::connect_stream(c_io, addr, client_cfg),
+            crate::transport::accept_stream(s_io, addr, server_cfg),
+        );
+        assert!(c_res.unwrap().is_post_quantum());
+        assert!(s_res.unwrap().is_post_quantum());
     }
 
     #[test]

@@ -27,7 +27,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncStream for T {}
 pub type BoxStream = Box<dyn AsyncStream>;
 
 static WEBPKI_TLS_CONFIG: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::tls::webpki_provider();
     let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     Arc::new(
         ClientConfig::builder_with_provider(provider)
@@ -67,7 +67,7 @@ fn build_tls_config(verify: CertVerify) -> Result<Arc<ClientConfig>, Error> {
         CertVerify::Sha256Raw(expected) => Some(expected),
         CertVerify::Insecure => None,
     };
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::tls::webpki_provider();
     let algorithms = provider.signature_verification_algorithms;
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

@@ -42,14 +42,6 @@ final class RemoteAccess {
     didSet { UserDefaults.standard.set(paysForWorkers, forKey: "paysForWorkers") }
   }
 
-  /// What the sign-in may do: list the account it is in (Account Settings Read in the dashboard; without it Cloudflare
-  /// lists none, not an error), read its usage (Account Analytics Read), make and use the mailbox database, make TURN
-  /// keys, and last past its first hour.
-  static let scopes = [
-    "account-settings.read", "account-analytics.read", "d1.read", "d1.write", "realtime.read", "realtime.write",
-    "offline_access",
-  ]
-
   /// Nil when this build has no Cloudflare OAuth client, as an open-source build without one of its own.
   init?(
     deviceKey: String,
@@ -59,7 +51,7 @@ final class RemoteAccess {
     guard let clientID = Bundle.main.object(forInfoDictionaryKey: "PinnaceCloudflareClientID") as? String,
           !clientID.isEmpty
     else { return nil }
-    oauth = CloudflareOAuth(clientID: clientID, scopes: Self.scopes)
+    oauth = CloudflareOAuth(clientID: clientID)
     self.deviceKey = deviceKey
     self.hasSessions = hasSessions
     self.responder = responder

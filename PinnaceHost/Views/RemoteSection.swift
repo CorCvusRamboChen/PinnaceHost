@@ -64,26 +64,24 @@ struct RemoteSection: View {
         .foregroundStyle(.secondary)
 
       VStack(alignment: .leading, spacing: 6) {
-        permissionRow(
-          symbol: "cylinder.split.1x2",
-          title: "D1 数据库读写",
-          detail: "创建独立的数据库，用于在设备间交换通信地址以建立连接。"
-        )
-        permissionRow(
-          symbol: "arrow.triangle.branch",
-          title: "Realtime",
-          detail: "生成 TURN 服务密钥，在 P2P 失败时用于端到端加密中转。"
-        )
-        permissionRow(
-          symbol: "chart.bar",
-          title: "账号信息及账单",
-          detail: "识别所属账号并获取当前 D1 读写与 TURN 用量。"
-        )
-        permissionRow(
-          symbol: "arrow.clockwise.circle",
-          title: "保持登录状态",
-          detail: "自动续期访问凭证，避免每小时重新授权。"
-        )
+        ForEach(CloudflareOAuth.permissions, id: \.title) { item in
+          HStack(alignment: .top, spacing: 7) {
+            Image(systemName: item.symbol)
+              .font(.system(size: 11.5, weight: .medium))
+              .foregroundStyle(.secondary)
+              .frame(width: 14, alignment: .center)
+              .padding(.top, 1.5)
+            VStack(alignment: .leading, spacing: 1.5) {
+              Text(item.title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.primary)
+              Text(item.detail)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+        }
       }
 
       Divider()
@@ -94,7 +92,7 @@ struct RemoteSection: View {
           .foregroundStyle(.green)
           .frame(width: 14, alignment: .center)
           .padding(.top, 1)
-        Text("Cloudflare 提供了充足的免费额度：D1 数据库每天享 500 万次读 / 10 万次写免费额度；TURN 中转服务每月前 1000 GB 流量免费，超额按 $0.05/GB 计费。您无需绑卡即可使用。")
+        Text(CloudflareOAuth.freeTierSummary)
           .font(.system(size: 10.5))
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -118,25 +116,6 @@ struct RemoteSection: View {
     .font(.caption)
   }
 
-  private func permissionRow(symbol: String, title: String, detail: String) -> some View {
-    HStack(alignment: .top, spacing: 7) {
-      Image(systemName: symbol)
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(.secondary)
-        .frame(width: 14, alignment: .center)
-        .padding(.top, 1.5)
-      VStack(alignment: .leading, spacing: 1.5) {
-        Text(title)
-          .font(.system(size: 11.5, weight: .medium))
-          .foregroundStyle(.primary)
-        Text(detail)
-          .font(.system(size: 10.5))
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-    }
-  }
-
   @ViewBuilder private var usage: some View {
     switch remote.usage {
     case nil:
@@ -149,51 +128,25 @@ struct RemoteSection: View {
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
     case .success(let usage):
-      let allowance = remote.paysForWorkers ? CloudflareUsage.Allowance.workersPaid : .free
-      let d1Resets = nextUTCStart(of: allowance.daily ? .day : .month)
       VStack(alignment: .leading, spacing: 6) {
-        meter(
-          "D1 读取", allowance.daily ? usage.rowsReadToday : usage.rowsReadThisMonth,
-          of: allowance.rowsRead, rows: true, resets: d1Resets
-        )
-        meter(
-          "D1 写入", allowance.daily ? usage.rowsWrittenToday : usage.rowsWrittenThisMonth,
-          of: allowance.rowsWritten, rows: true, resets: d1Resets
-        )
-        meter(
-          "TURN 流量", usage.turnEgressThisMonth,
-          of: CloudflareUsage.turnFreeBytes, rows: false, resets: nextUTCStart(of: .month)
-        )
+        ForEach(usage.meters(paysForWorkers: remote.paysForWorkers), id: \.title) { item in
+          VStack(alignment: .leading, spacing: 3) {
+            HStack {
+              Text(item.title).foregroundStyle(.secondary)
+              Spacer()
+              Text(item.summaryText)
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+            }
+            ProgressView(value: item.fraction)
+              .controlSize(.mini)
+              .tint(item.fraction >= 0.8 ? .orange : .accentColor)
+          }
+          .help(item.detailTooltip)
+        }
       }
       .font(.caption)
     }
-  }
-
-  private func meter(_ title: String, _ used: Int, of limit: Int, rows: Bool, resets: Date) -> some View {
-    let format = { (value: Int) in
-      rows ? value.formatted(.number.notation(.compactName)) : Int64(value).formatted(.byteCount(style: .decimal))
-    }
-    let fraction = min(Double(used) / Double(limit), 1)
-    let percent = used > 0 && fraction < 0.01 ? "<1%" : fraction.formatted(.percent.precision(.fractionLength(0)))
-    return VStack(alignment: .leading, spacing: 3) {
-      HStack {
-        Text(title).foregroundStyle(.secondary)
-        Spacer()
-        Text("已使用 \(percent) · \(resets.timeIntervalSinceNow < 86_400 ? resets.formatted(date: .omitted, time: .shortened) : resets.formatted(.dateTime.month().day()))重置")
-          .monospacedDigit()
-          .foregroundStyle(.tertiary)
-      }
-      ProgressView(value: fraction)
-        .controlSize(.mini)
-        .tint(fraction >= 0.8 ? .orange : .accentColor)
-    }
-    .help("\(format(used)) / \(format(limit))")
-  }
-
-  private func nextUTCStart(of component: Calendar.Component) -> Date {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .gmt
-    return calendar.dateInterval(of: component, for: .now)!.end
   }
 
   private func progress(_ text: String, cancellable: Bool) -> some View {

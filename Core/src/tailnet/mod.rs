@@ -498,7 +498,7 @@ impl TailnetNode {
                 if Some(ip) == skip {
                     return None;
                 }
-                let is_pinnace = slot.info.name.ends_with("-pinnace") || slot.info.hostname.ends_with("-pinnace");
+                let is_pinnace = is_pinnace_peer(&slot.info);
                 let is_macos = slot.info.os.eq_ignore_ascii_case("macos");
                 let is_online = slot.info.online == Some(true);
                 Some((!is_pinnace, !is_macos, !is_online, ip))
@@ -725,6 +725,7 @@ impl TailnetNode {
             if let Some(v6) = info.ipv6 {
                 st.by_ip.insert(IpAddr::V6(v6), info.node_key);
             }
+            let prefers_pq = is_pinnace_peer(info);
             if let Some(existing) = st.peers.get_mut(&info.node_key) {
                 let mut merged = info.clone();
                 for ep in &existing.info.endpoints {
@@ -733,12 +734,13 @@ impl TailnetNode {
                     }
                 }
                 existing.info = merged;
+                existing.wg.set_prefers_pq(prefers_pq);
             } else {
                 st.peers.insert(
                     info.node_key,
                     PeerSlot {
                         info: info.clone(),
-                        wg: WgPeerSession::new(self.node_key.clone(), info.node_key),
+                        wg: WgPeerSession::new(self.node_key.clone(), info.node_key, prefers_pq),
                         best_udp: None,
                         last_probe: None,
                         direct_notify: Arc::new(Notify::new()),
@@ -1183,6 +1185,13 @@ async fn recv_optional(sock: &Option<Arc<UdpSocket>>, buf: &mut [u8]) -> io::Res
     }
 }
 
+fn is_pinnace_peer(info: &PeerInfo) -> bool {
+    let name = info.name.trim_end_matches('.');
+    info.hostname.ends_with("-pinnace")
+        || name.ends_with("-pinnace")
+        || name.split('.').next().is_some_and(|first| first.ends_with("-pinnace"))
+}
+
 fn is_private_lan_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
@@ -1442,8 +1451,8 @@ mod tests {
             2,
             PeerInfo {
                 id: 2,
-                name: "iphone".into(),
-                hostname: "iphone".into(),
+                name: "iphone-client-pinnace.ts.net.".into(),
+                hostname: "iphone-client-pinnace".into(),
                 os: "iOS".into(),
                 node_key: phone_node.node_key.public_bytes(),
                 disco_key: phone_node.disco_key.public_bytes(),
@@ -1461,8 +1470,8 @@ mod tests {
             1,
             PeerInfo {
                 id: 1,
-                name: "mac".into(),
-                hostname: "mac".into(),
+                name: "mac-host-pinnace.ts.net.".into(),
+                hostname: "mac-host-pinnace".into(),
                 os: "macOS".into(),
                 node_key: mac_node.node_key.public_bytes(),
                 disco_key: mac_node.disco_key.public_bytes(),
@@ -1489,6 +1498,7 @@ mod tests {
             assert_eq!(incoming.peer_key(), client_key);
             assert_eq!(incoming.address().ip(), IpAddr::V4(Ipv4Addr::new(100, 64, 0, 20)));
             assert_eq!(incoming.path_kind(), PathKind::Relayed);
+            assert!(incoming.is_post_quantum());
             incoming.admit();
             let req = incoming.recv().await.unwrap();
             assert_eq!(req.channel, Channel::Control);
@@ -1506,6 +1516,14 @@ mod tests {
         assert!(status_rx.has_changed().unwrap());
         assert_eq!(client_conn.peer_key(), host_key);
         assert_eq!(client_conn.path_kind(), PathKind::Relayed);
+        assert!(client_conn.is_post_quantum());
+        assert!(
+            phone_node
+                .lock_overlay()
+                .peers
+                .values()
+                .all(|p| p.wg.is_post_quantum())
+        );
 
         let bottle = client_conn.recv().await.unwrap();
         assert_eq!(bottle.channel, Channel::Bottle);

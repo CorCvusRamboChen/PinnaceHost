@@ -166,6 +166,7 @@ impl Identity {
 pub struct Connection {
     carrier: Carrier,
     path_kind: PathKind,
+    post_quantum: bool,
     peer_key: String,
     peer_ip: String,
     sender: transport::Sender,
@@ -178,6 +179,7 @@ impl Connection {
         Arc::new(Connection {
             carrier: connection.carrier(),
             path_kind: connection.path_kind(),
+            post_quantum: connection.is_post_quantum(),
             peer_key: connection.peer_key().to_string(),
             peer_ip: connection.address().ip().to_string(),
             sender: connection.sender(),
@@ -196,6 +198,11 @@ impl Connection {
     /// The path as it was when the connection was made.
     pub fn path_kind(&self) -> PathKind {
         self.path_kind
+    }
+
+    /// Whether the connection negotiated post-quantum hybrid encryption (`X25519MLKEM768`).
+    pub fn is_post_quantum(&self) -> bool {
+        self.post_quantum
     }
 
     /// QUIC's current round-trip estimate in milliseconds; 0 on the stream carrier, which has none.

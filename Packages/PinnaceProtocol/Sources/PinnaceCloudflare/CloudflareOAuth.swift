@@ -7,6 +7,45 @@ import Foundation
 /// (Cloudflare takes no other scheme). The client must allow the `refresh_token` grant and the `offline_access` scope,
 /// or every sign-in lasts only as long as its first access token.
 public struct CloudflareOAuth: Sendable {
+  public struct Permission: Sendable {
+    public let symbol: String
+    public let title: String
+    public let detail: String
+  }
+
+  /// Unified OAuth scopes shared by Host and Client: account discovery & usage analytics, D1 signaling, Realtime TURN,
+  /// and refresh tokens.
+  public static let defaultScopes = [
+    "account-settings.read", "account-analytics.read", "d1.read", "d1.write", "realtime.read", "realtime.write",
+    "offline_access",
+  ]
+
+  public static let permissions: [Permission] = [
+    Permission(
+      symbol: "cylinder.split.1x2",
+      title: "D1 数据库读写",
+      detail: "创建独立的数据库，用于在设备间交换通信地址以建立连接。"
+    ),
+    Permission(
+      symbol: "arrow.triangle.branch",
+      title: "Realtime",
+      detail: "生成 TURN 服务密钥，在 P2P 失败时用于端到端加密中转。"
+    ),
+    Permission(
+      symbol: "chart.bar",
+      title: "账号信息及账单",
+      detail: "识别所属账号并获取当前 D1 读写与 TURN 用量。"
+    ),
+    Permission(
+      symbol: "arrow.clockwise.circle",
+      title: "保持登录状态",
+      detail: "自动续期访问凭证，避免每小时重新授权。"
+    ),
+  ]
+
+  public static let freeTierSummary =
+    "Cloudflare 提供了充足的免费额度：D1 数据库每天享 500 万次读 / 10 万次写免费额度；TURN 中转服务每月前 1000 GB 流量免费，超额按 $0.05/GB 计费。您无需绑卡即可使用。"
+
   public let clientID: String
   public let scopes: [String]
 
@@ -14,7 +53,7 @@ public struct CloudflareOAuth: Sendable {
   static let tokenEndpoint = URL(string: "https://dash.cloudflare.com/oauth2/token")!
   static let revokeEndpoint = URL(string: "https://dash.cloudflare.com/oauth2/revoke")!
 
-  public init(clientID: String, scopes: [String]) {
+  public init(clientID: String, scopes: [String] = Self.defaultScopes) {
     self.clientID = clientID
     self.scopes = scopes
   }

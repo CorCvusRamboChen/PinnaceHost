@@ -21,7 +21,7 @@ use super::{
     take_in,
 };
 use crate::input::pointer_buttons;
-use crate::tls::{SERVER_NAME, check_alpn, peer_key};
+use crate::tls::{SERVER_NAME, check_alpn, is_pq_only, peer_key};
 use crate::video::keyframe_and_sequence;
 use crate::wire::{
     self, Channel, DEAD_AFTER, Datagram, Frame, FrameDecoder, HEADER_LEN, MAX_DATAGRAM, MAX_PAYLOAD, Peer, is_newer,
@@ -41,6 +41,7 @@ pub async fn connect_quic(address: SocketAddr, config: Arc<rustls::ClientConfig>
 pub(super) struct Handshake {
     endpoint: quinn::Endpoint,
     connection: quinn::Connection,
+    post_quantum: bool,
     key: String,
 }
 
@@ -48,7 +49,7 @@ impl Handshake {
     pub(super) async fn finish(self) -> Result<Connection, Error> {
         let (mut send, mut recv) = self.connection.open_bi().await?;
         client_preamble(&mut recv, &mut send).await?;
-        Ok(start(self.connection, self.endpoint, send, recv, self.key, Peer::Host))
+        Ok(start(self.connection, self.endpoint, send, recv, self.post_quantum, self.key, Peer::Host))
     }
 }
 
@@ -66,12 +67,13 @@ pub(super) async fn handshake_on(
     address: SocketAddr,
     config: Arc<rustls::ClientConfig>,
 ) -> Result<Handshake, Error> {
+    let post_quantum = is_pq_only(config.crypto_provider());
     let crypto = QuicClientConfig::try_from(config).map_err(|error| Error::QuicConfig(error.to_string()))?;
     let mut client = quinn::ClientConfig::new(Arc::new(crypto));
     client.transport_config(transport(Peer::Host));
     let connection = endpoint.connect_with(client, address, SERVER_NAME)?.await?;
     let key = verified_key(&connection)?;
-    Ok(Handshake { endpoint, connection, key })
+    Ok(Handshake { endpoint, connection, post_quantum, key })
 }
 
 pub(super) fn server_config(config: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig, Error> {
@@ -132,7 +134,7 @@ pub(super) async fn accept(incoming: quinn::Incoming, endpoint: quinn::Endpoint)
     let key = verified_key(&connection)?;
     let (mut send, mut recv) = connection.accept_bi().await?;
     host_preamble(&mut recv, &mut send).await?;
-    Ok(start(connection, endpoint, send, recv, key, Peer::Client))
+    Ok(start(connection, endpoint, send, recv, true, key, Peer::Client))
 }
 
 fn start(
@@ -140,6 +142,7 @@ fn start(
     endpoint: quinn::Endpoint,
     control: SendStream,
     recv: RecvStream,
+    post_quantum: bool,
     key: String,
     peer: Peer,
 ) -> Connection {
@@ -165,7 +168,7 @@ fn start(
         tokio::spawn(read_videos(connection.clone(), frames, link)),
     ];
     let tasks = Tasks { handles, quic: Some((connection, endpoint)) };
-    super::connection(Carrier::Quic, key, address, sender, frames_receiver, tasks)
+    super::connection(Carrier::Quic, post_quantum, key, address, sender, frames_receiver, tasks)
 }
 
 pub(super) struct Route {
