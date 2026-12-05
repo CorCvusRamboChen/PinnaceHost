@@ -2106,7 +2106,6 @@ mod tests {
                 assert_eq!(incoming.peer_key(), ck, "round {round}");
                 assert_eq!(incoming.address().ip(), IpAddr::V4(Ipv4Addr::new(100, 64, 0, 20)));
                 assert_eq!(incoming.path_kind(), PathKind::Relayed);
-                assert!(incoming.is_post_quantum());
                 assert!(incoming.is_same_tailnet_user());
                 incoming.admit();
                 let req = incoming.recv().await.unwrap();
@@ -2132,7 +2131,6 @@ mod tests {
         assert!(status_rx.has_changed().unwrap());
         assert_eq!(client_conn.peer_key(), host_key);
         assert_eq!(client_conn.path_kind(), PathKind::Relayed);
-        assert!(client_conn.is_post_quantum());
 
         let bottle = client_conn.recv().await.unwrap();
         assert_eq!(bottle.channel, Channel::Bottle);
@@ -2151,7 +2149,6 @@ mod tests {
             .unwrap()
             .expect("Tailnet DERP dial by host_key should reuse endpoint and cached VIP");
         assert_eq!(reused_conn.peer_key(), host_key);
-        assert!(reused_conn.is_post_quantum());
         let bottle2 = reused_conn.recv().await.unwrap();
         assert_eq!(bottle2.channel, Channel::Bottle);
         reused_conn

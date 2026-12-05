@@ -76,19 +76,15 @@ where
     let tls = TlsAcceptor::from(config).accept(io).await?;
     let (_, session) = tls.get_ref();
     check_alpn(session.alpn_protocol())?;
-    let post_quantum = session
-        .negotiated_key_exchange_group()
-        .is_some_and(|kx| kx.name() == rustls::NamedGroup::X25519MLKEM768);
     let key = peer_key(session.peer_certificates())?;
     let (mut reader, mut writer) = tokio::io::split(tls);
     host_preamble(&mut reader, &mut writer).await?;
-    Ok(start(reader, writer, post_quantum, key, address, Peer::Client))
+    Ok(start(reader, writer, key, address, Peer::Client))
 }
 
 /// A client's TLS session that has finished its handshake but not yet exchanged preambles.
 pub(super) struct Handshake<S> {
     tls: client::TlsStream<S>,
-    post_quantum: bool,
     key: String,
     address: SocketAddr,
 }
@@ -97,7 +93,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Handshake<S> {
     pub(super) async fn finish(self) -> Result<Connection, Error> {
         let (mut reader, mut writer) = tokio::io::split(self.tls);
         client_preamble(&mut reader, &mut writer).await?;
-        Ok(start(reader, writer, self.post_quantum, self.key, self.address, Peer::Host))
+        Ok(start(reader, writer, self.key, self.address, Peer::Host))
     }
 }
 
@@ -118,11 +114,8 @@ where
     let tls = TlsConnector::from(config).connect(name, io).await?;
     let (_, session) = tls.get_ref();
     check_alpn(session.alpn_protocol())?;
-    let post_quantum = session
-        .negotiated_key_exchange_group()
-        .is_some_and(|kx| kx.name() == rustls::NamedGroup::X25519MLKEM768);
     let key = peer_key(session.peer_certificates())?;
-    Ok(Handshake { tls, post_quantum, key, address })
+    Ok(Handshake { tls, key, address })
 }
 
 /// Serves TCP clients until the socket fails.
@@ -141,7 +134,6 @@ pub(super) async fn serve(listener: TcpListener, config: Arc<rustls::ServerConfi
 fn start<S>(
     reader: ReadHalf<S>,
     writer: WriteHalf<S>,
-    post_quantum: bool,
     key: String,
     address: SocketAddr,
     peer: Peer,
@@ -159,7 +151,7 @@ where
         QueueReceivers { pong: pong_receiver, urgent: urgent_receiver, audio: audio_receiver, bulk: bulk_receiver };
     let (frames, frames_receiver) = mpsc::channel(QUEUE);
     let task = tokio::spawn(run(reader, writer, queues, sender.clone(), frames, link));
-    connection(Carrier::Stream, post_quantum, key, address, sender, frames_receiver, Tasks { handles: vec![task], quic: None })
+    connection(Carrier::Stream, key, address, sender, frames_receiver, Tasks { handles: vec![task], quic: None })
 }
 
 /// Reads and writes in one task, so that when either side fails both halves drop and the stream closes.

@@ -134,7 +134,6 @@ impl PathUpdater {
 /// One session with a peer, over either carrier. Dropping it closes the connection.
 pub struct Connection {
     carrier: Carrier,
-    post_quantum: bool,
     same_tailnet_user: bool,
     peer_key: String,
     address: SocketAddr,
@@ -152,11 +151,6 @@ impl Connection {
     /// Live transport path classification (`Direct` without ICE/overlay, ICE's selected pair, or active Tailnet route).
     pub fn path_kind(&self) -> PathKind {
         self.sender.path_kind()
-    }
-
-    /// Whether the connection's TLS 1.3 handshake negotiated post-quantum hybrid key exchange (`X25519MLKEM768`).
-    pub fn is_post_quantum(&self) -> bool {
-        self.post_quantum
     }
 
     /// Whether the connection arrived over an authenticated WireGuard session belonging to this host's own Tailnet user.
@@ -397,7 +391,6 @@ impl Drop for Tasks {
 
 fn connection(
     carrier: Carrier,
-    post_quantum: bool,
     peer_key: String,
     address: SocketAddr,
     sender: Sender,
@@ -408,7 +401,6 @@ fn connection(
     let link = sender.inner.link.clone();
     Connection {
         carrier,
-        post_quantum,
         same_tailnet_user: false,
         peer_key,
         address,

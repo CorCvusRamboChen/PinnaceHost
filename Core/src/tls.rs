@@ -181,12 +181,6 @@ pub fn webpki_provider() -> Arc<CryptoProvider> {
     Arc::clone(&WEBPKI_PROVIDER)
 }
 
-/// Whether `provider` negotiates post-quantum `X25519MLKEM768` exclusively.
-pub fn is_pq_only(provider: &CryptoProvider) -> bool {
-    !provider.kx_groups.is_empty()
-        && provider.kx_groups.iter().all(|kx| kx.name() == NamedGroup::X25519MLKEM768)
-}
-
 pub fn server_config(identity: &Identity, accepted: AcceptedKeys) -> Result<rustls::ServerConfig, rustls::Error> {
     let provider = provider();
     let verifier = Arc::new(PinnedKeys::new(accepted, &provider));
@@ -382,6 +376,13 @@ mod tests {
         assert_eq!(pinned.verify(&garbage), Err(rustls::Error::InvalidCertificate(CertificateError::BadEncoding)));
     }
 
+    /// Whether `provider` negotiates post-quantum `X25519MLKEM768` and nothing else, so every handshake that succeeds
+    /// is post-quantum.
+    fn is_pq_only(provider: &CryptoProvider) -> bool {
+        !provider.kx_groups.is_empty()
+            && provider.kx_groups.iter().all(|kx| kx.name() == NamedGroup::X25519MLKEM768)
+    }
+
     #[test]
     fn configs_build_for_tls13_with_alpn_and_pq_only() {
         let identity = Identity::generate().unwrap();
@@ -432,8 +433,9 @@ mod tests {
             crate::transport::connect_stream(c_io, addr, client_cfg),
             crate::transport::accept_stream(s_io, addr, server_cfg),
         );
-        assert!(c_res.unwrap().is_post_quantum());
-        assert!(s_res.unwrap().is_post_quantum());
+        // Both ends offer only X25519MLKEM768, so a handshake that finishes negotiated it.
+        c_res.unwrap();
+        s_res.unwrap();
     }
 
     #[test]

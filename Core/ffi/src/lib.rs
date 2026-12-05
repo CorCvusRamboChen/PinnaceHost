@@ -166,7 +166,6 @@ impl Identity {
 #[derive(uniffi::Object)]
 pub struct Connection {
     carrier: Carrier,
-    post_quantum: bool,
     same_tailnet_user: bool,
     peer_key: String,
     peer_ip: String,
@@ -179,7 +178,6 @@ impl Connection {
     fn new(connection: transport::Connection) -> Arc<Self> {
         Arc::new(Connection {
             carrier: connection.carrier(),
-            post_quantum: connection.is_post_quantum(),
             same_tailnet_user: connection.is_same_tailnet_user(),
             peer_key: connection.peer_key().to_string(),
             peer_ip: connection.address().ip().to_string(),
@@ -199,11 +197,6 @@ impl Connection {
     /// Live transport path classification, backed by a lock-free atomic in `Link`.
     pub fn path_kind(&self) -> PathKind {
         self.sender.path_kind()
-    }
-
-    /// Whether the connection negotiated post-quantum hybrid encryption (`X25519MLKEM768`).
-    pub fn is_post_quantum(&self) -> bool {
-        self.post_quantum
     }
 
     /// Whether the connection arrived over an authenticated WireGuard session of this host's own Tailnet user.

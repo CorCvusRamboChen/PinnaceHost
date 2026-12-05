@@ -20,7 +20,7 @@ use super::{
     Carrier, Connection, Error, Link, QUEUE, READ_AHEAD, Received, Sender, Tasks, client_preamble, host_preamble, read_frames,
     take_in,
 };
-use crate::tls::{SERVER_NAME, check_alpn, is_pq_only, peer_key};
+use crate::tls::{SERVER_NAME, check_alpn, peer_key};
 use crate::wire::{
     self, Channel, DEAD_AFTER, Datagram, Frame, FrameDecoder, HEADER_LEN, MAX_DATAGRAM, MAX_PAYLOAD, Peer, is_newer,
 };
@@ -71,7 +71,6 @@ pub(super) struct Handshake {
     endpoint: quinn::Endpoint,
     ephemeral: EphemeralEndpoint,
     connection: quinn::Connection,
-    post_quantum: bool,
     key: String,
 }
 
@@ -86,7 +85,6 @@ impl Handshake {
             owns_endpoint,
             send,
             recv,
-            self.post_quantum,
             self.key,
             Peer::Host,
         ))
@@ -111,7 +109,6 @@ pub(super) async fn handshake_on(
     address: SocketAddr,
     config: Arc<rustls::ClientConfig>,
 ) -> Result<Handshake, Error> {
-    let post_quantum = is_pq_only(config.crypto_provider());
     let crypto = QuicClientConfig::try_from(config).map_err(|error| Error::QuicConfig(error.to_string()))?;
     let mut client = quinn::ClientConfig::new(Arc::new(crypto));
     client.transport_config(transport(Peer::Host));
@@ -121,7 +118,6 @@ pub(super) async fn handshake_on(
         endpoint,
         ephemeral: EphemeralEndpoint(None),
         connection,
-        post_quantum,
         key,
     })
 }
@@ -191,7 +187,7 @@ pub(super) async fn accept(incoming: quinn::Incoming, endpoint: quinn::Endpoint)
     let key = verified_key(&connection)?;
     let (mut send, mut recv) = connection.accept_bi().await?;
     host_preamble(&mut recv, &mut send).await?;
-    Ok(start(connection, endpoint, false, send, recv, true, key, Peer::Client))
+    Ok(start(connection, endpoint, false, send, recv, key, Peer::Client))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -201,7 +197,6 @@ fn start(
     owns_endpoint: bool,
     control: SendStream,
     recv: RecvStream,
-    post_quantum: bool,
     key: String,
     peer: Peer,
 ) -> Connection {
@@ -233,7 +228,7 @@ fn start(
         tokio::spawn(read_videos(connection.clone(), frames, link)),
     ];
     let tasks = Tasks { handles, quic: Some((connection, endpoint, owns_endpoint)) };
-    super::connection(Carrier::Quic, post_quantum, key, address, sender, frames_receiver, tasks)
+    super::connection(Carrier::Quic, key, address, sender, frames_receiver, tasks)
 }
 
 pub(super) struct Route {
