@@ -197,7 +197,7 @@ pub enum ControlResponse {
     /// `showsWindow` says whether the display shows a window, for a session that just came to operate the Mac.
     Controller { controller: Controller, shows_window: bool },
     /// Sent if the host cannot start the session, for example without the Screen Recording permission.
-    SessionFailed { message: String },
+    SessionFailed { failure: Failure },
     /// The display after the operating session's `resizeDisplay`, sent to every session.
     Display(DisplaySize),
     /// What the video is sent as now; it changes as the bitrate follows the network.
@@ -207,13 +207,13 @@ pub enum ControlResponse {
     /// The items of one top-level menu, answering `fetchMenu`.
     Menu { pid: i32, index: Integer, items: Vec<MenuItem> },
     /// A menu request could not be served, for example without the Accessibility permission.
-    MenuFailed { message: String },
+    MenuFailed { failure: Failure },
     /// The launcher's windows and apps, answering `fetchLauncher`.
     Launcher { contents: LauncherContents },
     /// The window `openApp` or `showWindow` asked for is full screen on the phone's display, its animation over.
     Launched {},
     /// `openApp` or `showWindow` could not be done.
-    LaunchFailed { message: String },
+    LaunchFailed { failure: Failure },
     /// The app will open a window to take the phone's display, answered like `showWindow` with `launched` or
     /// `launchFailed`, or with `noWindowOpened` when none comes in time.
     AwaitingWindow { app_name: String },
@@ -222,11 +222,11 @@ pub enum ControlResponse {
     /// The window on the phone's display closed, or its app quit, and the display shows nothing.
     WindowClosed {},
     /// `closeWindow` could not be done, or the window is still open, as when its app asks whether to save it.
-    CloseFailed { message: String },
+    CloseFailed { failure: Failure },
     /// App `pid`'s Touch Bar, empty when it has none or it can't be read. Its tab previews arrive as blobs.
     TouchBar { pid: i32, items: Vec<TouchBarItem> },
     /// A Touch Bar press could not be done.
-    TouchBarFailed { message: String },
+    TouchBarFailed { failure: Failure },
     /// Focus moved into a text input on the phone's display, or out of one with no state; also sent when another app
     /// comes forward.
     TextInputFocus {
@@ -271,7 +271,7 @@ pub enum ControlResponse {
         status: SurfaceStatus,
     },
     /// A `performSurfaceAction` or `watchSurfaceThread` request could not be completed.
-    SurfaceActionFailed { message: String },
+    SurfaceActionFailed { failure: Failure },
 }
 
 /// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.
@@ -324,6 +324,72 @@ pub enum UnlockFailure {
     WrongPassword,
     /// Too many wrong passwords from this phone: this one wasn't checked, and the phone has to wait before the next.
     TooManyAttempts,
+}
+
+/// Why the host couldn't do what a request asked, for the `…Failed` responses and `LauncherContents.notice`. It says
+/// what went wrong, never in words: each client words it in its own language. `detail` and the names in a case are
+/// the Mac's own text (a system error, an app's name) and are shown as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum Failure {
+    /// The host doesn't have the Accessibility permission.
+    Accessibility {},
+    /// The host doesn't have the Screen & System Audio Recording permission, for the picture.
+    ScreenRecording {},
+    /// The host doesn't have the Screen & System Audio Recording permission, for the sound.
+    AudioRecording {},
+    /// The host couldn't make the session's display, or it is gone.
+    VirtualDisplay {},
+    /// The client offered no video and audio codecs the host can send.
+    UnsupportedCodecs {},
+    /// The Mac's screen is locked.
+    ScreenLocked {},
+    /// The frontmost app has no menu bar.
+    NoMenuBar {},
+    /// The menu or Touch Bar changed since the client read it: the item isn't there any more.
+    Changed {},
+    /// The app has no tile in the Dock, for its Dock menu.
+    NotInDock {},
+    /// The app didn't answer Accessibility.
+    NotResponding {},
+    /// The app has no window to show, as an app that runs in the background or the menu bar.
+    NoWindow {},
+    /// The window closed.
+    WindowGone {},
+    /// The window is there, but out of reach, as on a Space the Mac didn't switch to.
+    WindowUnreachable {},
+    /// The window can't be moved to the session's display.
+    CannotMove {},
+    /// The window has no close button.
+    NoCloseButton {},
+    /// The window is still open after its close button was pressed, as when its app asks whether to save it.
+    StillOpen {},
+    /// The app couldn't be opened, for the reason the Mac gives.
+    OpenFailed { detail: String },
+    /// No surface plugin answers to `provider`.
+    UnknownProvider { provider: String },
+    /// The surface thread isn't on the Mac any more.
+    ThreadNotFound {},
+    /// The app a surface plugin needs, by its name, isn't installed on the Mac.
+    AppNotInstalled { app: String },
+    /// Anything else, as the Mac or a plugin words it.
+    Other { detail: String },
+}
+
+/// What a running surface thread is doing, for its status line. The client words it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum SurfaceActivity {
+    /// The agent is working on a prompt and has said nothing yet.
+    Thinking {},
+    /// A tool returned and the agent goes on.
+    Continuing {},
+    /// The first line of the agent's reasoning, in its own words.
+    Reasoning { text: String },
+    /// The agent runs `command`, the first line of a command or a tool's name.
+    Running { command: String },
+    /// The agent changes these files, by name.
+    Editing { files: Vec<String> },
 }
 
 /// Why the client sends nothing of what `captureWanted` asks.
@@ -549,10 +615,11 @@ pub struct LauncherContents {
     pub dock: Vec<DockApp>,
     /// Sorted by name.
     pub apps: Vec<LauncherApp>,
-    /// Why the list is incomplete, for example when the host may not see other apps' windows.
+    /// Why the list is incomplete: `accessibility` when the host can't open windows, `screenRecording` when it can't
+    /// show their previews.
     #[uniffi(default = None)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    pub notice: Option<Failure>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -667,7 +734,7 @@ pub enum SurfaceStatus {
     Idle {},
     Running {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail: Option<String>,
+        activity: Option<SurfaceActivity>,
     },
     AwaitingApproval {
         id: String,
@@ -739,9 +806,9 @@ pub enum SurfaceBlockBody {
         exit_code: Option<i32>,
         is_running: bool,
     },
-    /// File modification summary and unified diff text.
+    /// A change to files, by their names, and its unified diff text. The client words the summary.
     Patch {
-        summary: String,
+        files: Vec<String>,
         diff: String,
     },
 }
@@ -929,7 +996,8 @@ mod tests {
             ControlResponse::Controller { controller: Controller::You {}, shows_window: true },
             ControlResponse::Controller { controller: Controller::Nobody {}, shows_window: false },
             ControlResponse::Controller { controller: Controller::Other { name: "iPad".into() }, shows_window: false },
-            ControlResponse::SessionFailed { message: "No codec in common".into() },
+            ControlResponse::SessionFailed { failure: Failure::UnsupportedCodecs {} },
+            ControlResponse::SessionFailed { failure: Failure::Other { detail: "No".into() } },
             ControlResponse::Display(size(100, 200)),
             ControlResponse::Quality(StreamQuality {
                     bitrate: Integer(1),
@@ -951,7 +1019,7 @@ mod tests {
                     submenu: Some(vec![MenuItem { title: String::new(), is_enabled: false, mark: None, shortcut: None, submenu: None }]),
                 }],
             },
-            ControlResponse::MenuFailed { message: "Gone".into() },
+            ControlResponse::MenuFailed { failure: Failure::Changed {} },
             ControlResponse::Launcher {
                 contents: LauncherContents {
                     windows: vec![LauncherWindow {
@@ -970,15 +1038,15 @@ mod tests {
                         badge: Some("3".into()),
                     }],
                     apps: vec![],
-                    notice: None,
+                    notice: Some(Failure::ScreenRecording {}),
                 },
             },
             ControlResponse::Launched {},
-            ControlResponse::LaunchFailed { message: "No".into() },
+            ControlResponse::LaunchFailed { failure: Failure::OpenFailed { detail: "No".into() } },
             ControlResponse::AwaitingWindow { app_name: "Notes".into() },
             ControlResponse::NoWindowOpened {},
             ControlResponse::WindowClosed {},
-            ControlResponse::CloseFailed { message: "No".into() },
+            ControlResponse::CloseFailed { failure: Failure::StillOpen {} },
             ControlResponse::TouchBar {
                 pid: 501,
                 items: vec![
@@ -994,7 +1062,7 @@ mod tests {
                     }),
                 ],
             },
-            ControlResponse::TouchBarFailed { message: "No".into() },
+            ControlResponse::TouchBarFailed { failure: Failure::NotResponding {} },
             ControlResponse::TextInputFocus { state: Some(TextInputState { frame: CgRect(rect()), caret: Some(CgRect(rect())) }) },
             ControlResponse::TextInputFocus { state: None },
             ControlResponse::TextInputMoved { state: TextInputState { frame: CgRect(rect()), caret: None } },
@@ -1024,7 +1092,7 @@ mod tests {
                     title: "Fix build".into(),
                     cwd: Some("/tmp".into()),
                     updated_at: 1_700_000_000,
-                    status: SurfaceStatus::Running { detail: Some("cargo test".into()) },
+                    status: SurfaceStatus::Running { activity: Some(SurfaceActivity::Running { command: "cargo test".into() }) },
                     app_path: Some("/Applications/ChatGPT.app".into()),
                 }],
             },
@@ -1048,7 +1116,7 @@ mod tests {
                 ],
                 status: SurfaceStatus::Completed { detail: None },
             },
-            ControlResponse::SurfaceActionFailed { message: "Unavailable".into() },
+            ControlResponse::SurfaceActionFailed { failure: Failure::AppNotInstalled { app: "Codex".into() } },
         ]
     }
 
@@ -1084,6 +1152,16 @@ mod tests {
             resize.encode().unwrap(),
             [0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC]
         );
+    }
+
+    #[test]
+    fn failures_are_cases_not_text() {
+        let menu = ControlResponse::MenuFailed { failure: Failure::Accessibility {} };
+        assert_eq!(menu.encode().unwrap(), [0xA1, 0x10, 0xA1, 0x00, 0xA1, 0x00, 0xA0]);
+        let other = ControlResponse::MenuFailed { failure: Failure::Other { detail: "x".into() } };
+        assert_eq!(other.encode().unwrap(), [0xA1, 0x10, 0xA1, 0x00, 0xA1, 0x14, 0xA1, 0x00, 0x61, b'x']);
+        // Text where a failure goes is a protocol error.
+        assert!(ControlResponse::decode(&[0xA1, 0x10, 0xA1, 0x00, 0x61, b'x']).is_err());
     }
 
     #[test]
