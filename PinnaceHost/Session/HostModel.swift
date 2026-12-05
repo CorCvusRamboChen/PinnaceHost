@@ -40,7 +40,8 @@ final class HostModel {
   private var stageMaking: Task<Void, Never>?
   /// Sessions waiting for `stage`, which leave the set if their phone goes meanwhile.
   private var startingSessions: Set<UUID> = []
-  /// The sessions showing `stage`, with their device's key and name.
+  /// The sessions showing `stage`, with their device's key and name, empty when the Mac doesn't know it: the phones word
+  /// that themselves.
   private var viewers: [UUID: (key: String, name: String)] = [:]
   /// The one session operating the Mac. The others watch: their input, launches, presses and unlocking are ignored, as
   /// two phones operating at once would fight over the pointer, the keys held and the window shown.
@@ -228,8 +229,7 @@ final class HostModel {
       pointerHome = CGEvent(source: nil)?.location
       relocks = ScreenLock.isLocked
     }
-    let unnamed = String(localized: .Session.anotherDevice)
-    viewers[id] = (key, trust?.displayName(for: key, fallback: unnamed) ?? unnamed)
+    viewers[id] = (key, trust?.displayName(for: key, fallback: "") ?? "")
     activeSessionCount = viewers.count
     // Told to the others now, and to this one with `sessionReady`.
     if role == .control { takeControl(for: id) }
@@ -262,7 +262,7 @@ final class HostModel {
 
   private func controller(seenBy id: UUID) -> Controller {
     guard let controller else { return .nobody }
-    return controller == id ? .you : .other(name: viewers[controller]?.name ?? String(localized: .Session.anotherDevice))
+    return controller == id ? .you : .other(name: viewers[controller]?.name ?? "")
   }
 
   /// Sends what only the operating session acts on: its window closing, a window coming in its place, the input focus.

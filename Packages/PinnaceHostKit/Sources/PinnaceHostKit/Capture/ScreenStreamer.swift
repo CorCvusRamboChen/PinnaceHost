@@ -629,7 +629,7 @@ public enum StreamerError: Error, CustomStringConvertible {
   /// The case a client words for the person.
   public var failure: Failure {
     switch self {
-    case .displayNotShareable: .screenRecording
+    case .displayNotShareable: .virtualDisplay
     case .audioTapUnavailable: .audioRecording
     }
   }

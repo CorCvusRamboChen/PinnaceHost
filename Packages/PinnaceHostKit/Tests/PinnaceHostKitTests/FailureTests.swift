@@ -14,7 +14,7 @@ import Testing
   #expect(Failure(LaunchError.cannotClose) == .noCloseButton)
   #expect(Failure(TouchBarReadError.itemNotFound) == .changed)
   #expect(Failure(TouchBarReadError.accessibility(.cannotComplete)) == .notResponding)
-  #expect(Failure(StreamerError.displayNotShareable) == .screenRecording)
+  #expect(Failure(StreamerError.displayNotShareable) == .virtualDisplay)
   #expect(Failure(StreamerError.audioTapUnavailable) == .audioRecording)
   #expect(Failure(SurfaceError.pluginNotFound("warp")) == .unknownProvider(provider: "warp"))
   #expect(Failure(SurfaceError.appNotInstalled("ChatGPT")) == .appNotInstalled(app: "ChatGPT"))
