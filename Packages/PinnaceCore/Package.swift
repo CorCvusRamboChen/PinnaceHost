@@ -2,7 +2,7 @@
 import PackageDescription
 
 // The Rust core (Host/Core) for Swift: the static libraries Core/ffi/build-apple.sh builds, and the Swift UniFFI
-// generates to call them. Run that script before the first build.
+// generates to call them, with the protocol's messages and their codec. Run that script before the first build.
 let package = Package(
   name: "PinnaceCore",
   platforms: [.iOS(.v26), .macOS(.v26)],

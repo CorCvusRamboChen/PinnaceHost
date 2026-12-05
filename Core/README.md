@@ -2,8 +2,9 @@
 
 The shared Rust core of the Pinnace protocol, version 1. It holds the transport every host and client runs: frames,
 device keys, TLS pinning, the two carriers (TLS over a byte stream, and QUIC), ICE for connecting from afar, and the
-embedded Tailscale node. What a frame carries (control messages, input, blobs, video packets, pairing) is the apps'
-to encode, in `PinnaceProtocol`; the carriers only peek at a pointer event's buttons and a video packet's sequence.
+embedded Tailscale node. What a frame carries (control messages, input, blobs, video packets, receiver reports,
+pairing) is encoded by `codec` in the binding crate `ffi/`, so every app, on every platform, speaks the protocol
+through the same code; the carriers only peek at a pointer event's buttons and a video packet's sequence.
 
 The spec is `../Protocol/v1.md`. Where this crate and the spec disagree, the spec wins.
 
@@ -29,15 +30,19 @@ cargo clippy --all-targets
 
 - Unit tests live beside each module.
 - `src/transport/tests.rs` runs both carriers over loopback sockets with real TLS and pinned keys.
-- `tests/vectors.rs` checks frames and device keys against the shared vectors in `../Protocol/vectors/v1.json`; the
-  Swift tests check the rest of the file. The file is required: the test fails if it is missing.
+- `tests/vectors.rs` checks frames and device keys against the shared vectors in `../Protocol/vectors/v1.json`, and
+  `ffi/tests/vectors.rs` checks the rest of the file against the codec. The file is required: the tests fail if it is
+  missing.
 
 ## Bindings
 
 The apps call this crate through UniFFI, by the proc-macro interface in `ffi/` (crate `pinnace-ffi`, a member of this
 workspace), so the core stays free of FFI code. It offers `Identity`, the host's `Listener`, a client's `connect`, and
-`Connection`, with frames crossing as a `Frame` record of channel and payload bytes; each app encodes and decodes
-payloads itself. Errors are one flat `PinnaceError`. The core's futures run on a tokio runtime of the binding's own,
+`Connection`, with frames crossing as a `Frame` record of channel and payload bytes. Its `codec` module turns those
+bytes into typed messages and back: `encode_request` and `decode_response` and their kin for control messages, input
+events, blobs, video packets and receiver reports, and the pairing code and passkey commitments. The messages are the
+CBOR profile of the spec, written by a small serde serializer in `codec/cbor.rs`; `ffi/uniffi.toml` maps a few types
+to Swift's own (`Int`, `CGRect`). Errors are one flat `PinnaceError`. The core's futures run on a tokio runtime of the binding's own,
 entered around every poll, so any executor can await them. `ffi/tests/bindings.rs` drives it from threads with no
 tokio runtime, as an app does.
 

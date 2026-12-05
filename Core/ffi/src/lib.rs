@@ -1,8 +1,10 @@
 //! The UniFFI face of `pinnace-core`, for the Swift and Kotlin apps: device identities, the host's `Listener`, a
-//! client's `connect`, and `Connection`s that send and receive frames. Frame payloads cross as bytes; each app encodes
-//! and decodes them itself, by the spec.
+//! client's `connect`, and `Connection`s that send and receive frames. Frame payloads cross as bytes, and `codec` reads
+//! and writes what is in them, so every app speaks the protocol through the same code.
 
 uniffi::setup_scaffolding!();
+
+pub mod codec;
 
 use std::future::poll_fn;
 use std::net::{Ipv6Addr, SocketAddr};

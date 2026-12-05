@@ -1,0 +1,1160 @@
+//! Section 5: control messages, CBOR on the control channel. A message is a map with one entry, from its case's index
+//! to the case's fields, each keyed by its index. Indices follow declaration order, so reordering a field or a case
+//! changes the wire format; new ones go at the end. A message without fields is an empty struct variant, which keeps
+//! its `{index: {}}` shape.
+//!
+//! These types are the apps' own: UniFFI generates them for Swift and Kotlin, so each app works with them as they are
+//! here and calls `encode_request` and the rest to read and write them. Their names are chosen for what they generate:
+//! `max_fps` becomes `maxFps`, `Text(String)` becomes `text(String)`.
+
+use serde::{Deserialize, Serialize};
+
+use super::cbor;
+
+/// A count, size or index: `Int` in Swift, `Long` in Kotlin. The wire takes any CBOR integer, so its width is the
+/// apps' choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Integer(pub i64);
+
+uniffi::custom_type!(Integer, i64, { lower: |value| value.0, try_lift: |value| Ok(Integer(value)) });
+
+impl From<i64> for Integer {
+    fn from(value: i64) -> Self {
+        Integer(value)
+    }
+}
+
+/// A rectangle on the wire: x, y, width and height as fields 0 to 3. CGRect's own Codable writes its origin and size
+/// instead, so the models that carry rectangles encode through this.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct WireRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// A `WireRect` that Swift sees as a `CGRect`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CgRect(pub WireRect);
+
+uniffi::custom_type!(CgRect, WireRect, { lower: |rect| rect.0, try_lift: |rect| Ok(CgRect(rect)) });
+
+/// Client → host control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.1). Input
+/// events and attachments aren't here: see `InputEvent` and `Blob`. Closing the relay connection ends the session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum ControlRequest {
+    /// Answers `pairingRequired`: the host shows a code to type, and answers `enterCode`. See `Pairing`.
+    RequestCode { client: ClientInfo },
+    /// The client's commitment to bit `round` of the code its person typed, after `enterCode` or `codeRejected`; round
+    /// 0 starts an attempt. See `Passkey`.
+    PasskeyCommit {
+        round: Integer,
+        #[serde(with = "cbor::bytes")]
+        commitment: Vec<u8>,
+    },
+    /// Opens the client's commitment for `round`, once the host committed to its own.
+    PasskeyReveal {
+        round: Integer,
+        #[serde(with = "cbor::bytes")]
+        nonce: Vec<u8>,
+    },
+    /// Answers `passwordRequired` with the host's login password, which the client keeps to unlock the host with. Sent
+    /// only to a host the client knows, by the key it saved for it or from its account, or one whose commitments opened
+    /// to the code typed on the client for every round in this connection. Answered with `hello`, or with
+    /// `authenticationFailed`.
+    Authenticate { password: String, client: ClientInfo },
+    /// Asks a host that greeted with `hello` or `passwordRequired` to pair anyway, before `beginSession`: the client
+    /// doesn't know the host's key yet, as after the host's identity changed, so it can't tell the host from a device
+    /// posing as it. Answered with `pairingRequired`, or `authenticationFailed(.pairingClosed)`.
+    RequestPairing {},
+    /// Asks for a small picture of the host's screen as it is now, answered with a `preview` blob. Heard once the
+    /// client is let in, with or without a session, so a client can show its hosts' screens in its list.
+    FetchPreview {},
+    /// Starts the session. Every session shows the same display, made at the size of the first one's client; `role`
+    /// says whether this one operates the host or watches.
+    BeginSession { options: SessionOptions, role: SessionRole },
+    /// Makes this session the one that operates the host, the one that did watching from then on. Every session is told
+    /// with `controller`.
+    TakeControl {},
+    /// Resizes the display, for example when the device turns; only the operating session's is heard. Every session is
+    /// sent `display`.
+    ResizeDisplay(DisplaySize),
+    /// Asks for a keyframe, after the client could not decode the stream.
+    RequestKeyframe {},
+    /// Changes `SessionOptions.maxBitrate` while the session runs.
+    SetMaxBitrate { bitrate: Integer },
+    /// Changes `SessionOptions.fitsContent` while the session runs.
+    SetFitsContent { fits: bool },
+    /// Types `text` with the modifiers held, as if each character were typed on the host's keyboard.
+    Text(String),
+    /// Takes keyboard focus out of the text input it is in, as the client puts its keyboard away. The host tells where
+    /// focus went with `textInputFocus`, as for any move.
+    LeaveTextInput {},
+    /// Asks for the frontmost app's menu bar; the host answers with `menuBar` and pushes it again whenever another app
+    /// comes forward.
+    FetchMenuBar {},
+    /// Asks for the items of top-level menu `index`, answered with `menu`.
+    FetchMenu { pid: i32, index: Integer },
+    /// Chooses the item at `path` (see `MenuItem`) as if clicked.
+    PressMenuItem { pid: i32, path: Vec<Integer> },
+    /// Asks for the frontmost app's Touch Bar, answered with `touchBar`; the host pushes it again whenever another app
+    /// comes forward.
+    FetchTouchBar {},
+    /// Presses the Touch Bar item at `path`: an index into the top-level items, then into each one's children. Answered
+    /// with the Touch Bar as it is afterwards, or `touchBarFailed`.
+    PressTouchBarItem { pid: i32, path: Vec<Integer> },
+    /// Asks for the launcher, answered with `launcher`, then a blob for every app icon whose path is not in
+    /// `cachedIcons`, and a blob for every window.
+    FetchLauncher { cached_icons: Vec<String> },
+    /// Opens the app at `path` and puts its window full screen on the session's display. Answered with `launched` once
+    /// it is there, or `launchFailed`.
+    OpenApp { path: String },
+    /// Brings window `id` to the session's display and puts it full screen, like `openApp`.
+    ShowWindow { id: u32 },
+    /// Closes window `id` (or the active window on the session's display when `id` is nil) as its close button does.
+    /// With `id`, answered with `launcher` once it closed, or `closeFailed`.
+    CloseWindow {
+        #[uniffi(default = None)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+    },
+    /// Unlocks the host's screen with its login password, typed into the lock screen once the host checked it. Answered
+    /// with `screenUnlocked`, or `unlockFailed`.
+    Unlock { password: String },
+    /// Changes `SessionOptions.audio` while the session runs, as the client mutes the host or stops showing the
+    /// session.
+    SetAudio { on: bool },
+    /// The client isn't sending what `captureWanted` asks for.
+    CaptureFailed { reason: CaptureFailure },
+    /// Asks for the menu of the Dock tile of the app at `path`, a `LauncherApp`'s, as a right-click opens it. Answered
+    /// with `dockMenu`, or `menuFailed`.
+    FetchDockMenu { path: String },
+    /// Chooses the item at index path `item` of that menu (see `MenuItem`) as if clicked. Answered only when it fails,
+    /// with `menuFailed`; a window it brings forward comes to the session's display as with `awaitingWindow`.
+    PressDockMenuItem { path: String, item: Vec<Integer> },
+    /// Sets the continuous value of the Touch Bar slider at `path`.
+    SetTouchBarValue { pid: i32, path: Vec<Integer>, value: f64 },
+    /// Lists recent structured threads across plugins, or for `provider` alone, answered with `surfaceThreads`.
+    FetchSurfaceThreads {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+    },
+    /// Streams structured blocks and status changes of thread `id` from byte offset `cursor`, answered with
+    /// `surfaceUpdate`.
+    WatchSurfaceThread { provider: String, id: String, cursor: u64 },
+    /// Stops streaming updates for thread `id`.
+    UnwatchSurfaceThread { provider: String, id: String },
+    /// Performs a discrete action on thread `id` (or creates a thread when `id` is nil); only the operating session's
+    /// is heard.
+    PerformSurfaceAction {
+        provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        action: SurfaceAction,
+    },
+}
+
+/// Host → client control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
+/// the Mac, such as the preview and app icons, arrive as `Blob`s instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum ControlResponse {
+    /// Sent when a client the host approved connects, or once its password let it in. Nothing else comes before it but
+    /// pairing and the password.
+    Hello { host: HostInfo },
+    /// Sent instead of `hello` to a client whose key the host doesn't know, neither from the same iCloud account nor
+    /// from an earlier pairing, and in answer to `requestPairing`, while the host's pairing window is open; answered
+    /// with `requestCode` (see `Pairing`). With the window closed the host sends `authenticationFailed(.pairingClosed)`
+    /// instead and closes the connection, as it does if the window closes before the pairing ends. The host ignores
+    /// every request but the next step of pairing until it sends `hello`.
+    PairingRequired {},
+    /// Asks for the login password of `user`, the Mac's: sent instead of `hello` to a phone on the Mac's iCloud account
+    /// that hasn't given it yet, and after the last `passkeyReveal` of a code that passed. Answered with
+    /// `authenticate`; a phone that can't tell this Mac from a device posing as it answers `requestPairing` instead.
+    PasswordRequired { user: MacUser },
+    /// The password `authenticate` gave was wrong; the Mac waits for another, as the login window does, and makes a
+    /// phone that keeps getting it wrong wait longer before checking the next.
+    PasswordRejected {},
+    /// The Mac shows a code for the phone's person to type; answered with `passkeyCommit` for round 0.
+    EnterCode {},
+    /// The Mac's commitment to bit `round` of the code it shows. See `Passkey`.
+    PasskeyCommit {
+        round: Integer,
+        #[serde(with = "cbor::bytes")]
+        commitment: Vec<u8>,
+    },
+    /// Opens the Mac's commitment for `round`, once the phone's opened to the Mac's bit.
+    PasskeyReveal {
+        round: Integer,
+        #[serde(with = "cbor::bytes")]
+        nonce: Vec<u8>,
+    },
+    /// The attempt that began with `passkeyCommit` for round 0 didn't pass; the phone may start another.
+    CodeRejected { reason: CodeRejection },
+    /// Pairing didn't let the client in; the connection closes after it.
+    AuthenticationFailed { reason: AuthenticationFailure },
+    /// Sent once the session's display exists and its media is about to start, with the codecs the host chose.
+    SessionReady { display: DisplaySize, video_codec: VideoCodec, audio_codec: AudioCodec },
+    /// Which session operates the Mac: sent right after `sessionReady`, and to every session whenever it changes.
+    /// `showsWindow` says whether the display shows a window, for a session that just came to operate the Mac.
+    Controller { controller: Controller, shows_window: bool },
+    /// Sent if the host cannot start the session, for example without the Screen Recording permission.
+    SessionFailed { message: String },
+    /// The display after the operating session's `resizeDisplay`, sent to every session.
+    Display(DisplaySize),
+    /// What the video is sent as now; it changes as the bitrate follows the network.
+    Quality(StreamQuality),
+    /// The frontmost app's menu bar, sent on `fetchMenuBar` and whenever the frontmost app changes.
+    MenuBar(MenuBar),
+    /// The items of one top-level menu, answering `fetchMenu`.
+    Menu { pid: i32, index: Integer, items: Vec<MenuItem> },
+    /// A menu request could not be served, for example without the Accessibility permission.
+    MenuFailed { message: String },
+    /// The launcher's windows and apps, answering `fetchLauncher`.
+    Launcher { contents: LauncherContents },
+    /// The window `openApp` or `showWindow` asked for is full screen on the phone's display, its animation over.
+    Launched {},
+    /// `openApp` or `showWindow` could not be done.
+    LaunchFailed { message: String },
+    /// The app will open a window to take the phone's display, answered like `showWindow` with `launched` or
+    /// `launchFailed`, or with `noWindowOpened` when none comes in time.
+    AwaitingWindow { app_name: String },
+    /// The app `awaitingWindow` announced opened no new window in time, or focus went back to the phone's window.
+    NoWindowOpened {},
+    /// The window on the phone's display closed, or its app quit, and the display shows nothing.
+    WindowClosed {},
+    /// `closeWindow` could not be done, or the window is still open, as when its app asks whether to save it.
+    CloseFailed { message: String },
+    /// App `pid`'s Touch Bar, empty when it has none or it can't be read. Its tab previews arrive as blobs.
+    TouchBar { pid: i32, items: Vec<TouchBarItem> },
+    /// A Touch Bar press could not be done.
+    TouchBarFailed { message: String },
+    /// Focus moved into a text input on the phone's display, or out of one with no state; also sent when another app
+    /// comes forward.
+    TextInputFocus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<TextInputState>,
+    },
+    /// The insertion point of the focused input moved, as typing or a click moves it.
+    TextInputMoved { state: TextInputState },
+    /// The Mac's screen is locked, and `user`'s password unlocks it: sent right after `sessionReady` if it is, and
+    /// whenever it locks.
+    ScreenLocked { user: MacUser },
+    /// The Mac's screen unlocked, at the Mac or answering `unlock`.
+    ScreenUnlocked {},
+    /// `unlock` didn't unlock the screen.
+    UnlockFailed { reason: UnlockFailure },
+    /// What the host wants from the phone's camera now, nil when nothing; sent again whenever it changes. The phone
+    /// answers with `captureState`, or `captureFailed`, and sends its camera's pictures on `video` meanwhile.
+    CaptureWanted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<CameraWant>,
+    },
+    /// The host couldn't decode the camera's pictures and waits for a keyframe.
+    RequestCameraKeyframe {},
+    /// The menu of the Dock tile of the app at `path`, as a right-click opens it, answering `fetchDockMenu`.
+    DockMenu { path: String, items: Vec<MenuItem> },
+    /// Where the active window's traffic-light button cluster sits on the phone's display, in fractions of its width
+    /// and height from its top-left; nil when no window on the display can be closed now.
+    CloseButton {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<WireRect>,
+    },
+    /// Recent structured threads across active plugins, answering `fetchSurfaceThreads` and pushed when thread statuses
+    /// change.
+    SurfaceThreads { threads: Vec<SurfaceThread> },
+    /// Incremental or initial structured blocks and status for thread `id`.
+    SurfaceUpdate {
+        provider: String,
+        id: String,
+        cursor: u64,
+        reset: bool,
+        blocks: Vec<SurfaceBlock>,
+        status: SurfaceStatus,
+    },
+    /// A `performSurfaceAction` or `watchSurfaceThread` request could not be completed.
+    SurfaceActionFailed { message: String },
+}
+
+/// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum SessionRole {
+    /// Operates the Mac, taking over from the session that did.
+    Control,
+    /// Watches; pointer, keys, launches, presses and unlocking are ignored until it sends `takeControl`.
+    Observe,
+}
+
+/// Which session operates the Mac, as one session sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum Controller {
+    You {},
+    /// Another device, by the name it paired with.
+    Other { name: String },
+    /// None does: the one that did left. Any session may `takeControl`.
+    Nobody {},
+}
+
+/// Why the Mac didn't take a typed code; the phone may try again with the code the Mac shows now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum CodeRejection {
+    /// A bit didn't match: the code was mistyped, or had already changed. The Mac shows a new one.
+    Wrong,
+    /// Another attempt is running, or the last one began less than a second ago. Nothing was used up.
+    TooSoon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum AuthenticationFailure {
+    WrongPassword,
+    /// The code passed too late, after the window or its attempt ended, or the phone is no longer on the Mac's iCloud
+    /// account.
+    Denied,
+    /// The host isn't taking pairings or passwords for now, after too many wrong ones, the last of which may be the one
+    /// just given, or the window's codes ran out (`Pairing.CodeSchedule.maxFailures`); the window is closed then.
+    TooManyAttempts,
+    /// The host doesn't know the client and its pairing window is closed: someone has to open it at the Mac first. Sent
+    /// instead of `pairingRequired`, before anything else; nothing was shown at the Mac and no password checked.
+    PairingClosed,
+}
+
+/// Why `ControlRequest.unlock` left the Mac locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum UnlockFailure {
+    /// The password isn't the Mac's login password; nothing was typed.
+    WrongPassword,
+    /// Too many wrong passwords from this phone: this one wasn't checked, and the phone has to wait before the next.
+    TooManyAttempts,
+}
+
+/// Why the client sends nothing of what `captureWanted` asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum CaptureFailure {
+    /// The person didn't let the app use the camera.
+    Denied,
+    /// The app is in the background, where it can't capture.
+    Background,
+    /// Another app holds the camera.
+    Busy,
+    /// The device is too hot to capture.
+    Thermal,
+    /// The person turned the camera off in the app.
+    Off,
+}
+
+/// What `ControlResponse.captureWanted` asks of the client's camera: the size its apps see, which the host fits the
+/// pictures into whatever their shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct CameraWant {
+    pub size: DisplaySize,
+    pub fps: u32,
+    /// Most preferred first.
+    pub codecs: Vec<VideoCodec>,
+}
+
+/// Device category reported during pairing, authentication, and account discovery (`Host/Protocol/v1.md`, section 5.3).
+/// The numbers are also how the apps save it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[repr(u8)]
+pub enum DeviceKind {
+    Iphone = 0,
+    Ipad = 1,
+    Duo = 2,
+    Android = 3,
+    Harmony = 4,
+    Mac = 5,
+    Pc = 6,
+}
+
+/// What a client tells a host about itself during pairing and authentication (`Host/Protocol/v1.md`, section 5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct ClientInfo {
+    pub name: String,
+    pub kind: DeviceKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum HostPlatform {
+    Macos,
+    Windows,
+    Linux,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum HostFeature {
+    Launcher,
+    MenuBar,
+    TouchBar,
+    TextInput,
+    Unlock,
+    Audio,
+    /// The Mac has the phone's camera among its own, and may send `captureWanted`.
+    Camera,
+    /// Structured agent and terminal threads (`fetchSurfaceThreads`, `watchSurfaceThread`, `performSurfaceAction`).
+    Surfaces,
+}
+
+/// A video codec a session may use, as `SessionOptions.videoCodecs` lists them and `sessionReady` names the one chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum VideoCodec {
+    /// H.265 Main or Main 10.
+    Hevc,
+    /// H.264 High, for hosts without an HEVC encoder.
+    H264,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum AudioCodec {
+    AacEld,
+    Opus,
+}
+
+/// What the host tells a client about itself when the client connects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct HostInfo {
+    /// The Mac's name, as in its Sharing settings, such as "Ann's MacBook Pro"; what a phone calls it unless its person
+    /// named it.
+    pub computer_name: String,
+    pub platform: HostPlatform,
+    /// The parts of the protocol this host serves. A client doesn't ask for what isn't listed.
+    pub features: Vec<HostFeature>,
+    /// The name of the device operating the Mac in another connection, which the phone asks its person about before
+    /// `beginSession`: watch, or take over. Nil when no device operates it, or the one that does is this same device,
+    /// as after a dropped connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
+    /// Whose password unlocks the Mac's screen, while it is locked, so the phone can ask for it before the display is
+    /// made, and its list can say so without connecting. Nil when unlocked. Changes from here on come as `screenLocked`
+    /// and `screenUnlocked`, once the session is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<MacUser>,
+    /// Installed structured surface providers on this host (such as `["codex"]`), or nil when none is installed.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_providers: Option<Vec<String>>,
+}
+
+/// A client's choices for one session. The host always covers its own displays while a session runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct SessionOptions {
+    /// The usable stage viewport in points the host sizes windows to.
+    pub display: DisplaySize,
+    /// The bitrate the host aims for, in bits per second: it climbs there as fast as the network shows room, and never
+    /// above.
+    pub max_bitrate: Integer,
+    /// The phone decodes 4:4:4 video in hardware, so the host may send it once the bitrate allows.
+    pub full_chroma: bool,
+    /// The phone's screen shows HDR, so the host sends HDR video: what the Mac shows brighter than white stays so.
+    pub hdr: bool,
+    /// The most frames a second the video may have; absent leaves it to the host, which sends up to 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<Integer>,
+    /// The host sends only what the picture needs rather than all the bitrate allows: text stops getting sharper once
+    /// it looks right, and a still screen gets one sharper pass rather than three.
+    pub fits_content: bool,
+    /// Video codecs the phone decodes, most preferred first.
+    pub video_codecs: Vec<VideoCodec>,
+    /// Audio codecs the phone decodes, most preferred first.
+    pub audio_codecs: Vec<AudioCodec>,
+    /// The host sends the Mac's sound. Off, it sends none, so a muted phone doesn't pay for sound it throws away.
+    pub audio: bool,
+}
+
+/// 2D integer dimensions: points for the session's stage viewport (`SessionOptions.display`, `resizeDisplay`,
+/// `sessionReady`, `display`), and pixels for encoded video (`StreamQuality.size`, `CameraWant.size`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct DisplaySize {
+    pub width: Integer,
+    pub height: Integer,
+}
+
+/// The video as the host encodes it now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct StreamQuality {
+    /// The encoder's target, in bits per second.
+    pub bitrate: Integer,
+    pub fps: Integer,
+    /// 4:4:4, every pixel's own color, which keeps colored text sharp; otherwise 4:2:0.
+    pub full_chroma: bool,
+    /// Resolution tier (`1.0`, `0.75`, `0.5`) relative to the stage's native capture size.
+    pub scale: f64,
+    /// HDR: 10-bit Display P3 with the HLG transfer function; otherwise 8-bit SDR.
+    pub hdr: bool,
+    /// Encoded video dimensions in pixels.
+    pub size: DisplaySize,
+}
+
+/// Whose login password `ControlResponse.passwordRequired` asks for, as the phone shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct MacUser {
+    /// The full name, else the account name.
+    pub name: String,
+    /// The account picture as a small JPEG, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "cbor::optional_bytes")]
+    pub picture: Option<Vec<u8>>,
+    /// The Mac's name, as `HostInfo.computerName`, so the phone can say whose password it asks for before `hello`.
+    pub computer_name: String,
+}
+
+/// The frontmost Mac app's menu bar: only the top-level titles. A menu's items are fetched when the phone opens it, so
+/// enabled states and checkmarks are as fresh as on the Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct MenuBar {
+    /// The app the menus belong to; requests carry it back so a press never lands in an app that came forward since.
+    pub pid: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    /// Top-level menus in order, starting with the Apple menu ("Apple") and the app menu.
+    pub titles: Vec<String>,
+}
+
+/// One menu item. Items are addressed by their index path: the top-level menu's index, then the item's index in each
+/// menu on the way down, separators included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct MenuItem {
+    pub title: String,
+    #[uniffi(default = true)]
+    pub is_enabled: bool,
+    /// The checkmark or other mark shown before the title (AXMenuItemMarkChar).
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// The key equivalent as macOS shows it, for example "⌥⌘N".
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
+    /// Nil for a leaf item.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submenu: Option<Vec<MenuItem>>,
+}
+
+/// What the phone's launcher shows: the Mac's open windows, the apps in its Dock, then every app that can be opened.
+/// Icons and window thumbnails follow as `appIcon` and `windowThumbnail` blobs, so the list appears at once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct LauncherContents {
+    /// Front to back.
+    pub windows: Vec<LauncherWindow>,
+    /// In the Dock's order: the apps kept there, running or not, then those only running. Empty when the Dock can't be
+    /// read.
+    pub dock: Vec<DockApp>,
+    /// Sorted by name.
+    pub apps: Vec<LauncherApp>,
+    /// Why the list is incomplete, for example when the host may not see other apps' windows.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct LauncherWindow {
+    /// The CGWindowID.
+    pub id: u32,
+    pub pid: i32,
+    pub title: String,
+    pub app_name: String,
+    /// The owning app's bundle path, which keys its icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_path: Option<String>,
+    /// The window's size in points, which gives its card its shape before the preview arrives.
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct DockApp {
+    pub path: String,
+    pub name: String,
+    pub is_running: bool,
+    /// What the Dock's badge on the app says, such as an unread count.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct LauncherApp {
+    /// The bundle path, for example "/System/Applications/Notes.app".
+    pub path: String,
+    /// The name Finder shows, in the Mac's language.
+    pub name: String,
+    /// The bundle's file name without ".app", usually English, so "notes" also finds 备忘录.
+    pub file_name: String,
+}
+
+/// One logical item or group on the frontmost app's Touch Bar, ordered left to right (`Host/Protocol/v1.md`, section
+/// 5.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum TouchBarItem {
+    /// One button or a segmented cluster sharing a capsule.
+    Buttons(Vec<TouchBarButton>),
+    /// A horizontal scrubber strip (such as Safari tabs or a color swatch palette).
+    Scrubber { id: Vec<Integer>, items: Vec<TouchBarButton> },
+    /// A continuous slider normalized to `0...1`.
+    Slider(TouchBarSlider),
+}
+
+/// One pressable Touch Bar control, segment, or scrubber choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct TouchBarButton {
+    /// Raw index path into `AXFunctionRowTopLevelElements` and `AXChildren` on the host.
+    pub path: Vec<Integer>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    /// Optional 24-bit sRGB color (`0xRRGGBB`), for color swatches and color wells.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    #[uniffi(default = true)]
+    pub is_enabled: bool,
+    #[uniffi(default = false)]
+    pub is_selected: bool,
+}
+
+/// A continuous value slider on the Touch Bar, normalized to `0...1`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct TouchBarSlider {
+    pub path: Vec<Integer>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    pub value: f64,
+    /// Optional 24-bit sRGB channel tint (`0xRRGGBB`).
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    #[uniffi(default = true)]
+    pub is_enabled: bool,
+}
+
+/// Where the text input focus is in on the Mac, so the phone can bring up its keyboard and keep the input clear of it.
+/// Rects are on the phone's display, in fractions of its width and height from its top-left.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct TextInputState {
+    pub frame: CgRect,
+    /// The insertion point, when the input tells where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caret: Option<CgRect>,
+}
+
+/// Lifecycle state of an agent or terminal thread (`Host/Protocol/v1.md`, section 5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum SurfaceStatus {
+    Idle {},
+    Running {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    AwaitingApproval {
+        id: String,
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Completed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+/// Summary of one structured thread (an AI agent conversation or a block-capable terminal tab).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceThread {
+    /// Plugin identifier, such as `"codex"`, `"claude"`, `"warp"`, or `"terminal"`.
+    pub provider: String,
+    /// Provider-scoped thread identifier.
+    pub id: String,
+    pub title: String,
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Unix epoch seconds of the most recent update.
+    pub updated_at: i64,
+    pub status: SurfaceStatus,
+    /// Bundle path of the owning desktop app, keyed like `LauncherApp.path` so `appIcon` blobs apply directly.
+    #[uniffi(default = None)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_path: Option<String>,
+}
+
+/// One structured turn item inside a thread. A later block with the same `id` replaces the earlier one in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceBlock {
+    pub id: String,
+    pub body: SurfaceBlockBody,
+}
+
+/// Content variants shared across coding agents and block-based terminals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum SurfaceBlockBody {
+    /// User prompt or submitted shell command line.
+    Input {
+        text: String,
+    },
+    /// Assistant prose / Markdown reply.
+    Markdown {
+        text: String,
+    },
+    /// Collapsible reasoning summary.
+    Thought {
+        text: String,
+    },
+    /// Tool execution or terminal command block.
+    Command {
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        is_running: bool,
+    },
+    /// File modification summary and unified diff text.
+    Patch {
+        summary: String,
+        diff: String,
+    },
+}
+
+/// Discrete client → host action on a structured surface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(deny_unknown_fields)]
+pub enum SurfaceAction {
+    Send {
+        text: String,
+    },
+    Create {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        text: String,
+    },
+    Approve {
+        approval_id: String,
+        allow: bool,
+    },
+    Interrupt {},
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl ControlRequest {
+        fn encode(&self) -> Result<Vec<u8>, cbor::Error> {
+            cbor::to_vec(self)
+        }
+
+        fn decode(bytes: &[u8]) -> Result<Self, cbor::Error> {
+            cbor::from_slice(bytes)
+        }
+    }
+
+    impl ControlResponse {
+        fn encode(&self) -> Result<Vec<u8>, cbor::Error> {
+            cbor::to_vec(self)
+        }
+
+        fn decode(bytes: &[u8]) -> Result<Self, cbor::Error> {
+            cbor::from_slice(bytes)
+        }
+    }
+
+    fn size(width: i64, height: i64) -> DisplaySize {
+        DisplaySize { width: Integer(width), height: Integer(height) }
+    }
+
+    fn path(indices: &[i64]) -> Vec<Integer> {
+        indices.iter().copied().map(Integer).collect()
+    }
+
+    fn request_bytes(request: &ControlRequest) -> Vec<u8> {
+        request.encode().unwrap()
+    }
+
+    fn response_bytes(response: &ControlResponse) -> Vec<u8> {
+        response.encode().unwrap()
+    }
+
+    fn rect() -> WireRect {
+        WireRect { x: 1.0, y: 2.5, width: 30.0, height: 40.0 }
+    }
+
+    fn options() -> SessionOptions {
+        SessionOptions {
+            display: size(1180, 2556),
+            max_bitrate: Integer(40_000_000),
+            full_chroma: true,
+            hdr: false,
+            max_fps: None,
+            fits_content: true,
+            video_codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
+            audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
+            audio: true,
+        }
+    }
+
+    fn user() -> MacUser {
+        MacUser { name: "Ada".into(), picture: Some(vec![0xFF, 0xD8, 0xFF]), computer_name: "Studio".into() }
+    }
+
+    fn all_requests() -> Vec<ControlRequest> {
+        vec![
+            ControlRequest::RequestCode { client: ClientInfo { name: "iPhone".into(), kind: DeviceKind::Iphone } },
+            ControlRequest::RequestCode { client: ClientInfo { name: "Duo".into(), kind: DeviceKind::Duo } },
+            ControlRequest::RequestCode { client: ClientInfo { name: "Pixel".into(), kind: DeviceKind::Android } },
+            ControlRequest::RequestCode { client: ClientInfo { name: "Mate".into(), kind: DeviceKind::Harmony } },
+            ControlRequest::RequestCode { client: ClientInfo { name: "Mac".into(), kind: DeviceKind::Mac } },
+            ControlRequest::RequestCode { client: ClientInfo { name: "PC".into(), kind: DeviceKind::Pc } },
+            ControlRequest::PasskeyCommit { round: Integer(0), commitment: vec![1; 32] },
+            ControlRequest::PasskeyReveal { round: Integer(19), nonce: vec![2; 32] },
+            ControlRequest::Authenticate {
+                password: "hunter2".into(),
+                client: ClientInfo { name: "Pad".into(), kind: DeviceKind::Ipad },
+            },
+            ControlRequest::RequestPairing {},
+            ControlRequest::FetchPreview {},
+            ControlRequest::BeginSession { options: options(), role: SessionRole::Control },
+            ControlRequest::BeginSession { options: SessionOptions { max_fps: Some(Integer(60)), ..options() }, role: SessionRole::Observe },
+            ControlRequest::TakeControl {},
+            ControlRequest::ResizeDisplay(size(1180, 2556)),
+            ControlRequest::RequestKeyframe {},
+            ControlRequest::SetMaxBitrate { bitrate: Integer(20_000_000) },
+            ControlRequest::SetFitsContent { fits: false },
+            ControlRequest::Text("héllo".into()),
+            ControlRequest::LeaveTextInput {},
+            ControlRequest::FetchMenuBar {},
+            ControlRequest::FetchMenu { pid: 501, index: Integer(2) },
+            ControlRequest::PressMenuItem { pid: 501, path: path(&[2, 0, 3]) },
+            ControlRequest::FetchTouchBar {},
+            ControlRequest::PressTouchBarItem { pid: 501, path: path(&[0]) },
+            ControlRequest::FetchLauncher { cached_icons: vec!["/Applications/Safari.app".into()] },
+            ControlRequest::OpenApp { path: "/Applications/Safari.app".into() },
+            ControlRequest::ShowWindow { id: 42 },
+            ControlRequest::CloseWindow { id: Some(42) },
+            ControlRequest::CloseWindow { id: None },
+            ControlRequest::Unlock { password: "hunter2".into() },
+            ControlRequest::SetAudio { on: false },
+            ControlRequest::CaptureFailed { reason: CaptureFailure::Denied },
+            ControlRequest::CaptureFailed { reason: CaptureFailure::Background },
+            ControlRequest::CaptureFailed { reason: CaptureFailure::Busy },
+            ControlRequest::CaptureFailed { reason: CaptureFailure::Thermal },
+            ControlRequest::CaptureFailed { reason: CaptureFailure::Off },
+            ControlRequest::FetchDockMenu { path: "/Applications/Safari.app".into() },
+            ControlRequest::PressDockMenuItem { path: "/Applications/Safari.app".into(), item: path(&[7, 0]) },
+            ControlRequest::SetTouchBarValue { pid: 501, path: path(&[0, 2]), value: 0.5 },
+            ControlRequest::FetchSurfaceThreads { provider: None },
+            ControlRequest::FetchSurfaceThreads { provider: Some("codex".into()) },
+            ControlRequest::WatchSurfaceThread { provider: "codex".into(), id: "thr_1".into(), cursor: 128 },
+            ControlRequest::UnwatchSurfaceThread { provider: "codex".into(), id: "thr_1".into() },
+            ControlRequest::PerformSurfaceAction {
+                provider: "codex".into(),
+                id: Some("thr_1".into()),
+                action: SurfaceAction::Send { text: "fix it".into() },
+            },
+            ControlRequest::PerformSurfaceAction {
+                provider: "codex".into(),
+                id: None,
+                action: SurfaceAction::Interrupt {},
+            },
+        ]
+    }
+
+    fn all_responses() -> Vec<ControlResponse> {
+        let button = TouchBarButton {
+            path: path(&[0, 0]),
+            title: Some("Play".into()),
+            symbol: Some("play.fill".into()),
+            color: Some(0xFF2600),
+            is_enabled: true,
+            is_selected: true,
+        };
+        vec![
+            ControlResponse::Hello {
+                host: HostInfo {
+                    computer_name: "Studio".into(),
+                    platform: HostPlatform::Macos,
+                    features: vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TouchBar, HostFeature::TextInput, HostFeature::Unlock, HostFeature::Audio, HostFeature::Camera],
+                    controller: Some("iPad".into()),
+                    locked: Some(user()),
+                    surface_providers: Some(vec!["codex".into()]),
+                },
+            },
+            ControlResponse::PairingRequired {},
+            ControlResponse::PasswordRequired { user: user() },
+            ControlResponse::PasswordRejected {},
+            ControlResponse::EnterCode {},
+            ControlResponse::PasskeyCommit { round: Integer(3), commitment: vec![3; 32] },
+            ControlResponse::PasskeyReveal { round: Integer(3), nonce: vec![4; 32] },
+            ControlResponse::CodeRejected { reason: CodeRejection::Wrong },
+            ControlResponse::CodeRejected { reason: CodeRejection::TooSoon },
+            ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::WrongPassword },
+            ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::Denied },
+            ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::TooManyAttempts },
+            ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed },
+            ControlResponse::SessionReady {
+                display: size(1180, 2556),
+                video_codec: VideoCodec::Hevc,
+                audio_codec: AudioCodec::Opus,
+            },
+            ControlResponse::Controller { controller: Controller::You {}, shows_window: true },
+            ControlResponse::Controller { controller: Controller::Nobody {}, shows_window: false },
+            ControlResponse::Controller { controller: Controller::Other { name: "iPad".into() }, shows_window: false },
+            ControlResponse::SessionFailed { message: "No codec in common".into() },
+            ControlResponse::Display(size(100, 200)),
+            ControlResponse::Quality(StreamQuality {
+                    bitrate: Integer(1),
+                    fps: Integer(60),
+                    full_chroma: false,
+                    scale: 0.75,
+                    hdr: true,
+                    size: size(1200, 900),
+            }),
+            ControlResponse::MenuBar(MenuBar { pid: 501, app_name: None, titles: vec!["Apple".into(), "Finder".into()] }),
+            ControlResponse::Menu {
+                pid: 501,
+                index: Integer(1),
+                items: vec![MenuItem {
+                    title: "View".into(),
+                    is_enabled: true,
+                    mark: Some("✓".into()),
+                    shortcut: Some("⌥⌘N".into()),
+                    submenu: Some(vec![MenuItem { title: String::new(), is_enabled: false, mark: None, shortcut: None, submenu: None }]),
+                }],
+            },
+            ControlResponse::MenuFailed { message: "Gone".into() },
+            ControlResponse::Launcher {
+                contents: LauncherContents {
+                    windows: vec![LauncherWindow {
+                        id: 7,
+                        pid: 501,
+                        title: "Doc".into(),
+                        app_name: "Pages".into(),
+                        app_path: Some("/Applications/Pages.app".into()),
+                        width: 800.0,
+                        height: 600.5,
+                    }],
+                    dock: vec![DockApp {
+                        path: "/Applications/Mail.app".into(),
+                        name: "Mail".into(),
+                        is_running: true,
+                        badge: Some("3".into()),
+                    }],
+                    apps: vec![],
+                    notice: None,
+                },
+            },
+            ControlResponse::Launched {},
+            ControlResponse::LaunchFailed { message: "No".into() },
+            ControlResponse::AwaitingWindow { app_name: "Notes".into() },
+            ControlResponse::NoWindowOpened {},
+            ControlResponse::WindowClosed {},
+            ControlResponse::CloseFailed { message: "No".into() },
+            ControlResponse::TouchBar {
+                pid: 501,
+                items: vec![
+                    TouchBarItem::Buttons(vec![button.clone()]),
+                    TouchBarItem::Scrubber { id: path(&[0, 1]), items: vec![button] },
+                    TouchBarItem::Slider(TouchBarSlider {
+                            path: path(&[0, 2]),
+                            title: Some("Red".into()),
+                            symbol: None,
+                            value: 0.5,
+                            color: Some(0xFF383C),
+                            is_enabled: true,
+                    }),
+                ],
+            },
+            ControlResponse::TouchBarFailed { message: "No".into() },
+            ControlResponse::TextInputFocus { state: Some(TextInputState { frame: CgRect(rect()), caret: Some(CgRect(rect())) }) },
+            ControlResponse::TextInputFocus { state: None },
+            ControlResponse::TextInputMoved { state: TextInputState { frame: CgRect(rect()), caret: None } },
+            ControlResponse::ScreenLocked { user: MacUser { picture: None, ..user() } },
+            ControlResponse::ScreenUnlocked {},
+            ControlResponse::UnlockFailed { reason: UnlockFailure::WrongPassword },
+            ControlResponse::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
+            ControlResponse::CaptureWanted {
+                camera: Some(CameraWant {
+                    size: size(1280, 720),
+                    fps: 30,
+                    codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
+                }),
+            },
+            ControlResponse::CaptureWanted { camera: None },
+            ControlResponse::RequestCameraKeyframe {},
+            ControlResponse::DockMenu {
+                path: "/Applications/Safari.app".into(),
+                items: vec![MenuItem { title: "Quit".into(), is_enabled: true, mark: None, shortcut: None, submenu: None }],
+            },
+            ControlResponse::CloseButton { rect: Some(rect()) },
+            ControlResponse::CloseButton { rect: None },
+            ControlResponse::SurfaceThreads {
+                threads: vec![SurfaceThread {
+                    provider: "codex".into(),
+                    id: "thr_1".into(),
+                    title: "Fix build".into(),
+                    cwd: Some("/tmp".into()),
+                    updated_at: 1_700_000_000,
+                    status: SurfaceStatus::Running { detail: Some("cargo test".into()) },
+                    app_path: Some("/Applications/ChatGPT.app".into()),
+                }],
+            },
+            ControlResponse::SurfaceUpdate {
+                provider: "codex".into(),
+                id: "thr_1".into(),
+                cursor: 512,
+                reset: false,
+                blocks: vec![
+                    SurfaceBlock { id: "b1".into(), body: SurfaceBlockBody::Input { text: "hi".into() } },
+                    SurfaceBlock {
+                        id: "b2".into(),
+                        body: SurfaceBlockBody::Command {
+                            command: "swift test".into(),
+                            cwd: None,
+                            output: "ok".into(),
+                            exit_code: Some(0),
+                            is_running: false,
+                        },
+                    },
+                ],
+                status: SurfaceStatus::Completed { detail: None },
+            },
+            ControlResponse::SurfaceActionFailed { message: "Unavailable".into() },
+        ]
+    }
+
+    #[test]
+    fn every_request_round_trips_as_one_entry_map() {
+        for request in all_requests() {
+            let bytes = request_bytes(&request);
+            assert_eq!(bytes[0], 0xA1, "{request:?}");
+            assert_eq!(ControlRequest::decode(&bytes).unwrap(), request);
+        }
+    }
+
+    #[test]
+    fn every_response_round_trips_as_one_entry_map() {
+        for response in all_responses() {
+            let bytes = response_bytes(&response);
+            assert_eq!(bytes[0], 0xA1, "{response:?}");
+            assert_eq!(ControlResponse::decode(&bytes).unwrap(), response);
+        }
+    }
+
+    #[test]
+    fn fieldless_messages_are_an_index_and_an_empty_map() {
+        assert_eq!(ControlRequest::TakeControl {}.encode().unwrap(), [0xA1, 0x07, 0xA0]);
+        assert_eq!(ControlResponse::ScreenUnlocked {}.encode().unwrap(), [0xA1, 0x18, 0x1D, 0xA0]);
+        assert_eq!(ControlRequest::decode(&[0xA1, 0x07, 0xA0]).unwrap(), ControlRequest::TakeControl {});
+    }
+
+    #[test]
+    fn fields_are_keyed_by_declaration_order() {
+        let resize = ControlRequest::ResizeDisplay(size(1180, 2556));
+        assert_eq!(
+            resize.encode().unwrap(),
+            [0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC]
+        );
+    }
+
+    #[test]
+    fn controller_cases_are_indexed_you_other_nobody() {
+        let you = ControlResponse::Controller { controller: Controller::You {}, shows_window: true };
+        assert_eq!(you.encode().unwrap(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x00, 0xA0, 0x01, 0xF5]);
+        let nobody = ControlResponse::Controller { controller: Controller::Nobody {}, shows_window: false };
+        assert_eq!(nobody.encode().unwrap(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x02, 0xA0, 0x01, 0xF4]);
+        let other = ControlResponse::Controller { controller: Controller::Other { name: "iPad".into() }, shows_window: false };
+        assert_eq!(other.encode().unwrap(), [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x64, 0x69, 0x50, 0x61, 0x64, 0x01, 0xF4]);
+    }
+
+    #[test]
+    fn byte_fields_are_byte_strings() {
+        let commit = ControlRequest::PasskeyCommit { round: Integer(1), commitment: vec![0xFB, 0xFF] };
+        assert_eq!(commit.encode().unwrap(), [0xA1, 0x01, 0xA2, 0x00, 0x01, 0x01, 0x42, 0xFB, 0xFF]);
+    }
+
+    #[test]
+    fn absent_fields_are_left_out_and_null_is_refused() {
+        let focus = ControlResponse::TextInputFocus { state: None };
+        assert_eq!(focus.encode().unwrap(), [0xA1, 0x18, 0x1A, 0xA0]);
+        assert_eq!(ControlResponse::decode(&[0xA1, 0x18, 0x1A, 0xA0]).unwrap(), focus);
+        assert!(ControlResponse::decode(&[0xA1, 0x18, 0x1A, 0xA1, 0x00, 0xF6]).is_err());
+    }
+
+    #[test]
+    fn integers_do_not_stand_in_for_floats() {
+        let moved = ControlResponse::TextInputMoved {
+            state: TextInputState { frame: CgRect(WireRect { x: 1.0, y: 2.0, width: 3.0, height: 4.0 }), caret: None },
+        };
+        assert_eq!(ControlResponse::decode(&moved.encode().unwrap()).unwrap(), moved);
+        let integral = [0xA1, 0x18, 0x1B, 0xA1, 0x00, 0xA1, 0x00, 0xA4, 0x00, 0x01, 0x01, 0x02, 0x02, 0x03, 0x03, 0x04];
+        assert!(ControlResponse::decode(&integral).is_err());
+        assert!(ControlResponse::decode(&[0xA1, 0x18, 0x1B, 0xA1, 0x00, 0xA1, 0x00]).is_err());
+    }
+
+    #[test]
+    fn unknown_fields_and_messages_are_errors() {
+        assert!(ControlRequest::decode(&[0xA1, 0x07, 0xA1, 0x00, 0x01]).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x18, 0x63, 0xA0]).is_err());
+        assert!(ControlResponse::decode(&[0xA1, 0x18, 0x1A, 0xA1, 0x05, 0xF6]).is_err());
+    }
+
+    #[test]
+    fn unnamed_fields_are_keyed_from_zero() {
+        assert_eq!(ControlRequest::Text("a".into()).encode().unwrap(), [0xA1, 0x0C, 0xA1, 0x00, 0x61, b'a']);
+        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA1, 0x01, 0x61, b'a']).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA2, 0x00, 0x61, b'a', 0x01, 0x61, b'b']).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA0]).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0x61, b'a']).is_err());
+    }
+
+    #[test]
+    fn exactly_one_entry() {
+        assert!(ControlRequest::decode(&[0xA2, 0x07, 0xA0, 0x08, 0xA0]).is_err());
+        assert!(ControlRequest::decode(&[0xA0]).is_err());
+    }
+
+    #[test]
+    fn missing_fields_and_wrong_types_are_errors() {
+        assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA1, 0x00, 0x19, 0x04, 0x9C]).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0xF9, 0x3C, 0x00, 0x01, 0x19, 0x09, 0xFC]).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0xF6, 0x01, 0x19, 0x09, 0xFC]).is_err());
+    }
+
+}
