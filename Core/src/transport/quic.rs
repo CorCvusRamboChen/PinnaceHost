@@ -61,11 +61,6 @@ impl Drop for EphemeralEndpoint {
     }
 }
 
-/// Connects to a host over QUIC only.
-pub async fn connect_quic(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
-    handshake(address, config).await?.finish().await
-}
-
 /// A QUIC connection whose handshake finished, before the control stream is opened.
 pub(super) struct Handshake {
     endpoint: quinn::Endpoint,

@@ -28,7 +28,7 @@ cargo clippy --all-targets
 ```
 
 - Unit tests live beside each module.
-- `tests/loopback.rs` runs both carriers over loopback sockets with real TLS and pinned keys.
+- `src/transport/tests.rs` runs both carriers over loopback sockets with real TLS and pinned keys.
 - `tests/vectors.rs` checks frames and device keys against the shared vectors in `../Protocol/vectors/v1.json`; the
   Swift tests check the rest of the file. The file is required: the test fails if it is missing.
 

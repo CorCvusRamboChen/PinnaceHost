@@ -54,22 +54,9 @@ struct QueueReceivers {
     bulk: mpsc::Receiver<Frame>,
 }
 
-/// Connects to a host over TCP.
-pub async fn connect_tcp(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
-    tcp_handshake(address, config).await?.finish().await
-}
-
-/// Connects to a host over `io`, any byte stream to it (a tunnel's, for example).
-pub async fn connect_stream<S>(io: S, address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    tls_handshake(io, address, config).await?.finish().await
-}
-
 /// Takes a client in over `io`, any byte stream from it, which came from `address`. How long the handshake may take is
 /// the caller's to limit (`HANDSHAKE_TIMEOUT`, as a `Listener` does).
-pub async fn accept_stream<S>(io: S, address: SocketAddr, config: Arc<rustls::ServerConfig>) -> Result<Connection, Error>
+pub(super) async fn accept_stream<S>(io: S, address: SocketAddr, config: Arc<rustls::ServerConfig>) -> Result<Connection, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -106,7 +93,7 @@ pub(super) async fn tcp_handshake(
     tls_handshake(tcp, address, config).await
 }
 
-async fn tls_handshake<S>(io: S, address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Handshake<S>, Error>
+pub(super) async fn tls_handshake<S>(io: S, address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Handshake<S>, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {

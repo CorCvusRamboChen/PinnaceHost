@@ -1,16 +1,35 @@
 //! Both carriers over loopback sockets, with real TLS 1.3 and pinned keys.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pinnace_core::identity::Identity;
-use pinnace_core::tls::{AcceptedKeys, client_config, server_config};
-use pinnace_core::transport::{
-    Carrier, Connection, Error, Listener, PathKind, accept_stream, connect, connect_quic, connect_stream, connect_tcp,
-};
-use pinnace_core::wire::{self, BOTTLE, Channel, Frame, MAX_ADMISSION_CONTROL, Peer, SESSION_PING_AFTER, VIDEO_PART};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
+
+use super::stream::accept_stream;
+use super::{Carrier, Connection, Error, Listener, PathKind, connect, quic, stream};
+use crate::identity::Identity;
+use crate::tls::{AcceptedKeys, client_config, server_config};
+use crate::wire::{self, BOTTLE, Channel, Frame, MAX_ADMISSION_CONTROL, Peer, SESSION_PING_AFTER, VIDEO_PART};
+
+/// Connects to a host over QUIC only.
+async fn connect_quic(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
+    quic::handshake(address, config).await?.finish().await
+}
+
+/// Connects to a host over TCP only.
+async fn connect_tcp(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
+    stream::tcp_handshake(address, config).await?.finish().await
+}
+
+/// Connects to a host over `io`, any byte stream to it.
+async fn connect_stream<S>(io: S, address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    stream::tls_handshake(io, address, config).await?.finish().await
+}
 
 fn loopback() -> SocketAddr {
     "127.0.0.1:0".parse().unwrap()
@@ -99,8 +118,8 @@ async fn stream_carrier_pins_both_keys_and_exchanges_frames() {
     assert_eq!((accepted.path_kind(), accepted.rtt()), (PathKind::Direct, None));
     assert_eq!(accepted.peer_key(), client.key());
     assert_eq!(connected.peer_key(), host.key());
-    assert_eq!(accepted.peer(), Peer::Client);
-    assert_eq!(connected.peer(), Peer::Host);
+    assert_eq!(accepted.link.peer, Peer::Client);
+    assert_eq!(connected.link.peer, Peer::Host);
 
     let bottle = connected.recv().await.unwrap();
     assert_eq!(bottle.channel, Channel::Bottle);
@@ -252,7 +271,7 @@ async fn quic_carrier_moves_control_video_audio_and_pointer_events() {
     assert_eq!(accepted.carrier(), Carrier::Quic);
     assert_eq!((accepted.path_kind(), connected.path_kind()), (PathKind::Direct, PathKind::Direct));
     assert!(connected.rtt().is_some());
-    assert_eq!((accepted.peer(), connected.peer()), (Peer::Client, Peer::Host));
+    assert_eq!((accepted.link.peer, connected.link.peer), (Peer::Client, Peer::Host));
 
     let pointer = Frame::new(Channel::Input, pointer(0.5, 0.25, 0)).unwrap();
     // The client's video is its camera's.
@@ -341,4 +360,20 @@ async fn connect_falls_back_to_the_stream_carrier_when_only_tcp_answers() {
     assert_eq!(connected.carrier(), Carrier::Stream);
     assert_eq!(connected.address(), address);
     assert_eq!(accepted.unwrap().peer_key(), client.key());
+}
+
+#[tokio::test]
+async fn stream_carrier_negotiates_x25519_mlkem768_end_to_end() {
+    let host_id = Identity::generate().unwrap();
+    let client_id = Identity::generate().unwrap();
+    let server_cfg = Arc::new(server_config(&host_id, AcceptedKeys::Any).unwrap());
+    let client_cfg = client_config(&client_id, AcceptedKeys::only([host_id.key()])).unwrap();
+    assert!(Arc::ptr_eq(&client_cfg, &client_config(&client_id, AcceptedKeys::only([host_id.key()])).unwrap()));
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 5988));
+    let (c_io, s_io) = tokio::io::duplex(64 * 1024);
+
+    let (c_res, s_res) = tokio::join!(connect_stream(c_io, addr, client_cfg), accept_stream(s_io, addr, server_cfg));
+    // Both ends offer only X25519MLKEM768, so a handshake that finishes negotiated it.
+    c_res.unwrap();
+    s_res.unwrap();
 }

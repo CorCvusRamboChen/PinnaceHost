@@ -414,30 +414,6 @@ mod tests {
         assert_eq!(client_classic_ss.secret_bytes(), server_classic.secret.secret_bytes());
     }
 
-    #[tokio::test]
-    async fn stream_carrier_negotiates_x25519_mlkem768_end_to_end() {
-        use std::net::{Ipv4Addr, SocketAddr};
-
-        let host_id = Identity::generate().unwrap();
-        let client_id = Identity::generate().unwrap();
-        let server_cfg = Arc::new(server_config(&host_id, AcceptedKeys::Any).unwrap());
-        let client_cfg = client_config(&client_id, AcceptedKeys::only([host_id.key()])).unwrap();
-        assert!(Arc::ptr_eq(
-            &client_cfg,
-            &client_config(&client_id, AcceptedKeys::only([host_id.key()])).unwrap()
-        ));
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 5988));
-        let (c_io, s_io) = tokio::io::duplex(64 * 1024);
-
-        let (c_res, s_res) = tokio::join!(
-            crate::transport::connect_stream(c_io, addr, client_cfg),
-            crate::transport::accept_stream(s_io, addr, server_cfg),
-        );
-        // Both ends offer only X25519MLKEM768, so a handshake that finishes negotiated it.
-        c_res.unwrap();
-        s_res.unwrap();
-    }
-
     #[test]
     fn alpn_check() {
         assert!(check_alpn(Some(b"pinnace/1")).is_ok());

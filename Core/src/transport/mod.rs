@@ -5,6 +5,8 @@
 mod ice;
 mod quic;
 mod stream;
+#[cfg(test)]
+mod tests;
 
 use std::io::{self, IoSlice, IoSliceMut};
 use std::net::{IpAddr, SocketAddr};
@@ -29,8 +31,6 @@ use crate::wire::{
 
 pub use ice::{IceAgent, IceServer, Mapping, connect_cached};
 pub(crate) use ice::{binding_request, binding_response};
-pub use quic::connect_quic;
-pub use stream::{accept_stream, connect_stream, connect_tcp};
 
 pub const PORT: u16 = 5988;
 /// How long a client waits for QUIC before it settles for the stream carrier.
@@ -188,11 +188,6 @@ impl Connection {
     /// The address the peer's packets came from. Its port is the one the carrier used, not one that listens.
     pub fn address(&self) -> SocketAddr {
         self.address
-    }
-
-    /// Which end the peer is: a `Listener`'s connections hear from clients, a `connect`'s from a host.
-    pub fn peer(&self) -> Peer {
-        self.link.peer
     }
 
     /// A handle other tasks can send with while this one receives.
