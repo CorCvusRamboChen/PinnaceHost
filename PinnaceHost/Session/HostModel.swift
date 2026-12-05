@@ -255,7 +255,7 @@ final class HostModel {
 
   private func announceController() {
     viewers.keys.forEach { id in
-      relayServer?.send(.controller(controller(seenBy: id), showsWindow: windows.showsWindow), to: id)
+      relayServer?.send(.controller(controller: controller(seenBy: id), showsWindow: windows.showsWindow), to: id)
     }
   }
 

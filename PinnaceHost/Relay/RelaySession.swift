@@ -549,10 +549,10 @@ nonisolated final class RelaySession: @unchecked Sendable {
     guard let key = peerKey else { return }
     sessionStarted = true
     // What the decoders here play: HEVC video and AAC-ELD sound, the only codecs this Mac encodes.
-    guard options.videoCodecs.contains(.hevc), options.audioCodecs.contains(.aacELD) else {
+    guard options.videoCodecs.contains(.hevc), options.audioCodecs.contains(.aacEld) else {
       return sendControl(.sessionFailed(message: "这台设备不能解码 HEVC 视频和 AAC-ELD 声音"), closesAfter: true)
     }
-    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFPS ?? 60) fps, 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
+    log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFps ?? 60) fps, 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
     Task { [weak self, onBeginSession] in
       do {
         let start = try await onBeginSession(options, role, key)
@@ -567,8 +567,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
     guard !stopped else { return }
     connection.enterSession()
     sessionReady = true
-    sendControl(.sessionReady(display: start.display, videoCodec: .hevc, audioCodec: .aacELD))
-    sendControl(.controller(start.controller, showsWindow: start.showsWindow))
+    sendControl(.sessionReady(display: start.display, videoCodec: .hevc, audioCodec: .aacEld))
+    sendControl(.controller(controller: start.controller, showsWindow: start.showsWindow))
     if start.controller == .you, let closeButton = start.closeButton {
       sendControl(.closeButton(rect: closeButton))
     }
@@ -587,7 +587,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       menuBarHeight: start.menuBarHeight,
       areaSize: start.areaSize,
       maxBitrate: options.maxBitrate,
-      maxFrameRate: options.maxFPS ?? 60,
+      maxFrameRate: options.maxFps ?? 60,
       fitsContent: options.fitsContent,
       fullChromaAllowed: options.fullChroma,
       highDynamicRange: options.hdr && start.highDynamicRange,
