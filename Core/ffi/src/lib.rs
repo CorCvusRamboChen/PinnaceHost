@@ -595,7 +595,6 @@ pub struct TailnetStatus {
     pub connected: bool,
     pub account: String,
     pub ipv4: String,
-    pub preferred_derp: u16,
     pub peer_count: u32,
     pub error: String,
 }
@@ -605,9 +604,7 @@ pub struct TailnetPeer {
     pub ip: String,
     pub name: String,
     pub os: String,
-    pub online: bool,
     pub same_user: bool,
-    pub is_pinnace: bool,
 }
 
 /// Generates a persistent 32-byte hex `MachineKey` stored once per device in Keychain across Tailscale sign-outs.
@@ -633,12 +630,7 @@ impl TailnetLogin {
         hostname: String,
         machine_key: String,
     ) -> Result<Arc<Self>, PinnaceError> {
-        let session = on_runtime(LoginSession::start(
-            control_url.as_deref(),
-            &hostname,
-            Some(machine_key.as_str()),
-        ))
-        .await?;
+        let session = on_runtime(LoginSession::start(control_url.as_deref(), &hostname, &machine_key)).await?;
         let auth_url = session.auth_url().to_owned();
         let (cancelled, _) = watch::channel(false);
         Ok(Arc::new(TailnetLogin {
@@ -682,14 +674,9 @@ pub async fn tailnet_login_with_auth_key(
     auth_key: String,
     machine_key: String,
 ) -> Result<String, PinnaceError> {
-    on_runtime(tailnet::login_with_auth_key(
-        control_url.as_deref(),
-        &hostname,
-        &auth_key,
-        Some(machine_key.as_str()),
-    ))
-    .await
-    .map_err(Into::into)
+    on_runtime(tailnet::login_with_auth_key(control_url.as_deref(), &hostname, &auth_key, &machine_key))
+        .await
+        .map_err(Into::into)
 }
 
 /// Embedded userspace Tailnet node: connects to control + DERP + Disco + WireGuard without occupying the system VPN.

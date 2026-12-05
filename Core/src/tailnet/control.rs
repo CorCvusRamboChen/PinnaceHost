@@ -337,7 +337,6 @@ pub struct NetMapSnapshot {
     pub ipv4: Option<Ipv4Addr>,
     pub ipv6: Option<Ipv6Addr>,
     pub home_derp: u16,
-    pub expired: bool,
     pub derp_map: DerpMap,
     pub peers: BTreeMap<i64, PeerInfo>,
     pub packet_filter: Vec<WireFilterRule>,
@@ -366,7 +365,6 @@ impl NetMapSnapshot {
         }
         if let Some(self_node) = resp.node {
             self.self_user_id = self_node.user;
-            self.expired = self_node.expired;
             let (v4, v6) = parse_node_ips(&self_node.addresses);
             if v4.is_some() {
                 self.ipv4 = v4;

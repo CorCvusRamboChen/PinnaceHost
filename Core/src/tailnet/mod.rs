@@ -101,7 +101,6 @@ pub struct TailnetStatus {
     pub connected: bool,
     pub account: String,
     pub ipv4: String,
-    pub preferred_derp: u16,
     pub peer_count: u32,
     pub error: String,
 }
@@ -111,9 +110,7 @@ pub struct TailnetPeer {
     pub ip: String,
     pub name: String,
     pub os: String,
-    pub online: bool,
     pub same_user: bool,
-    pub is_pinnace: bool,
 }
 
 /// Interactive browser OAuth registration handle: gives `auth_url` right away, then `wait_authorized` blocks on H2
@@ -130,7 +127,7 @@ impl LoginSession {
     pub async fn start(
         control_url: Option<&str>,
         hostname: &str,
-        machine_key_hex: Option<&str>,
+        machine_key_hex: &str,
     ) -> Result<Self, Error> {
         let mut state = TailnetState::new(control_url, hostname, machine_key_hex);
         let machine_key = state.machine_key()?;
@@ -240,7 +237,7 @@ pub async fn login_with_auth_key(
     control_url: Option<&str>,
     hostname: &str,
     auth_key: &str,
-    machine_key_hex: Option<&str>,
+    machine_key_hex: &str,
 ) -> Result<String, Error> {
     let mut state = TailnetState::new(control_url, hostname, machine_key_hex);
     let machine_key = state.machine_key()?;
@@ -479,7 +476,6 @@ impl TailnetNode {
             connected: false,
             account: persisted.account_display(),
             ipv4: persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
-            preferred_derp: 0,
             peer_count: 0,
             error: String::new(),
         };
@@ -979,7 +975,6 @@ impl TailnetNode {
             connected: true,
             account: st.persisted.account_display(),
             ipv4: st.persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
-            preferred_derp: st.preferred_derp,
             peer_count: st.peers.len() as u32,
             error: String::new(),
         };
@@ -1707,7 +1702,7 @@ async fn recv_optional(sock: &Option<Arc<UdpSocket>>, buf: &mut [u8]) -> io::Res
 }
 
 fn peers_from_overlay(st: &OverlayState) -> Vec<TailnetPeer> {
-    let mut list: Vec<TailnetPeer> = st
+    let mut list: Vec<(bool, TailnetPeer)> = st
         .peers
         .values()
         .filter(|slot| {
@@ -1723,25 +1718,14 @@ fn peers_from_overlay(st: &OverlayState) -> Vec<TailnetPeer> {
                 slot.info.name.as_str()
             };
             let name = raw.strip_suffix("-pinnace").unwrap_or(raw).to_owned();
-            Some(TailnetPeer {
-                ip,
-                name,
-                os: slot.info.os.clone(),
-                online: true,
-                same_user: st.self_user_id != 0 && slot.info.user_id == st.self_user_id,
-                is_pinnace: is_pinnace_peer(&slot.info),
-            })
+            let same_user = st.self_user_id != 0 && slot.info.user_id == st.self_user_id;
+            Some((is_pinnace_peer(&slot.info), TailnetPeer { ip, name, os: slot.info.os.clone(), same_user }))
         })
         .collect();
-    list.sort_by(|a, b| {
-        (!a.is_pinnace, !a.same_user, !a.os.eq_ignore_ascii_case("macos"), &a.ip).cmp(&(
-            !b.is_pinnace,
-            !b.same_user,
-            !b.os.eq_ignore_ascii_case("macos"),
-            &b.ip,
-        ))
+    list.sort_by_cached_key(|(pinnace, peer)| {
+        (!pinnace, !peer.same_user, !peer.os.eq_ignore_ascii_case("macos"), peer.ip.clone())
     });
-    list
+    list.into_iter().map(|(_, peer)| peer).collect()
 }
 
 fn is_pinnace_peer(info: &PeerInfo) -> bool {
@@ -1978,9 +1962,9 @@ mod tests {
 
     #[tokio::test]
     async fn quic_session_runs_over_tailnet_derp_and_wireguard_and_reuses_client_endpoint() {
-        let mut mac_state = TailnetState::new(None, "mac-host", None);
+        let mut mac_state = TailnetState::new(None, "mac-host", "");
         mac_state.ipv4 = Some(Ipv4Addr::new(100, 64, 0, 10));
-        let mut phone_state = TailnetState::new(None, "iphone-client", None);
+        let mut phone_state = TailnetState::new(None, "iphone-client", "");
         phone_state.ipv4 = Some(Ipv4Addr::new(100, 64, 0, 20));
 
         let mac_node = synthetic_node(&mac_state.to_json().unwrap());
@@ -2045,9 +2029,7 @@ mod tests {
                 ip: "100.64.0.10".into(),
                 name: "mac-host".into(),
                 os: "macOS".into(),
-                online: true,
                 same_user: true,
-                is_pinnace: true,
             }]
         );
         assert!(phone_node.has_peer_ip("100.64.0.10"));
@@ -2196,7 +2178,7 @@ mod tests {
             }
         });
 
-        let state = TailnetState::new(None, "test-iphone", None);
+        let state = TailnetState::new(None, "test-iphone", "");
         let node_pub = state.node_key().unwrap().public_bytes();
         let control = ControlSession::from_h2_io("control.test".into(), client_io).await.unwrap();
         let session = LoginSession {
@@ -2266,9 +2248,9 @@ mod tests {
             node
         }
 
-        let mut mac_state = TailnetState::new(None, "mac-host", None);
+        let mut mac_state = TailnetState::new(None, "mac-host", "");
         mac_state.ipv4 = Some(Ipv4Addr::new(100, 64, 0, 10));
-        let mut phone_state = TailnetState::new(None, "iphone-client", None);
+        let mut phone_state = TailnetState::new(None, "iphone-client", "");
         phone_state.ipv4 = Some(Ipv4Addr::new(100, 64, 0, 20));
 
         let mac_node = synthetic_udp_node(&mac_state.to_json().unwrap()).await;

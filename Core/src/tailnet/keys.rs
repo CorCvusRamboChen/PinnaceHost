@@ -416,19 +416,17 @@ pub struct TailnetState {
 }
 
 impl TailnetState {
-    /// Creates fresh per-session `NodeKey` and `NLKey` bound to a persistent per-device `MachineKey`.
-    pub fn new(control_url: Option<&str>, hostname: &str, machine_key_hex: Option<&str>) -> Self {
+    /// Creates fresh per-session `NodeKey` and `NLKey` bound to the persistent per-device `MachineKey` in
+    /// `machine_key_hex`, or to a new one when that is empty or not a key.
+    pub fn new(control_url: Option<&str>, hostname: &str, machine_key_hex: &str) -> Self {
         let control_url = control_url
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_CONTROL_URL)
             .trim_end_matches('/')
             .to_owned();
-        let machine = machine_key_hex
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|s| decode_hex_32(s, "machine_key").ok())
-            .map_or_else(PrivateKey::generate, PrivateKey::from_bytes);
+        let machine = decode_hex_32(machine_key_hex.trim(), "machine_key")
+            .map_or_else(|_| PrivateKey::generate(), PrivateKey::from_bytes);
         let node = PrivateKey::generate();
         let log_id = hash_blake2s(&[b"pinnace-tailnet-log-id", &machine.public_bytes()]);
 
@@ -541,12 +539,12 @@ mod tests {
     #[test]
     fn state_json_roundtrip_and_relogin_reuses_machine_identity() {
         let mk = generate_machine_key();
-        let first = TailnetState::new(None, "Outtime's MacBook Pro.local", Some(&mk));
+        let first = TailnetState::new(None, "Outtime's MacBook Pro.local", &mk);
         assert_eq!(first.hostname, "outtimes-macbook-pro-pinnace");
         assert_eq!(pinnace_hostname("outtimes-macbook-pro-pinnace"), "outtimes-macbook-pro-pinnace");
         let first_node_pub = first.node_key().unwrap().public_bytes();
 
-        let relogin = TailnetState::new(None, "Outtime's MacBook Pro", Some(&mk));
+        let relogin = TailnetState::new(None, "Outtime's MacBook Pro", &mk);
         assert_eq!(relogin.machine_key_hex, mk);
         assert_eq!(relogin.backend_log_id, first.backend_log_id);
         assert_ne!(relogin.node_key().unwrap().public_bytes(), first_node_pub);
