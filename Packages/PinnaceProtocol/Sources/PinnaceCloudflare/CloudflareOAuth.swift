@@ -9,8 +9,8 @@ import Foundation
 public struct CloudflareOAuth: Sendable {
   public struct Permission: Sendable {
     public let symbol: String
-    public let title: String
-    public let detail: String
+    public let title: LocalizedStringResource
+    public let detail: LocalizedStringResource
   }
 
   /// Unified OAuth scopes shared by Host and Client: account discovery & usage analytics, D1 signaling, Realtime TURN,
@@ -20,31 +20,32 @@ public struct CloudflareOAuth: Sendable {
     "offline_access",
   ]
 
+  /// What the scopes let Pinnace do, for the person to read before signing in.
   public static let permissions: [Permission] = [
     Permission(
       symbol: "cylinder.split.1x2",
-      title: "D1 数据库读写",
-      detail: "创建独立的数据库，用于在设备间交换通信地址以建立连接。"
+      title: .Cloudflare.permissionD1Title,
+      detail: .Cloudflare.permissionD1Detail
     ),
     Permission(
       symbol: "arrow.triangle.branch",
-      title: "Realtime",
-      detail: "生成 TURN 服务密钥，在 P2P 失败时用于端到端加密中转。"
+      title: .Cloudflare.permissionRealtimeTitle,
+      detail: .Cloudflare.permissionRealtimeDetail
     ),
     Permission(
       symbol: "chart.bar",
-      title: "账号信息及账单",
-      detail: "识别所属账号并获取当前 D1 读写与 TURN 用量。"
+      title: .Cloudflare.permissionAccountTitle,
+      detail: .Cloudflare.permissionAccountDetail
     ),
     Permission(
       symbol: "arrow.clockwise.circle",
-      title: "保持登录状态",
-      detail: "自动续期访问凭证，避免每小时重新授权。"
+      title: .Cloudflare.permissionOfflineTitle,
+      detail: .Cloudflare.permissionOfflineDetail
     ),
   ]
 
-  public static let freeTierSummary =
-    "Cloudflare 提供了充足的免费额度：D1 数据库每天享 500 万次读 / 10 万次写免费额度；TURN 中转服务每月前 1000 GB 流量免费，超额按 $0.05/GB 计费。您无需绑卡即可使用。"
+  /// What Cloudflare's free plan includes of what Pinnace uses.
+  public static let freeTierSummary: LocalizedStringResource = .Cloudflare.freeTierSummary
 
   public let clientID: String
   public let scopes: [String]
@@ -89,9 +90,9 @@ public struct CloudflareOAuth: Sendable {
     let state = Self.randomString()
     let query = try await callback(authorizeURL(redirect: redirect, challenge: Self.challenge(for: verifier), state: state), state)
     // Checked before the error too: a redirect with another state didn't come from this request.
-    guard query["state"] == state else { throw CloudflareError.denied("Cloudflare 的回应不属于这次登录") }
+    guard query["state"] == state else { throw CloudflareError.malformed("The redirect's state isn't this sign-in's") }
     if let error = query["error"] { throw CloudflareError.denied(query["error_description"] ?? error) }
-    guard let code = query["code"] else { throw CloudflareError.denied("Cloudflare 没有给授权码") }
+    guard let code = query["code"] else { throw CloudflareError.malformed("The redirect has no authorization code") }
     return try await requestTokens([
       "grant_type": "authorization_code", "code": code, "redirect_uri": redirect.absoluteString,
       "code_verifier": verifier, "client_id": clientID,
@@ -184,21 +185,37 @@ public struct CloudflareTokens: Codable, Sendable {
   public let expiry: Date
 }
 
-public enum CloudflareError: LocalizedError {
-  /// Cloudflare refused a sign-in or a request, with its reason.
+public enum CloudflareError: LocalizedError, CustomStringConvertible {
+  /// Cloudflare refused a sign-in or a request, in its own words.
   case denied(String)
+  /// Cloudflare's reply wasn't one Pinnace can read; `detail` says how, in English.
+  case malformed(String)
   case noRefreshToken
   /// The sign-in can't be refreshed any more, as once it was revoked: the person has to sign in again.
   case signInExpired(String)
   /// The person's account has none of what Pinnace needs.
   case noAccount
 
-  public var errorDescription: String? {
+  /// What went wrong, for the person; Cloudflare's own words and the details go into it as they are.
+  public var message: LocalizedStringResource {
     switch self {
-    case .denied(let reason): reason
-    case .noRefreshToken: "Cloudflare 没有给刷新令牌：OAuth 客户端需要允许 refresh_token 授权方式和 offline_access 权限"
-    case .signInExpired(let reason): "Cloudflare 登录已失效，需要重新开启远程连接（\(reason)）"
-    case .noAccount: "这个 Cloudflare 登录看不到任何账号"
+    case .denied(let reason): .Cloudflare.errorDenied(reason: reason)
+    case .malformed(let detail): .Cloudflare.errorMalformed(detail: detail)
+    case .noRefreshToken: .Cloudflare.errorNoRefreshToken
+    case .signInExpired(let reason): .Cloudflare.errorSignInExpired(reason: reason)
+    case .noAccount: .Cloudflare.errorNoAccount
+    }
+  }
+
+  public var errorDescription: String? { String(localized: message) }
+
+  public var description: String {
+    switch self {
+    case .denied(let reason): "Cloudflare refused: \(reason)"
+    case .malformed(let detail): "Unexpected reply from Cloudflare: \(detail)"
+    case .noRefreshToken: "Cloudflare gave no refresh token"
+    case .signInExpired(let reason): "The Cloudflare sign-in expired: \(reason)"
+    case .noAccount: "The Cloudflare sign-in sees no account"
     }
   }
 }

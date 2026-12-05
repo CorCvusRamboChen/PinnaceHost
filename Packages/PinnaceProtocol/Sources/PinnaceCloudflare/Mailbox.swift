@@ -53,7 +53,7 @@ public struct Mailbox: Codable, Sendable {
     }
     do {
       try await insert()
-    } catch let error as CloudflareError where error.localizedDescription.localizedCaseInsensitiveContains("no such table") {
+    } catch CloudflareError.denied(let reason) where reason.localizedCaseInsensitiveContains("no such table") {
       let _: [NoRow] = try await api.query(Self.schema, in: database, of: account)
       try await insert()
     }

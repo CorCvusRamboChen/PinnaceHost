@@ -82,10 +82,16 @@ final class LoopbackRedirect: Sendable {
 
   private static func page(query: [String: String]?) -> Data {
     let signedIn = query?["code"] != nil
-    let title = signedIn ? "已登录 Cloudflare" : "未完成 Cloudflare 登录"
-    let detail = signedIn
-      ? "Pinnace 正在自动完成远程配置，你现在可以关闭此标签页了。"
-      : "授权已取消或未完成，请关闭此页面并回到 Pinnace 重新尝试。"
+    // Shown in the person's browser, in the language Pinnace speaks to them in.
+    let language = Bundle.module.preferredLocalizations.first ?? "en"
+    let titleText: LocalizedStringResource = signedIn
+      ? .Cloudflare.redirectSignedInTitle
+      : .Cloudflare.redirectNotSignedInTitle
+    let detailText: LocalizedStringResource = signedIn
+      ? .Cloudflare.redirectSignedInDetail
+      : .Cloudflare.redirectNotSignedInDetail
+    let title = escapeHTML(String(localized: titleText))
+    let detail = escapeHTML(String(localized: detailText))
     let reason = signedIn ? nil : (query?["error_description"] ?? query?["error"]).map(escapeHTML)
     let reasonHTML = reason.map { "<p class=\"reason\">\($0)</p>" } ?? ""
     let statusClass = signedIn ? "ok" : "warn"
@@ -95,7 +101,7 @@ final class LoopbackRedirect: Sendable {
 
     let body = """
       <!doctype html>
-      <html lang="zh-Hans">
+      <html lang="\(escapeHTML(language))">
       <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -138,7 +144,7 @@ final class LoopbackRedirect: Sendable {
         display:grid;
         place-items:center;
         padding:24px;
-        font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
+        font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",sans-serif;
         -webkit-font-smoothing:antialiased;
         background:var(--sky),var(--bg);
         color:var(--fg);

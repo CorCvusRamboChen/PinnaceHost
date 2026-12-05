@@ -57,7 +57,12 @@ struct CloudflareOAuthTests {
         return callback.url!
       }
     }
-    #expect(error?.localizedDescription == "The resource owner denied the request")
+    guard case .denied(let reason)? = error else {
+      return Issue.record("Expected a denial, got \(String(describing: error))")
+    }
+    #expect(reason == "The resource owner denied the request")
+    // Cloudflare's own words go into the sentence the person reads, whatever its language.
+    #expect(String(localized: CloudflareError.denied(reason).message).contains(reason))
   }
 
   /// The authorize URL a sign-in showed, kept across the closure's isolation.
@@ -145,7 +150,9 @@ struct LoopbackRedirectTests {
       URLQueryItem(name: "code", value: "c"), URLQueryItem(name: "state", value: "s"),
     ]))
     #expect(try await query == ["code": "c", "state": "s"])
-    #expect(String(decoding: data, as: UTF8.self).contains("已登录"))
+    let page = String(decoding: data, as: UTF8.self)
+    #expect(page.contains("<html lang=\""))
+    #expect(page.contains("status-dot ok"))
   }
 }
 

@@ -75,9 +75,9 @@ public struct CloudflareAPI: Sendable {
   static func graphQLData<Result: Decodable>(of data: Data) throws -> Result {
     let reply = try? JSONDecoder().decode(GraphQLReply<Result>.self, from: data)
     if let errors = reply?.errors, !errors.isEmpty {
-      throw CloudflareError.denied(errors.map(\.message).joined(separator: "；"))
+      throw CloudflareError.denied(errors.map(\.message).joined(separator: "; "))
     }
-    guard let result = reply?.data else { throw CloudflareError.denied(String(decoding: data.prefix(500), as: UTF8.self)) }
+    guard let result = reply?.data else { throw CloudflareError.malformed(String(decoding: data.prefix(500), as: UTF8.self)) }
     return result
   }
 
@@ -151,16 +151,16 @@ public struct CloudflareAPI: Sendable {
   /// The result in a reply's envelope, or the errors Cloudflare gave instead.
   static func result<Result: Decodable>(of data: Data) throws -> Result? {
     guard let envelope = try? JSONDecoder().decode(Envelope<Result>.self, from: data) else {
-      throw CloudflareError.denied(String(decoding: data.prefix(500), as: UTF8.self))
+      throw CloudflareError.malformed(String(decoding: data.prefix(500), as: UTF8.self))
     }
     guard envelope.success else {
-      throw CloudflareError.denied(envelope.errors.map { "\($0.message)（\($0.code)）" }.joined(separator: "；"))
+      throw CloudflareError.denied(envelope.errors.map { "\($0.message) (\($0.code))" }.joined(separator: "; "))
     }
     return envelope.result
   }
 
   private static func required<Result>(_ result: Result?) throws -> Result {
-    guard let result else { throw CloudflareError.denied("Cloudflare 的回复里没有结果") }
+    guard let result else { throw CloudflareError.malformed("The reply has no result") }
     return result
   }
 }

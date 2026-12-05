@@ -34,7 +34,7 @@ public struct RemoteAccount: Codable, Sendable {
       try await api.deleteTurnKey(key.uid, in: account)
     }
     let key = try await api.createTurnKey(named: name, in: account)
-    guard let secret = key.secret else { throw CloudflareError.denied("Cloudflare 没有给 TURN 密钥的 secret") }
+    guard let secret = key.secret else { throw CloudflareError.malformed("The new TURN key has no secret") }
     return RemoteAccount(account: account, database: mailbox, turnKey: TurnKey(uid: key.uid, name: key.name, secret: secret))
   }
 

@@ -58,28 +58,28 @@ import Testing
     .controller(controller: .you, showsWindow: true),
     .controller(controller: .other(name: "Ann 的 iPhone"), showsWindow: false),
     .controller(controller: .nobody, showsWindow: false),
-    .sessionFailed(message: "需要录屏权限"),
+    .sessionFailed(failure: .screenRecording),
     .display(DisplaySize(width: 2622, height: 1200)),
     .quality(StreamQuality(bitrate: 16_000_000, fps: 60, fullChroma: true, scale: 1, hdr: true, size: DisplaySize(width: 1600, height: 1400))),
     .menuBar(MenuBar(pid: 501, appName: "访达", titles: ["Apple", "访达", "文件"])),
     .menu(pid: 501, index: 2, items: items),
-    .menuFailed(message: "需要辅助功能权限"),
+    .menuFailed(failure: .accessibility),
     .launcher(contents: LauncherContents(
       windows: [LauncherWindow(id: 4242, pid: 501, title: "下载", appName: "访达", appPath: "/System/Library/CoreServices/Finder.app", width: 920, height: 436)],
       dock: [DockApp(path: "/System/Applications/Mail.app", name: "邮件", isRunning: true, badge: "447")],
       apps: [LauncherApp(path: "/System/Applications/Notes.app", name: "备忘录", fileName: "Notes")],
-      notice: "需要屏幕录制权限才能显示窗口"
+      notice: .screenRecording
     )),
     .launched,
-    .launchFailed(message: "找不到 Pinnace 显示器"),
+    .launchFailed(failure: .openFailed(detail: "找不到应用程序")),
     .awaitingWindow(appName: "Safari"),
     .noWindowOpened,
     .windowClosed,
-    .closeFailed(message: "App 没有关闭这个窗口"),
+    .closeFailed(failure: .stillOpen),
     .touchBar(pid: 501, items: [
       .buttons([TouchBarButton(path: [0, 1], title: "上一个", symbol: "backward.end.fill", isEnabled: false)]),
     ]),
-    .touchBarFailed(message: "这个按钮已经消失"),
+    .touchBarFailed(failure: .changed),
     .textInputFocus(state: TextInputState(frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.1), caret: nil)),
     .textInputFocus(state: nil),
     .textInputMoved(state: TextInputState(frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.1), caret: CGRect(x: 0.2, y: 0.55, width: 0, height: 0.04))),
@@ -117,6 +117,13 @@ import Testing
     == [0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC])
   #expect(cbor(ControlRequest.passkeyCommit(round: 1, commitment: Data([0xFB, 0xFF])))
     == [0xA1, 0x01, 0xA2, 0x00, 0x01, 0x01, 0x42, 0xFB, 0xFF])
+  // A failure is a case the client words, with the Mac's own text only in its fields; text in its place is malformed.
+  #expect(cbor(ControlResponse.menuFailed(failure: .accessibility)) == [0xA1, 0x10, 0xA1, 0x00, 0xA1, 0x00, 0xA0])
+  #expect(cbor(ControlResponse.menuFailed(failure: .other(detail: "x")))
+    == [0xA1, 0x10, 0xA1, 0x00, 0xA1, 0x14, 0xA1, 0x00, 0x61, 0x78])
+  #expect(throws: WireError.malformed(.control)) {
+    try ControlResponse.decode(Data([0xA1, 0x10, 0xA1, 0x00, 0x61, 0x78]))
+  }
 
   let capabilities = HostInfo(computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil, locked: nil)
   #expect(cbor(ControlResponse.hello(host: capabilities))

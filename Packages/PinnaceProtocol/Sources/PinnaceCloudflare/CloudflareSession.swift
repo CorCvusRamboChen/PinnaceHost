@@ -23,8 +23,13 @@ public actor CloudflareSession {
     let result = await refresh.result
     refreshing = nil
     // Cloudflare turning the refresh token down ends the sign-in; a failed connection only this attempt.
-    let fresh = try result.mapError { error in
-      error is CloudflareError ? CloudflareError.signInExpired(error.localizedDescription) : error
+    let fresh = try result.mapError { error -> any Error in
+      switch error {
+      case CloudflareError.denied(let reason), CloudflareError.malformed(let reason):
+        CloudflareError.signInExpired(reason)
+      case let error as CloudflareError: CloudflareError.signInExpired(error.description)
+      default: error
+      }
     }.get()
     tokens = fresh
     saved(fresh)

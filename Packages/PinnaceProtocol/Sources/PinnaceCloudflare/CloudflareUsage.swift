@@ -28,7 +28,7 @@ public struct CloudflareUsage: Sendable {
   public static let turnFreeBytes = 1_000_000_000_000
 
   public struct Meter: Sendable {
-    public let title: String
+    public let title: LocalizedStringResource
     public let used: Int
     public let limit: Int
     public let isRows: Bool
@@ -36,12 +36,14 @@ public struct CloudflareUsage: Sendable {
 
     public var fraction: Double { min(Double(used) / Double(limit), 1) }
 
-    public var summaryText: String {
-      let percent = used > 0 && fraction < 0.01 ? "<1%" : fraction.formatted(.percent.precision(.fractionLength(0)))
-      let resetText = resets.timeIntervalSinceNow < 86_400
+    /// How much is used and when it starts over: "12% used · resets Dec 6", or the time when that is within a day.
+    public var summaryText: LocalizedStringResource {
+      let percentStyle: FloatingPointFormatStyle<Double>.Percent = .percent.precision(.fractionLength(0))
+      let percent = used > 0 && fraction < 0.01 ? "<\(0.01.formatted(percentStyle))" : fraction.formatted(percentStyle)
+      let reset = resets.timeIntervalSinceNow < 86_400
         ? resets.formatted(date: .omitted, time: .shortened)
         : resets.formatted(.dateTime.month().day())
-      return "已使用 \(percent) · \(resetText)重置"
+      return .Cloudflare.usageSummary(percent: percent, reset: reset)
     }
 
     public var detailTooltip: String {
@@ -60,21 +62,21 @@ public struct CloudflareUsage: Sendable {
     let monthResets = calendar.dateInterval(of: .month, for: now)!.end
     return [
       Meter(
-        title: "D1 读取",
+        title: .Cloudflare.usageD1Reads,
         used: allowance.daily ? rowsReadToday : rowsReadThisMonth,
         limit: allowance.rowsRead,
         isRows: true,
         resets: d1Resets
       ),
       Meter(
-        title: "D1 写入",
+        title: .Cloudflare.usageD1Writes,
         used: allowance.daily ? rowsWrittenToday : rowsWrittenThisMonth,
         limit: allowance.rowsWritten,
         isRows: true,
         resets: d1Resets
       ),
       Meter(
-        title: "TURN 流量",
+        title: .Cloudflare.usageTurnTraffic,
         used: turnEgressThisMonth,
         limit: Self.turnFreeBytes,
         isRows: false,

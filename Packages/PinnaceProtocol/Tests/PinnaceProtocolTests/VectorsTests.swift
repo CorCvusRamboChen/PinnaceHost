@@ -240,7 +240,7 @@ private struct Vectors: Codable, Equatable {
       .surfaceThreads(threads: [
         SurfaceThread(
           provider: "codex", id: "thr_1", title: "Fix build", cwd: "/tmp", updatedAt: 1_700_000_000,
-          status: .running(detail: "cargo test"), appPath: "/Applications/ChatGPT.app"
+          status: .running(activity: .running(command: "cargo test")), appPath: "/Applications/ChatGPT.app"
         )
       ]),
       .surfaceUpdate(
@@ -253,11 +253,11 @@ private struct Vectors: Codable, Equatable {
             id: "b4",
             body: .command(command: "swift test", cwd: nil, output: "ok", exitCode: 0, isRunning: false)
           ),
-          SurfaceBlock(id: "b5", body: .patch(summary: "1 file", diff: "+ok")),
+          SurfaceBlock(id: "b5", body: .patch(files: ["App.swift"], diff: "+ok")),
         ],
         status: .awaitingApproval(id: "call_1", command: "rm -rf build", reason: nil)
       ),
-      .surfaceActionFailed(message: "Unavailable"),
+      .surfaceActionFailed(failure: .appNotInstalled(app: "Codex")),
     ]
     let messages = requests.map { Message(direction: "request", cbor: hex($0.encoded())) }
       + responses.map { Message(direction: "response", cbor: hex($0.encoded())) }

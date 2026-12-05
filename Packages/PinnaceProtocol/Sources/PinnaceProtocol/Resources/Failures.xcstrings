@@ -1,0 +1,1224 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "accessibility" : {
+      "comment" : "Why the Mac couldn't do what was asked: the host app lacks the Accessibility permission. Shown on the phone and on the Mac.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace Host needs Accessibility permission on the Mac. Allow it in System Settings > Privacy & Security > Accessibility."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要辅助功能权限：请在 Mac「系统设置 → 隐私与安全性 → 辅助功能」中允许 Pinnace Host"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "需要輔助使用權限：請在 Mac「系統設定 → 隱私權與安全性 → 輔助使用」中允許 Pinnace Host"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host には Mac のアクセシビリティ権限が必要です。「システム設定」>「プライバシーとセキュリティ」>「アクセシビリティ」で許可してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host требуется разрешение «Универсальный доступ» на Mac. Включите его в разделе «Системные настройки» > «Конфиденциальность и безопасность» > «Универсальный доступ»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host, Mac'te Erişilebilirlik izni gerektiriyor. Sistem Ayarları > Gizlilik ve Güvenlik > Erişilebilirlik bölümünden izin verin."
+          }
+        }
+      }
+    },
+    "appNotInstalled" : {
+      "comment" : "Why an agent thread action failed: the app it needs isn't installed. app: the app's name, such as ChatGPT.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$(app)@ isn't installed on the Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上未安装 %1$(app)@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac 上未安裝 %1$(app)@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac に %1$(app)@ がインストールされていません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Приложение %1$(app)@ не установлено на Mac."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$(app)@ Mac'te yüklü değil."
+          }
+        }
+      }
+    },
+    "audioRecording" : {
+      "comment" : "Why a session can't start: the host app may not record the Mac's sound (Screen & System Audio Recording permission).",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace Host can't record the Mac's sound. Allow it in System Settings > Privacy & Security > Screen & System Audio Recording."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法录制 Mac 的声音，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Pinnace Host"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無法錄製 Mac 的聲音，請在「系統設定 → 隱私權與安全性 → 螢幕與系統錄音」中允許 Pinnace Host"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host は Mac のサウンドを録音できません。「システム設定」>「プライバシーとセキュリティ」>「画面収録とシステムオーディオ録音」で許可してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host не может записывать звук Mac. Разрешите это в разделе «Системные настройки» > «Конфиденциальность и безопасность» > «Запись экрана и системного аудио»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host, Mac'in sesini kaydedemiyor. Sistem Ayarları > Gizlilik ve Güvenlik > Ekran ve Sistem Sesi Kaydı bölümünden izin verin."
+          }
+        }
+      }
+    },
+    "cannotMove" : {
+      "comment" : "Why a window couldn't be shown: it can't be moved to the phone's screen.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The window can't be moved to this device's screen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法把窗口移到这台设备的屏幕上"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無法把視窗移到這台裝置的螢幕上"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ウインドウをこのデバイスの画面に移動できません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Не удаётся переместить окно на экран этого устройства."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pencere bu cihazın ekranına taşınamıyor."
+          }
+        }
+      }
+    },
+    "changed" : {
+      "comment" : "Why a menu or Touch Bar item couldn't be used: it changed since it was shown.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The menu or Touch Bar has changed. Try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "菜单或 Touch Bar 已变化，请重试"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "選單或 Touch Bar 已變更，請重試"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "メニューまたは Touch Bar が変更されました。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Меню или Touch Bar изменились. Повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Menü veya Touch Bar değişti. Tekrar deneyin."
+          }
+        }
+      }
+    },
+    "noCloseButton" : {
+      "comment" : "Why a window couldn't be closed: it has no close button.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This window has no close button."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个窗口没有关闭按钮"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "這個視窗沒有關閉按鈕"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このウインドウには閉じるボタンがありません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "У этого окна нет кнопки закрытия."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu pencerenin kapatma düğmesi yok."
+          }
+        }
+      }
+    },
+    "noMenuBar" : {
+      "comment" : "Why the menus can't be shown: the frontmost app on the Mac has no menu bar.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The current app has no menu bar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前 App 没有菜单栏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "目前的 App 沒有選單列"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "現在の App にはメニューバーがありません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "У текущего приложения нет строки меню."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Geçerli uygulamanın menü çubuğu yok."
+          }
+        }
+      }
+    },
+    "notInDock" : {
+      "comment" : "Why an app's Dock menu can't be shown: the app has no tile in the Dock.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This app isn't in the Dock."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "程序坞里没有这个 App"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dock 裡沒有這個 App"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "この App は Dock にありません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Этого приложения нет в Dock."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu uygulama Dock'ta yok."
+          }
+        }
+      }
+    },
+    "notResponding" : {
+      "comment" : "Why an action failed: the app on the Mac didn't answer.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app isn't responding."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App 没有响应"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "App 沒有回應"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "App が応答していません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Приложение не отвечает."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Uygulama yanıt vermiyor."
+          }
+        }
+      }
+    },
+    "noWindow" : {
+      "comment" : "Why an app couldn't be shown: it has no window, as an app that runs in the background or the menu bar.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app has no window to show. It may run in the background or in the menu bar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App 没有可用窗口，可能是后台或状态栏应用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "App 沒有可用的視窗，可能是背景或選單列 App"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "App に表示できるウインドウがありません。バックグラウンドやメニューバーで動作する App かもしれません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "У приложения нет окна, которое можно показать. Возможно, оно работает в фоне или в строке меню."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Uygulamanın gösterilecek penceresi yok. Arka planda veya menü çubuğunda çalışıyor olabilir."
+          }
+        }
+      }
+    },
+    "openFailed" : {
+      "comment" : "Why an app couldn't be opened. detail: the Mac's own reason, in the Mac's language.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app couldn't be opened: %1$(detail)@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法打开 App：%1$(detail)@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無法打開 App：%1$(detail)@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "App を開けませんでした：%1$(detail)@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Не удалось открыть приложение: %1$(detail)@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Uygulama açılamadı: %1$(detail)@"
+          }
+        }
+      }
+    },
+    "other" : {
+      "comment" : "Why the Mac couldn't do what was asked, for any other reason. detail: the Mac's or a plugin's own words.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac couldn't do this: %1$(detail)@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 无法完成操作：%1$(detail)@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac 無法完成操作：%1$(detail)@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac でこの操作を完了できませんでした：%1$(detail)@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac не удалось выполнить действие: %1$(detail)@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac bu işlemi yapamadı: %1$(detail)@"
+          }
+        }
+      }
+    },
+    "screenLocked" : {
+      "comment" : "Why an action wasn't done: the Mac's screen is locked.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac's screen is locked. Unlock it, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 屏幕当前已锁定，请解锁后再发送操作"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac 螢幕目前已鎖定，請解鎖後再傳送操作"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac の画面がロックされています。ロックを解除してからもう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Экран Mac заблокирован. Разблокируйте его и повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac'in ekranı kilitli. Kilidi açıp tekrar deneyin."
+          }
+        }
+      }
+    },
+    "screenRecording" : {
+      "comment" : "Why the Mac can't show its screen or window previews: the host app lacks the Screen & System Audio Recording permission.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace Host needs Screen & System Audio Recording permission on the Mac. Allow it in System Settings > Privacy & Security > Screen & System Audio Recording."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要录屏权限：在 Mac 的「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Pinnace Host"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "需要螢幕錄製權限：在 Mac 的「系統設定 → 隱私權與安全性 → 螢幕與系統錄音」中允許 Pinnace Host"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host には Mac の画面収録の権限が必要です。「システム設定」>「プライバシーとセキュリティ」>「画面収録とシステムオーディオ録音」で許可してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host требуется разрешение на запись экрана на Mac. Включите его в разделе «Системные настройки» > «Конфиденциальность и безопасность» > «Запись экрана и системного аудио»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host, Mac'te ekran kaydı izni gerektiriyor. Sistem Ayarları > Gizlilik ve Güvenlik > Ekran ve Sistem Sesi Kaydı bölümünden izin verin."
+          }
+        }
+      }
+    },
+    "stillOpen" : {
+      "comment" : "Why a window didn't close: its app kept it open, as when it asks whether to save.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app didn't close this window. It may be asking whether to save."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App 没有关闭这个窗口，可能在等你确认是否存储"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "App 沒有關閉這個視窗，可能在等你確認是否儲存"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "App はこのウインドウを閉じませんでした。保存するかどうかの確認を待っている可能性があります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Приложение не закрыло это окно. Возможно, оно спрашивает, сохранить ли изменения."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Uygulama bu pencereyi kapatmadı. Kaydedip kaydetmeyeceğinizi soruyor olabilir."
+          }
+        }
+      }
+    },
+    "tailnetBadState" : {
+      "comment" : "Why the device isn't on the Tailscale network: its saved sign-in can't be read. detail: the error, in English.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The saved Tailscale sign-in can't be read. Sign in again. (%1$(detail)@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取保存的 Tailscale 登录信息，请重新登录（%1$(detail)@）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無法讀取已儲存的 Tailscale 登入資訊，請重新登入（%1$(detail)@）"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保存された Tailscale のサインイン情報を読み込めません。もう一度サインインしてください。（%1$(detail)@）"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Не удаётся прочитать сохранённый вход в Tailscale. Войдите снова. (%1$(detail)@)"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Kayıtlı Tailscale girişi okunamıyor. Tekrar giriş yapın. (%1$(detail)@)"
+          }
+        }
+      }
+    },
+    "tailnetKeyExpired" : {
+      "comment" : "Why the device isn't on the Tailscale network: its node key expired.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device's Tailscale key has expired. Sign in again to renew it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale 节点密钥已过期，请重新登录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale 節點金鑰已過期，請重新登入"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このデバイスの Tailscale キーの有効期限が切れました。もう一度サインインして更新してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Срок действия ключа Tailscale на этом устройстве истёк. Войдите снова, чтобы обновить его."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu cihazın Tailscale anahtarının süresi doldu. Yenilemek için tekrar giriş yapın."
+          }
+        }
+      }
+    },
+    "tailnetLoginEnded" : {
+      "comment" : "Why Tailscale sign-in failed: it was already finished or cancelled.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Tailscale sign-in has already ended."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale 登录会话已结束"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale 登入工作階段已結束"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "この Tailscale のサインインはすでに終了しています。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Этот вход в Tailscale уже завершён."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu Tailscale girişi zaten sona erdi."
+          }
+        }
+      }
+    },
+    "tailnetLoginTimedOut" : {
+      "comment" : "Why Tailscale sign-in failed: nobody signed in at the link in time.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale sign-in timed out. Try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale 登录等待超时，请重试"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale 登入等待逾時，請重試"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale のサインインがタイムアウトしました。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Время ожидания входа в Tailscale истекло. Повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale girişi zaman aşımına uğradı. Tekrar deneyin."
+          }
+        }
+      }
+    },
+    "tailnetNodeRemoved" : {
+      "comment" : "Why the device isn't on the Tailscale network: it was removed in Tailscale's admin console.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device was removed from the Tailscale admin console. Sign in again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale 节点已从控制台移除，请重新登录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale 節點已從控制台移除，請重新登入"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このデバイスは Tailscale の管理コンソールから削除されました。もう一度サインインしてください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Это устройство удалено из консоли администратора Tailscale. Войдите снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu cihaz Tailscale yönetim konsolundan kaldırıldı. Tekrar giriş yapın."
+          }
+        }
+      }
+    },
+    "tailnetNoLoginLink" : {
+      "comment" : "Why Tailscale sign-in can't start: the server gave no link to sign in at.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Tailscale server didn't provide a sign-in link."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale 服务器未返回登录链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale 伺服器未傳回登入連結"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale サーバからサインイン用のリンクが返されませんでした。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Сервер Tailscale не прислал ссылку для входа."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale sunucusu bir giriş bağlantısı vermedi."
+          }
+        }
+      }
+    },
+    "tailnetOther" : {
+      "comment" : "Why the device isn't on the Tailscale network, for any other reason. detail: the error, in English.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale couldn't connect: %1$(detail)@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale 连接失败：%1$(detail)@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale 連線失敗：%1$(detail)@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale に接続できませんでした：%1$(detail)@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Не удалось подключиться к Tailscale: %1$(detail)@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale bağlanamadı: %1$(detail)@"
+          }
+        }
+      }
+    },
+    "tailnetRefused" : {
+      "comment" : "Why Tailscale sign-in failed: the server refused. message: the server's own words.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Tailscale server refused: %1$(message)@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale 服务器拒绝了请求：%1$(message)@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale 伺服器拒絕了請求：%1$(message)@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale サーバに拒否されました：%1$(message)@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Сервер Tailscale отказал: %1$(message)@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale sunucusu reddetti: %1$(message)@"
+          }
+        }
+      }
+    },
+    "threadNotFound" : {
+      "comment" : "Why an agent thread (a coding agent's conversation) can't be shown: its file is gone from the Mac.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This conversation's file isn't on the Mac anymore."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到对应的本地会话文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "找不到對應的本機對話檔案"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac 上にこの会話のファイルが見つかりません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Файл этого разговора не найден на Mac."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu konuşmanın dosyası Mac'te bulunamadı."
+          }
+        }
+      }
+    },
+    "unknownProvider" : {
+      "comment" : "Why an agent thread couldn't be used: the Mac has no plugin for that kind of thread. provider: the plugin's identifier, such as codex.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace Host has no plugin for “%1$(provider)@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不支持的插件类型：%1$(provider)@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不支援的外掛類型：%1$(provider)@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host には「%1$(provider)@」用のプラグインがありません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "В Pinnace Host нет плагина для «%1$(provider)@»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host'ta “%1$(provider)@” için eklenti yok."
+          }
+        }
+      }
+    },
+    "unsupportedCodecs" : {
+      "comment" : "Why a session can't start: the phone can't decode the video and audio formats the Mac sends.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device can't decode HEVC video and AAC-ELD audio."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台设备不能解码 HEVC 视频和 AAC-ELD 声音"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "這台裝置無法解碼 HEVC 影片和 AAC-ELD 聲音"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このデバイスは HEVC ビデオと AAC-ELD オーディオをデコードできません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Это устройство не может декодировать видео HEVC и звук AAC-ELD."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu cihaz HEVC videoyu ve AAC-ELD sesi çözemiyor."
+          }
+        }
+      }
+    },
+    "virtualDisplay" : {
+      "comment" : "Why a session or window can't be shown: the Mac couldn't make the virtual display for the phone, or it is gone.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac couldn't set up a virtual display for this device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法为这台设备创建虚拟显示器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無法為這台裝置建立虛擬顯示器"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac でこのデバイス用の仮想ディスプレイを用意できませんでした。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac не удалось создать виртуальный дисплей для этого устройства."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac bu cihaz için sanal ekran oluşturamadı."
+          }
+        }
+      }
+    },
+    "windowGone" : {
+      "comment" : "Why a window couldn't be shown or closed: it was already closed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The window was closed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "窗口已关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "視窗已關閉"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ウインドウは閉じられました。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Окно закрыто."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pencere kapatıldı."
+          }
+        }
+      }
+    },
+    "windowUnreachable" : {
+      "comment" : "Why a window couldn't be shown: it is on another desktop (Space) or full-screen space of the Mac.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This window is out of reach. It may be on another desktop or in a full-screen space on the Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "够不到这个窗口：它可能在 Mac 的另一个桌面或全屏空间里"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無法存取這個視窗：它可能在 Mac 的另一個桌面或全螢幕空間裡"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このウインドウにアクセスできません。Mac の別のデスクトップやフルスクリーンの操作スペースにある可能性があります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Это окно недоступно. Возможно, оно на другом рабочем столе или в полноэкранном пространстве Mac."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu pencereye ulaşılamıyor. Mac'te başka bir masaüstünde veya tam ekran alanında olabilir."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

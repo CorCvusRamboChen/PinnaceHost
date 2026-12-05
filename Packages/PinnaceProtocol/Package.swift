@@ -12,6 +12,7 @@ let swiftSettings: [SwiftSetting] = [
 // package re-exports; what is here is the Swift around them.
 let package = Package(
   name: "PinnaceProtocol",
+  defaultLocalization: "en",
   platforms: [.iOS(.v26), .macOS(.v26)],
   products: [
     .library(name: "PinnaceProtocol", targets: ["PinnaceProtocol"]),
@@ -24,12 +25,18 @@ let package = Package(
     .target(
       name: "PinnaceProtocol",
       dependencies: [.product(name: "PinnaceCore", package: "PinnaceCore")],
+      resources: [.process("Resources")],
       swiftSettings: swiftSettings
     ),
     .testTarget(name: "PinnaceProtocolTests", dependencies: ["PinnaceProtocol"], swiftSettings: swiftSettings),
     // Connecting from afar through the person's own Cloudflare account: OAuth sign-in, a D1 mailbox the devices
     // exchange addresses through, and Realtime TURN for when no direct path works.
-    .target(name: "PinnaceCloudflare", dependencies: ["PinnaceProtocol"], swiftSettings: swiftSettings),
+    .target(
+      name: "PinnaceCloudflare",
+      dependencies: ["PinnaceProtocol"],
+      resources: [.process("Resources")],
+      swiftSettings: swiftSettings
+    ),
     .testTarget(
       name: "PinnaceCloudflareTests",
       dependencies: ["PinnaceCloudflare", "PinnaceProtocol"],
