@@ -2,7 +2,7 @@ import CloudKit
 import Foundation
 import PinnaceCore
 
-// `DeviceKind` and `ClientInfo` are the Rust core's. A kind is kept in saved devices and trust lists as its number.
+// `DeviceKind` is the Rust core's. A kind is kept in saved devices and trust lists as its number.
 extension DeviceKind: @retroactive Codable {
   public init?(tag: String) {
     switch tag {
@@ -28,13 +28,6 @@ extension DeviceKind: @retroactive Codable {
     case .mac: "mac"
     case .pc: "pc"
     }
-  }
-}
-
-extension ClientInfo {
-  /// An iPhone named `name`.
-  public init(name: String) {
-    self.init(name: name, kind: .iphone)
   }
 }
 

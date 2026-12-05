@@ -202,10 +202,9 @@ impl VideoPacket {
         bytes
     }
 
-    /// Fails unless one or more NAL units, none empty, fill the packet exactly. Flag bits other than the keyframe bit
-    /// are ignored.
+    /// Fails unless the flags are 0 or 1 and one or more NAL units, none empty, fill the packet exactly.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < VIDEO_HEADER_LEN {
+        if bytes.len() < VIDEO_HEADER_LEN || bytes[0] > 1 {
             return None;
         }
         let (header, units) = bytes.split_at(VIDEO_HEADER_LEN);
@@ -222,7 +221,7 @@ impl VideoPacket {
             }
         }
         Some(VideoPacket {
-            keyframe: header[0] & 1 != 0,
+            keyframe: header[0] == 1,
             sequence: u32::from_be_bytes(header[1..5].try_into().unwrap()),
             sent_at: u64::from_be_bytes(header[5..13].try_into().unwrap()),
             nal_units: units.to_vec(),
@@ -357,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn video_round_trips_and_refuses_bad_units() {
+    fn video_round_trips_and_refuses_bad_flags_and_units() {
         let packet = VideoPacket { keyframe: true, sequence: 7, sent_at: 99, nal_units: vec![0, 0, 0, 2, 0xAA, 0xBB] };
         let bytes = packet.encode();
         assert_eq!(&bytes[..VIDEO_HEADER_LEN], &[1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 99]);
@@ -367,6 +366,9 @@ mod tests {
         assert_eq!(VideoPacket::decode(&[&header[..], &[0, 0, 0, 0]].concat()), None);
         assert_eq!(VideoPacket::decode(&[&header[..], &[0, 0, 0, 2, 1]].concat()), None);
         assert_eq!(VideoPacket::decode(&[&header[..], &[0, 0, 0, 1, 1, 0]].concat()), None);
+        let mut flagged = bytes.clone();
+        flagged[0] = 0x81;
+        assert_eq!(VideoPacket::decode(&flagged), None);
     }
 
     #[test]

@@ -76,7 +76,7 @@ private let vectorsFile = URL(filePath: #filePath)
     #expect(Pairing.code(secret: secret, index: code.index) == code.code)
   }
   for commitment in stored.pairing.commitments {
-    let role = try #require(Passkey.Role(rawValue: commitment.role))
+    let role = try #require(PasskeyRole(rawValue: commitment.role))
     let nonce = try bytes(commitment.nonce)
     let computed = Passkey.commitment(
       role: role, ownKey: commitment.ownKey, peerKey: commitment.peerKey, round: commitment.round,
@@ -178,7 +178,7 @@ private struct Vectors: Codable, Equatable {
 
     let requests: [ControlRequest] = [
       .takeControl,
-      .requestCode(client: ClientInfo(name: "iPhone")),
+      .requestCode(client: ClientInfo(name: "iPhone", kind: .iphone)),
       .requestCode(client: ClientInfo(name: "iPad", kind: .ipad)),
       .requestCode(client: ClientInfo(name: "Duo", kind: .duo)),
       .requestCode(client: ClientInfo(name: "Pixel", kind: .android)),
@@ -287,7 +287,7 @@ private struct Vectors: Codable, Equatable {
     let commitments = try [0, 19].map { round in
       let bit = try #require(Passkey.bit(round, of: code))
       return PairingCommitment(
-        role: Passkey.Role.phone.rawValue, ownKey: phoneKey, peerKey: hostKey, round: round, bit: bit,
+        role: PasskeyRole.phone.rawValue, ownKey: phoneKey, peerKey: hostKey, round: round, bit: bit,
         nonce: hex(nonce), commitment: hex(Passkey.commitment(
           role: .phone, ownKey: phoneKey, peerKey: hostKey, round: round, nonce: nonce, bit: bit
         ))

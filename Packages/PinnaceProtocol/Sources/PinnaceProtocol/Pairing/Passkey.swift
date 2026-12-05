@@ -19,8 +19,6 @@ public enum Passkey {
   public static let nonceLength = 16
   public static let commitmentLength = 32
 
-  public typealias Role = PasskeyRole
-
   /// Bit `round` of `code`, lowest first; nil for anything but six digits.
   public static func bit(_ round: Int, of code: String) -> UInt8? {
     passkeyBit(round: Int64(round), code: code)
@@ -28,7 +26,7 @@ public enum Passkey {
 
   /// One end's commitment to its bit for `round`, with `ownKey` and `peerKey` as that end sees them.
   public static func commitment(
-    role: Role, ownKey: String, peerKey: String, round: Int, nonce: Data, bit: UInt8
+    role: PasskeyRole, ownKey: String, peerKey: String, round: Int, nonce: Data, bit: UInt8
   ) -> Data {
     passkeyCommitment(role: role, ownKey: ownKey, peerKey: peerKey, round: UInt8(round), nonce: nonce, bit: bit)
   }
@@ -36,7 +34,7 @@ public enum Passkey {
   /// Whether the other end's `nonce` opens its `commitment` to `bit`. `ownKey` and `peerKey` are as this end sees them,
   /// and `role` is the other end's. A commitment or a nonce of another length than theirs opens nothing.
   public static func opens(
-    _ commitment: Data, by role: Role, ownKey: String, peerKey: String, round: Int, nonce: Data, bit: UInt8
+    _ commitment: Data, by role: PasskeyRole, ownKey: String, peerKey: String, round: Int, nonce: Data, bit: UInt8
   ) -> Bool {
     guard let round = UInt8(exactly: round) else { return false }
     return passkeyOpens(
