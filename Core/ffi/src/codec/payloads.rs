@@ -179,10 +179,12 @@ impl Blob {
 /// How long a video packet's header is: flags, sequence, send time.
 pub const VIDEO_HEADER_LEN: usize = 13;
 
-/// One encoded picture: `[flags: u8][sequence: u32][sent_at: u64][NAL units, each after its u32 length]`, big-endian.
-/// A keyframe carries its parameter sets before its picture.
+/// What comes before one encoded picture's NAL units: `[flags: u8][sequence: u32][sent_at: u64]`, big-endian. The
+/// units follow, each after its u32 length, a keyframe's parameter sets before its picture. Only the header is read
+/// and written here: a picture's bytes would be copied one at a time on their way across to the core and back, so
+/// the app checks the units where they are.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct VideoPacket {
+pub struct VideoHeader {
     pub keyframe: bool,
     /// 0 for the first packet a sender sends and one more for each after it, wrapping; the camera starts again at 0 at
     /// each `CaptureWanted` that asks for it. Over QUIC, where each packet takes its own stream, it is how the receiver
@@ -190,43 +192,24 @@ pub struct VideoPacket {
     pub sequence: u32,
     /// The sender's clock when the picture left the encoder, in microseconds; the two ends' clocks need not agree.
     pub sent_at: u64,
-    /// The NAL units, each after its u32 length, as on the wire.
-    pub nal_units: Vec<u8>,
 }
 
-impl VideoPacket {
+impl VideoHeader {
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(VIDEO_HEADER_LEN + self.nal_units.len());
+        let mut bytes = Vec::with_capacity(VIDEO_HEADER_LEN);
         bytes.push(u8::from(self.keyframe));
         bytes.extend_from_slice(&self.sequence.to_be_bytes());
         bytes.extend_from_slice(&self.sent_at.to_be_bytes());
-        bytes.extend_from_slice(&self.nal_units);
         bytes
     }
 
-    /// Fails unless the flags are 0 or 1 and one or more NAL units, none empty, fill the packet exactly.
+    /// Fails unless `bytes` are a header exactly, its flags 0 or 1.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < VIDEO_HEADER_LEN || bytes[0] > 1 {
-            return None;
-        }
-        let (header, units) = bytes.split_at(VIDEO_HEADER_LEN);
-        let mut rest = units;
-        loop {
-            let (length, after) = rest.split_first_chunk::<4>()?;
-            let length = u32::from_be_bytes(*length) as usize;
-            if length == 0 || after.len() < length {
-                return None;
-            }
-            rest = &after[length..];
-            if rest.is_empty() {
-                break;
-            }
-        }
-        Some(VideoPacket {
-            keyframe: header[0] == 1,
-            sequence: u32::from_be_bytes(header[1..5].try_into().unwrap()),
-            sent_at: u64::from_be_bytes(header[5..13].try_into().unwrap()),
-            nal_units: units.to_vec(),
+        let bytes: &[u8; VIDEO_HEADER_LEN] = bytes.try_into().ok()?;
+        (bytes[0] <= 1).then(|| VideoHeader {
+            keyframe: bytes[0] == 1,
+            sequence: u32::from_be_bytes(bytes[1..5].try_into().unwrap()),
+            sent_at: u64::from_be_bytes(bytes[5..13].try_into().unwrap()),
         })
     }
 }
@@ -355,19 +338,16 @@ mod tests {
     }
 
     #[test]
-    fn video_round_trips_and_refuses_bad_flags_and_units() {
-        let packet = VideoPacket { keyframe: true, sequence: 7, sent_at: 99, nal_units: vec![0, 0, 0, 2, 0xAA, 0xBB] };
-        let bytes = packet.encode();
-        assert_eq!(&bytes[..VIDEO_HEADER_LEN], &[1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 99]);
-        assert_eq!(VideoPacket::decode(&bytes), Some(packet));
-        let header = [0u8; VIDEO_HEADER_LEN];
-        assert_eq!(VideoPacket::decode(&header), None);
-        assert_eq!(VideoPacket::decode(&[&header[..], &[0, 0, 0, 0]].concat()), None);
-        assert_eq!(VideoPacket::decode(&[&header[..], &[0, 0, 0, 2, 1]].concat()), None);
-        assert_eq!(VideoPacket::decode(&[&header[..], &[0, 0, 0, 1, 1, 0]].concat()), None);
+    fn video_header_round_trips_and_refuses_bad_flags_and_lengths() {
+        let header = VideoHeader { keyframe: true, sequence: 7, sent_at: 99 };
+        let bytes = header.encode();
+        assert_eq!(bytes, [1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 99]);
+        assert_eq!(VideoHeader::decode(&bytes), Some(header));
+        assert_eq!(VideoHeader::decode(&bytes[..12]), None);
+        assert_eq!(VideoHeader::decode(&[&bytes[..], &[0]].concat()), None);
         let mut flagged = bytes.clone();
         flagged[0] = 0x81;
-        assert_eq!(VideoPacket::decode(&flagged), None);
+        assert_eq!(VideoHeader::decode(&flagged), None);
     }
 
     #[test]

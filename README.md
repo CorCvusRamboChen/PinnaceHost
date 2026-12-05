@@ -155,7 +155,8 @@ implementation disagrees with it, the spec wins. Control messages are CBOR, besi
 channels.
 
 Every message and payload is encoded and decoded by one implementation, the codec in the Rust core
-(`Core/ffi/src/codec`), which the apps call through UniFFI; a client on another platform uses the same one.
+(`Core/ffi/src/codec`), which the apps call through UniFFI; a client on another platform uses the same one. The one exception is a video
+packet's NAL units, which each app checks itself, as the spec's section 7 says.
 [`Protocol/vectors/v1.json`](Protocol/vectors/v1.json) holds one example of each wire form. The Swift package writes it
 through the codec (`PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheEncodersWrite`), and both the
 Swift package and the Rust core read it back. [`Core/README.md`](Core/README.md) describes the Rust core.

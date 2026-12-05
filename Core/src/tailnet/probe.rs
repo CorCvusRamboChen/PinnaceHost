@@ -1,6 +1,6 @@
 //! Tailscale active path discovery (`Ping` / `Pong` / `Call` + Peer Relay `0x04..0x09` & RFC 8926 Geneve framing).
 
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use rand::RngCore;
 
@@ -307,39 +307,40 @@ fn take<const N: usize>(bytes: &[u8]) -> [u8; N] {
     bytes[..N].try_into().expect("a length checked before")
 }
 
-/// Discovers primary local LAN UDP addresses without `unsafe` FFI by querying the OS routing table.
-pub fn local_lan_endpoints(local_port: u16) -> Vec<SocketAddr> {
-    use std::net::Ipv4Addr;
-    let mut out = Vec::new();
-    let targets = [
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)), 80),
-        SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 1)), 80),
+/// This device's primary LAN address of each family, found without `unsafe` FFI by asking the OS which one it would
+/// send from, at the port of that family's socket: the two are bound apart, so each has its own.
+pub fn local_lan_endpoints(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
+    let probes = [
+        (v4_port, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), SocketAddr::from((Ipv4Addr::new(100, 64, 0, 1), 80))),
+        (
+            v6_port,
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+            SocketAddr::from((Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 1), 80)),
+        ),
     ];
-    for target in targets {
-        let bind_addr = if target.is_ipv6() {
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
-        } else {
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
-        };
-        let Ok(sock) = std::net::UdpSocket::bind(bind_addr) else { continue };
-        if sock.connect(target).is_ok()
-            && let Ok(local) = sock.local_addr()
-            && !local.ip().is_unspecified()
-            && !local.ip().is_loopback()
-        {
-            let candidate = SocketAddr::new(local.ip(), local_port);
-            if !out.contains(&candidate) {
-                out.push(candidate);
-            }
-        }
-    }
-    out
+    probes
+        .into_iter()
+        .filter_map(|(port, bind, target)| {
+            let port = port?;
+            let socket = std::net::UdpSocket::bind(bind).ok()?;
+            socket.connect(target).ok()?;
+            let ip = socket.local_addr().ok()?.ip();
+            (!ip.is_unspecified() && !ip.is_loopback()).then_some(SocketAddr::new(ip, port))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
+
+    #[test]
+    fn lan_endpoints_take_the_port_of_their_own_family() {
+        let endpoints = local_lan_endpoints(Some(1111), Some(2222));
+        assert!(endpoints.iter().all(|endpoint| endpoint.port() == if endpoint.is_ipv4() { 1111 } else { 2222 }));
+        assert!(local_lan_endpoints(Some(1111), None).iter().all(SocketAddr::is_ipv4));
+        assert!(local_lan_endpoints(None, None).is_empty());
+    }
 
     #[test]
     fn probe_messages_and_geneve_roundtrip() {

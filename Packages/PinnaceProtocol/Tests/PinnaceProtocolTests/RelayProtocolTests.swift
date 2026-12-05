@@ -260,4 +260,8 @@ private func cbor(_ response: ControlResponse) -> [UInt8] { Array(response.encod
   #expect(throws: WireError.malformed(.video)) { try VideoPacket(header) }
   #expect(throws: WireError.malformed(.video)) { try VideoPacket(header + Data([0, 0, 0, 0])) }
   #expect(throws: WireError.malformed(.video)) { try VideoPacket(header + Data([0, 0, 0, 5, 1, 2])) }
+  #expect(throws: WireError.malformed(.video)) { try VideoPacket(header + Data([0, 0, 0, 1, 1, 0])) }
+  #expect(throws: WireError.malformed(.video)) { try VideoPacket(Data([0x81]) + header.dropFirst() + Data([0, 0, 0, 1, 1])) }
+  // A packet cut out of a longer buffer reads the same as one that starts its own.
+  #expect(try VideoPacket((Data([9, 9]) + packet.encode()).dropFirst(2)) == packet)
 }

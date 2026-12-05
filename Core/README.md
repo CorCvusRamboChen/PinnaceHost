@@ -40,7 +40,8 @@ The apps call this crate through UniFFI, by the proc-macro interface in `ffi/` (
 workspace), so the core stays free of FFI code. It offers `Identity`, the host's `Listener`, a client's `connect`, and
 `Connection`, with frames crossing as a `Frame` record of channel and payload bytes. Its `codec` module turns those
 bytes into typed messages and back: `encode_request` and `decode_response` and their kin for control messages, input
-events, blobs, video packets and receiver reports, and the pairing code and passkey commitments. The messages are the
+events, blobs, video packets' headers (each app checks the units itself, `../Protocol/v1.md` section 7) and receiver
+reports, and the pairing code and passkey commitments. The messages are the
 CBOR profile of the spec, written by a small serde serializer in `codec/cbor.rs`; `ffi/uniffi.toml` maps a few types
 to Swift's own (`Int`, `CGRect`). The transport's errors are one flat `PinnaceError`; a decoder answers nothing for a
 payload the spec doesn't allow, and encoding can't fail. The core's futures run on a tokio runtime of the binding's

@@ -147,11 +147,8 @@ impl TailnetNode {
         persisted.nl_public()?;
         let udp4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok().map(Arc::new);
         let udp6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await.ok().map(Arc::new);
-        let our_endpoints = udp4
-            .as_ref()
-            .and_then(|s| s.local_addr().ok())
-            .or_else(|| udp6.as_ref().and_then(|s| s.local_addr().ok()))
-            .map_or_else(Vec::new, |a| local_lan_endpoints(a.port()));
+        let port = |socket: &Option<Arc<UdpSocket>>| Some(socket.as_ref()?.local_addr().ok()?.port());
+        let our_endpoints = local_lan_endpoints(port(&udp4), port(&udp6));
         let node = Self::new(persisted, udp4, udp6, our_endpoints)?;
         let control = Arc::clone(&node);
         node.lock_tasks().push(tokio::spawn(async move { control.run_control_loop().await }));

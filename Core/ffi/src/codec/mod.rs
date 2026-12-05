@@ -56,13 +56,13 @@ pub fn decode_blob(payload: Vec<u8>) -> Option<Blob> {
 }
 
 #[uniffi::export]
-pub fn encode_video_packet(packet: VideoPacket) -> Vec<u8> {
-    packet.encode()
+pub fn encode_video_header(header: VideoHeader) -> Vec<u8> {
+    header.encode()
 }
 
 #[uniffi::export]
-pub fn decode_video_packet(payload: Vec<u8>) -> Option<VideoPacket> {
-    VideoPacket::decode(&payload)
+pub fn decode_video_header(header: Vec<u8>) -> Option<VideoHeader> {
+    VideoHeader::decode(&header)
 }
 
 #[uniffi::export]
