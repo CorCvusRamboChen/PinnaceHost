@@ -46,7 +46,18 @@ use probe::{
 use wireguard::{WgInputOutcome, WgPeerSession, initiation_sender_key, receiver_index_of_packet};
 
 const DIRECT_PATH_TTL: Duration = Duration::from_secs(40);
+/// The least time between two probe rounds to one peer. While a peer is reached only through DERP, the gap doubles
+/// after each round up to `PROBE_BACKOFF_MAX`, and falls back to this once its path changes or a dial asks for it: a
+/// whole stream over DERP used to ping every endpoint and send a CallMeMaybe every 1.2 s on both ends.
 const PROBE_COOLDOWN: Duration = Duration::from_millis(1200);
+const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(15);
+/// Probes refresh a direct path this often, and a peer relay path this often, while traffic flows over them.
+const DIRECT_REFRESH: Duration = Duration::from_secs(25);
+const RELAY_REFRESH: Duration = Duration::from_secs(10);
+/// At most this many of our own endpoints are advertised, and this many of a peer's pinged: newest first, so stale
+/// mappings from earlier networks don't pile up for every probe round to ping.
+const MAX_OWN_ENDPOINTS: usize = 8;
+const MAX_PEER_ENDPOINTS: usize = 12;
 const RELAY_ALLOC_COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_RELAY_CANDIDATES_PER_PROBE: usize = 2;
 const DIRECT_WAIT_WINDOW: Duration = Duration::from_millis(1200);
@@ -289,6 +300,8 @@ struct PeerSlot {
     alloc_gen: u32,
     last_relay_alloc: Option<Instant>,
     last_probe: Option<Instant>,
+    /// The time to the next probe round allowed, `PROBE_COOLDOWN` and up (see `PROBE_BACKOFF_MAX`).
+    probe_gap: Duration,
     cached_path: PathKind,
     path_watchers: Vec<transport::PathUpdater>,
     direct_notify: Arc<Notify>,
@@ -305,6 +318,7 @@ impl PeerSlot {
             alloc_gen: 0,
             last_relay_alloc: None,
             last_probe: None,
+            probe_gap: PROBE_COOLDOWN,
             cached_path: PathKind::Relayed,
             path_watchers: Vec::new(),
             direct_notify: Arc::new(Notify::new()),
@@ -333,6 +347,7 @@ impl PeerSlot {
         let next = self.current_path_kind();
         if next != self.cached_path {
             self.cached_path = next;
+            self.probe_gap = PROBE_COOLDOWN;
             self.path_watchers.retain(|w| w.set(next));
         }
     }
@@ -388,6 +403,21 @@ impl PeerSlot {
         self.pending_binds.swap_remove(idx);
         self.sync_path();
     }
+}
+
+/// Adds `addr` to the front of `list` unless it is there already, keeping at most `cap`: the oldest public endpoint
+/// goes first, as a mapping from an earlier network rarely works again, and LAN endpoints, which a NAT doesn't churn,
+/// go only when nothing else is left to drop. True when it was added.
+fn remember_endpoint(list: &mut Vec<SocketAddr>, addr: SocketAddr, cap: usize) -> bool {
+    if list.contains(&addr) {
+        return false;
+    }
+    list.insert(0, addr);
+    while list.len() > cap {
+        let drop = list[1..].iter().rposition(|ep| !is_private_lan_ip(ep.ip())).map_or(list.len() - 1, |at| at + 1);
+        list.remove(drop);
+    }
+    true
 }
 
 #[derive(Clone)]
@@ -749,7 +779,7 @@ impl TailnetNode {
             (nk, Arc::clone(&slot.direct_notify), slot.active_direct_addr().is_some())
         };
 
-        self.trigger_probe(peer_node_key);
+        self.trigger_probe(peer_node_key, true);
 
         if !allow_derp && !already_direct {
             let notified = direct_notify.notified();
@@ -935,11 +965,16 @@ impl TailnetNode {
                 st.by_ip.insert(IpAddr::V6(v6), info.node_key);
             }
             if let Some(existing) = st.peers.get_mut(&info.node_key) {
+                // The control server's list first, then those the peer's CallMeMaybe gave, up to the cap.
                 let mut merged = info.clone();
                 for ep in &existing.info.endpoints {
                     if !merged.endpoints.contains(ep) {
                         merged.endpoints.push(*ep);
                     }
+                }
+                merged.endpoints.truncate(MAX_PEER_ENDPOINTS);
+                if merged.endpoints != existing.info.endpoints || merged.home_derp != existing.info.home_derp {
+                    existing.probe_gap = PROBE_COOLDOWN;
                 }
                 existing.info = merged;
             } else {
@@ -1037,20 +1072,26 @@ impl TailnetNode {
         }
     }
 
-    fn trigger_probe(&self, peer_node_key: [u8; 32]) {
+    /// Pings the peer's endpoints, asks it through DERP to ping ours, and asks peer relays for an allocation when
+    /// neither path is up. `urgent`, as for a dial, starts over from the shortest gap between rounds.
+    fn trigger_probe(&self, peer_node_key: [u8; 32], urgent: bool) {
         let our_nk = self.node_key.public_bytes();
         let (disco_pub, endpoints, home_derp, our_eps, active_relay, alloc_round) = {
             let mut st = self.lock_overlay();
             let (disco_pub, endpoints, home_derp, active_relay, should_alloc, now) = {
                 let Some(slot) = st.peers.get_mut(&peer_node_key) else { return };
-                if slot.info.disco_key == [0u8; 32]
-                    || slot.last_probe.is_some_and(|t| t.elapsed() < PROBE_COOLDOWN)
-                {
+                if urgent {
+                    slot.probe_gap = PROBE_COOLDOWN;
+                }
+                if slot.info.disco_key == [0u8; 32] || slot.last_probe.is_some_and(|t| t.elapsed() < slot.probe_gap) {
                     return;
                 }
                 let now = Instant::now();
                 slot.last_probe = Some(now);
                 let active_relay = slot.active_relay();
+                if slot.active_direct_addr().is_none() && active_relay.is_none() {
+                    slot.probe_gap = (slot.probe_gap * 2).min(PROBE_BACKOFF_MAX);
+                }
                 let should_alloc = slot.active_direct_addr().is_none()
                     && active_relay.is_none()
                     && slot.info.cap >= RELAY_CAPABLE_VERSION
@@ -1251,8 +1292,9 @@ impl TailnetNode {
                 .encapsulate_with(prefix, ip_len, |buf| write_udp_packet(buf, src, dst, payload))
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let refresh = match outbound {
-                OutboundPath::Direct(_) => slot.last_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(25)),
-                OutboundPath::Relay { .. } => slot.last_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)),
+                OutboundPath::Direct(_) => slot.last_probe.is_none_or(|t| t.elapsed() >= DIRECT_REFRESH),
+                OutboundPath::Relay { .. } => slot.last_probe.is_none_or(|t| t.elapsed() >= RELAY_REFRESH),
+                // Rate-limited by `probe_gap` in `trigger_probe`.
                 OutboundPath::Derp(_) => true,
             };
             (nk, outbound, wg_pkts, refresh)
@@ -1265,7 +1307,7 @@ impl TailnetNode {
             }
         }
         if refresh_probe {
-            self.trigger_probe(peer_nk);
+            self.trigger_probe(peer_nk, false);
         }
         Ok(())
     }
@@ -1323,15 +1365,7 @@ impl TailnetNode {
     ) {
         if let Some(src_addr) = udp_src {
             if let Some(mapped) = parse_stun_reply(pkt) {
-                let added = {
-                    let mut st = self.lock_overlay();
-                    if !st.our_endpoints.contains(&mapped) {
-                        st.our_endpoints.push(mapped);
-                        true
-                    } else {
-                        false
-                    }
-                };
+                let added = remember_endpoint(&mut self.lock_overlay().our_endpoints, mapped, MAX_OWN_ENDPOINTS);
                 if added {
                     self.map_update_notify.notify_one();
                 }
@@ -1498,9 +1532,8 @@ impl TailnetNode {
                         if let Some(slot) = st.peers.get_mut(&nk) {
                             slot.set_direct_addr(remote_addr);
                         }
-                        if !src.ip().is_unspecified() && !st.our_endpoints.contains(&src) {
-                            st.our_endpoints.push(src);
-                            learned_self_ep = true;
+                        if !src.ip().is_unspecified() {
+                            learned_self_ep = remember_endpoint(&mut st.our_endpoints, src, MAX_OWN_ENDPOINTS);
                         }
                     }
                     if learned_self_ep {
@@ -1514,10 +1547,8 @@ impl TailnetNode {
                     st.by_disco.insert(sender_disco, nk);
                     let Some(slot) = st.peers.get_mut(&nk) else { return };
                     slot.info.disco_key = sender_disco;
-                    for ep in endpoints {
-                        if !slot.info.endpoints.contains(&ep) {
-                            slot.info.endpoints.push(ep);
-                        }
+                    for ep in endpoints.into_iter().rev() {
+                        remember_endpoint(&mut slot.info.endpoints, ep, MAX_PEER_ENDPOINTS);
                     }
                     slot.info.endpoints.clone()
                 };
@@ -1828,6 +1859,20 @@ mod tests {
     use crate::wire::{Channel, Frame};
     use bytes::{Buf, BytesMut};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn remembered_endpoints_stay_bounded_newest_first_lan_last_to_go() {
+        let lan: SocketAddr = "192.168.1.5:41641".parse().unwrap();
+        let mut list = vec![lan];
+        for port in 0..20u16 {
+            let public = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)), 40_000 + port);
+            assert!(remember_endpoint(&mut list, public, 4));
+            assert!(!remember_endpoint(&mut list, public, 4));
+        }
+        assert_eq!(list.len(), 4);
+        assert_eq!(list[0].port(), 40_019);
+        assert!(list.contains(&lan), "a LAN endpoint outlives public mappings: {list:?}");
+    }
 
     fn synthetic_node(state_json: &str) -> Arc<TailnetNode> {
         let persisted = TailnetState::from_json(state_json).unwrap();
@@ -2581,8 +2626,11 @@ mod tests {
         let mut listener = transport::Listener::virtual_only(Arc::new(server_cfg)).unwrap();
         mac_node.attach_listener(&listener.answerer()).unwrap();
 
-        let large_req = vec![0xa5u8; 32 * 1024];
-        let large_resp = vec![0x5au8; 32 * 1024];
+        // Random, so deflate (control payloads of `wire::DEFLATE_THRESHOLD` and more) can't shrink them to a few packets.
+        let mut large_req = vec![0u8; 32 * 1024];
+        let mut large_resp = vec![0u8; 32 * 1024];
+        rand::rng().fill_bytes(&mut large_req);
+        rand::rng().fill_bytes(&mut large_resp);
         let expected_req = large_req.clone();
         let send_resp = large_resp.clone();
 
