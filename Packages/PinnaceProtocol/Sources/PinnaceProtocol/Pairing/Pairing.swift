@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import PinnaceCore
 import Security
 
 /// Pairing lets a phone and a Mac that don't know each other's keys yet make sure they are talking to each other, and
@@ -25,40 +25,20 @@ public enum Pairing {
 
   /// The code a window shows `index`-th, as six digits such as `042917`; see `CodeSchedule`.
   public static func code(secret: Data, index: UInt64) -> String {
-    var counter = Data()
-    withUnsafeBytes(of: index.bigEndian) { counter.append(contentsOf: $0) }
-    let mac = Array(HMAC<SHA256>.authenticationCode(
-      for: framed("pinnace-code-v1", [counter]), using: SymmetricKey(data: secret)
-    ))
-    let value = mac.prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) } % 1_000_000
-    return String(format: "%06llu", value)
+    pairingCode(secret: secret, index: index)
   }
 
-  /// The most UTF-8 bytes of a `deviceName`: about fifteen Chinese characters, or a long English name.
-  public static let maxDeviceNameBytes = 48
-
-  /// `name` as a `deviceName` goes over the wire: without control characters, and shortened to
-  /// `maxDeviceNameBytes`. A host shows the name before it knows anything of the phone, and refuses any other.
+  /// `name` as a `deviceName` goes over the wire: without control characters, and shortened to 48 UTF-8 bytes, about
+  /// fifteen Chinese characters or a long English name. A host shows the name before it knows anything of the phone,
+  /// and refuses any other.
   public static func deviceName(_ name: String) -> String {
-    var fitted = String(String.UnicodeScalarView(name.unicodeScalars.filter { $0.properties.generalCategory != .control }))
-    while fitted.utf8.count > maxDeviceNameBytes { fitted.removeLast() }
-    return fitted
+    PinnaceCore.deviceName(name: name)
   }
 
   /// `042917` as `042 917`, for showing.
   public static func formatted(_ code: String) -> String {
     guard code.count == 6 else { return code }
     return "\(code.prefix(3)) \(code.suffix(3))"
-  }
-
-  /// `tag`, then each part after its length, so no two different sets of parts read the same.
-  static func framed(_ tag: String, _ parts: [Data]) -> Data {
-    var input = Data(tag.utf8)
-    for part in parts {
-      withUnsafeBytes(of: UInt32(part.count).bigEndian) { input.append(contentsOf: $0) }
-      input.append(part)
-    }
-    return input
   }
 
   /// Which code the Mac shows when, and which attempts may check one, for one pairing window. A code shows for

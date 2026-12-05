@@ -2,7 +2,7 @@ import Foundation
 @testable import PinnaceProtocol
 import Testing
 
-@Test func `touch bar items survive a CBOR round trip`() throws {
+@Test func `touch bar items survive a round trip`() throws {
   let bar = ControlResponse.touchBar(
     pid: 501,
     items: [
@@ -22,6 +22,6 @@ import Testing
       ),
     ]
   )
-  let decoded = try ControlResponse.decode(CBOREncoder().encode(bar))
+  let decoded = try ControlResponse.decode(bar.encoded())
   #expect(decoded == bar)
 }

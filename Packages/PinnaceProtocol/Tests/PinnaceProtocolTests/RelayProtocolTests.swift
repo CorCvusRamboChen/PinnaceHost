@@ -4,13 +4,10 @@ import Foundation
 import Testing
 
 @Test func controlMessageCodableRoundTrip() throws {
-  let encoder = CBOREncoder()
-  let decoder = CBORDecoder()
-
   let options = SessionOptions(
     display: DisplaySize(width: 1200, height: 2622), maxBitrate: 20_000_000,
-    fullChroma: true, hdr: true, maxFPS: 30, fitsContent: true,
-    videoCodecs: [.hevc, .h264], audioCodecs: [.aacELD, .opus], audio: true
+    fullChroma: true, hdr: true, maxFps: 30, fitsContent: true,
+    videoCodecs: [.hevc, .h264], audioCodecs: [.aacEld, .opus], audio: true
   )
   let requests: [ControlRequest] = [
     .beginSession(options: options, role: .observe),
@@ -42,7 +39,7 @@ import Testing
     .pressDockMenuItem(path: "/Applications/Parallels Desktop.app", item: [7, 0]),
   ]
   for request in requests {
-    #expect(try decoder.decode(ControlRequest.self, from: encoder.encode(request)) == request)
+    #expect(try ControlRequest.decode(request.encoded()) == request)
   }
 
   let items = [
@@ -57,10 +54,10 @@ import Testing
       computerName: "苹果盒子", platform: .windows, features: [.touchBar, .textInput, .unlock, .audio, .camera], controller: "Ann 的 iPhone",
       locked: MacUser(name: "Ann", picture: Data([0xFF, 0xD8]), computerName: "苹果盒子")
     )),
-    .sessionReady(display: DisplaySize(width: 1200, height: 2622), videoCodec: .hevc, audioCodec: .aacELD),
-    .controller(.you, showsWindow: true),
-    .controller(.other(name: "Ann 的 iPhone"), showsWindow: false),
-    .controller(.nobody, showsWindow: false),
+    .sessionReady(display: DisplaySize(width: 1200, height: 2622), videoCodec: .hevc, audioCodec: .aacEld),
+    .controller(controller: .you, showsWindow: true),
+    .controller(controller: .other(name: "Ann 的 iPhone"), showsWindow: false),
+    .controller(controller: .nobody, showsWindow: false),
     .sessionFailed(message: "需要录屏权限"),
     .display(DisplaySize(width: 2622, height: 1200)),
     .quality(StreamQuality(bitrate: 16_000_000, fps: 60, fullChroma: true, scale: 1, hdr: true, size: DisplaySize(width: 1600, height: 1400))),
@@ -97,19 +94,17 @@ import Testing
     .closeButton(rect: nil),
   ]
   for response in responses {
-    #expect(try decoder.decode(ControlResponse.self, from: encoder.encode(response)) == response)
+    #expect(try ControlResponse.decode(response.encoded()) == response)
   }
   #expect(items.map(\.isSeparator) == [false, true, false, false])
 }
 
 @Test func controlWireShapesFollowTheSpec() throws {
-  func cbor(_ value: some Encodable) throws -> [UInt8] { Array(try CBOREncoder().encode(value)) }
-
   #expect(try cbor(ControlRequest.takeControl) == [0xA1, 0x07, 0xA0])
   #expect(try cbor(ControlResponse.screenUnlocked) == [0xA1, 0x18, 0x1D, 0xA0])
-  #expect(try cbor(ControlResponse.controller(.nobody, showsWindow: false))
+  #expect(try cbor(ControlResponse.controller(controller: .nobody, showsWindow: false))
     == [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x02, 0xA0, 0x01, 0xF4])
-  #expect(try cbor(ControlResponse.controller(.other(name: "iPad"), showsWindow: true))
+  #expect(try cbor(ControlResponse.controller(controller: .other(name: "iPad"), showsWindow: true))
     == [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x64, 0x69, 0x50, 0x61, 0x64, 0x01, 0xF5])
   #expect(try cbor(ControlResponse.textInputFocus(state: nil)) == [0xA1, 0x18, 0x1A, 0xA0])
   #expect(try cbor(ControlResponse.captureWanted(camera: nil)) == [0xA1, 0x18, 0x1F, 0xA0])
@@ -138,16 +133,21 @@ import Testing
     0x03, 0xFB, 0x3F, 0xB9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9A,
   ])
 
-  // maxFPS (key 4) is absent; codecs are their indices.
+  // maxFps (key 4) is absent; codecs are their indices.
   let options = SessionOptions(
     display: DisplaySize(width: 1, height: 2), maxBitrate: 3, fullChroma: false,
-    hdr: false, maxFPS: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
+    hdr: false, maxFps: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
   )
-  #expect(try cbor(options) == [
+  #expect(try cbor(ControlRequest.beginSession(options: options, role: .control)) == [
+    0xA1, 0x06, 0xA2, 0x00,
     0xA8, 0x00, 0xA2, 0x00, 0x01, 0x01, 0x02, 0x01, 0x03, 0x02, 0xF4, 0x03, 0xF4, 0x05, 0xF4,
     0x06, 0x81, 0x01, 0x07, 0x81, 0x01, 0x08, 0xF4,
+    0x01, 0x00,
   ])
 }
+
+private func cbor(_ request: ControlRequest) throws -> [UInt8] { Array(try request.encoded()) }
+private func cbor(_ response: ControlResponse) throws -> [UInt8] { Array(try response.encoded()) }
 
 @Test func inputEventsRoundTripAndHaveTheirBytes() throws {
   let events: [InputEvent] = [
@@ -231,7 +231,7 @@ import Testing
   #expect(ControlRequest.requestPairing.phases == [.admission, .admitted])
   #expect(ControlRequest.beginSession(options: SessionOptions(
     display: DisplaySize(width: 1, height: 1), maxBitrate: 1, fullChroma: false,
-    hdr: false, maxFPS: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
+    hdr: false, maxFps: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
   ), role: .control).phases == [.admitted])
   #expect(ControlRequest.fetchPreview.phases == [.admitted, .session])
   #expect(ControlRequest.fetchSurfaceThreads(provider: nil).phases == [.admitted, .session])

@@ -145,7 +145,7 @@ private func passkeyExchangePasses(phoneCode: String, hostCode: String) -> Bool 
     .authenticate(password: "pw", client: ClientInfo(name: "Pad", kind: .ipad)), .requestPairing, .fetchPreview,
   ]
   for request in requests {
-    #expect(try CBORDecoder().decode(ControlRequest.self, from: CBOREncoder().encode(request)) == request)
+    #expect(try ControlRequest.decode(request.encoded()) == request)
   }
   let responses: [ControlResponse] = [
     .pairingRequired, .passwordRequired(user: MacUser(name: "Ann", picture: Data([8]), computerName: "苹果盒子")),
@@ -155,6 +155,6 @@ private func passkeyExchangePasses(phoneCode: String, hostCode: String) -> Bool 
     .authenticationFailed(reason: .tooManyAttempts), .authenticationFailed(reason: .pairingClosed), .passwordRejected,
   ]
   for response in responses {
-    #expect(try CBORDecoder().decode(ControlResponse.self, from: CBOREncoder().encode(response)) == response)
+    #expect(try ControlResponse.decode(response.encoded()) == response)
   }
 }

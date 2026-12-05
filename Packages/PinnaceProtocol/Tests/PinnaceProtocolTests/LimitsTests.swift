@@ -17,7 +17,7 @@ import Testing
     #expect(Pairing.deviceName("iPad\n已验证\u{7}") == "iPad已验证")
     let long = Pairing.deviceName(String(repeating: "鸡", count: 40))
     #expect(long == String(repeating: "鸡", count: 16))
-    #expect(Pairing.deviceName(String(repeating: "a", count: 100)).utf8.count == Pairing.maxDeviceNameBytes)
+    #expect(Pairing.deviceName(String(repeating: "a", count: 100)).utf8.count == 48)
     // Shortened by whole characters, never through one.
     #expect(Pairing.deviceName(String(repeating: "a", count: 46) + "👨‍👩‍👧") == String(repeating: "a", count: 46))
   }

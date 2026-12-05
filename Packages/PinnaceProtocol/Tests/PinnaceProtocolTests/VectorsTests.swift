@@ -12,7 +12,7 @@ private let vectorsFile = URL(filePath: #filePath)
   .appending(path: "../../../../Protocol/vectors/v1.json")
   .standardizedFileURL
 
-@Test func vectorsFileIsWhatTheSwiftEncodersWrite() throws {
+@Test func vectorsFileIsWhatTheEncodersWrite() throws {
   let expected = try Vectors.make()
   let encoder = JSONEncoder()
   encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -39,9 +39,9 @@ private let vectorsFile = URL(filePath: #filePath)
     let cbor = try bytes(message.cbor)
     switch message.direction {
     case "request":
-      #expect(try CBOREncoder().encode(ControlRequest.decode(cbor)) == cbor)
+      #expect(try ControlRequest.decode(cbor).encoded() == cbor)
     case "response":
-      #expect(try CBOREncoder().encode(ControlResponse.decode(cbor)) == cbor)
+      #expect(try ControlResponse.decode(cbor).encoded() == cbor)
     default:
       Issue.record("unknown direction \(message.direction)")
     }
@@ -159,10 +159,10 @@ private struct Vectors: Codable, Equatable {
     let delta = VideoPacket(keyframe: false, sequence: 0x0A0B_0C0E, sentAt: 42, nalUnits: nalUnit(Data([0x02, 0x01, 0xD0])))
 
     let frames: [(RelayChannel, Data)] = [
-      (.control, try CBOREncoder().encode(ControlResponse.hello(host: HostInfo(
+      (.control, try ControlResponse.hello(host: HostInfo(
         computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil,
         locked: MacUser(name: "Ann", picture: nil, computerName: "Studio")
-      )))),
+      )).encoded()),
       (.video, keyframe.encode()),
       (.audio, Data(repeating: 0x7A, count: 12)),
       (.input, InputEvent.key(keysym: Keysym.commandLeft, down: true).encode()),
@@ -188,8 +188,8 @@ private struct Vectors: Codable, Equatable {
       .authenticate(password: "pw", client: ClientInfo(name: "iPad", kind: .ipad)),
       .beginSession(options: SessionOptions(
         display: DisplaySize(width: 1180, height: 2556), maxBitrate: 20_000_000,
-        fullChroma: true, hdr: false, maxFPS: nil, fitsContent: true,
-        videoCodecs: [.hevc, .h264], audioCodecs: [.aacELD, .opus], audio: true
+        fullChroma: true, hdr: false, maxFps: nil, fitsContent: true,
+        videoCodecs: [.hevc, .h264], audioCodecs: [.aacEld, .opus], audio: true
       ), role: .control),
       .resizeDisplay(DisplaySize(width: 1180, height: 2556)),
       .passkeyCommit(round: 0, commitment: Data(repeating: 0xAB, count: 32)),
@@ -209,13 +209,13 @@ private struct Vectors: Codable, Equatable {
       .unwatchSurfaceThread(provider: "codex", id: "thr_1"),
       .performSurfaceAction(provider: "codex", id: "thr_1", action: .send(text: "fix it")),
       .performSurfaceAction(provider: "codex", id: nil, action: .create(cwd: "/tmp", text: "init")),
-      .performSurfaceAction(provider: "codex", id: "thr_1", action: .approve(approvalID: "call_1", allow: true)),
+      .performSurfaceAction(provider: "codex", id: "thr_1", action: .approve(approvalId: "call_1", allow: true)),
       .performSurfaceAction(provider: "codex", id: "thr_1", action: .interrupt),
     ]
     let responses: [ControlResponse] = [
-      .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacELD),
+      .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacEld),
       .textInputFocus(state: nil),
-      .controller(.other(name: "iPad"), showsWindow: false),
+      .controller(controller: .other(name: "iPad"), showsWindow: false),
       .screenLocked(user: MacUser(name: "Ann", picture: nil, computerName: "Studio")),
       .unlockFailed(reason: .wrongPassword),
       .unlockFailed(reason: .tooManyAttempts),
@@ -259,15 +259,15 @@ private struct Vectors: Codable, Equatable {
       ),
       .surfaceActionFailed(message: "Unavailable"),
     ]
-    let messages = try requests.map { Message(direction: "request", cbor: hex(try CBOREncoder().encode($0))) }
-      + responses.map { Message(direction: "response", cbor: hex(try CBOREncoder().encode($0))) }
-    let launcher = try CBOREncoder().encode(ControlResponse.launcher(contents: LauncherContents(
+    let messages = try requests.map { Message(direction: "request", cbor: hex(try $0.encoded())) }
+      + responses.map { Message(direction: "response", cbor: hex(try $0.encoded())) }
+    let launcher = try ControlResponse.launcher(contents: LauncherContents(
       windows: [],
       dock: [],
       apps: ["Calendar", "Mail", "Maps", "Music", "Notes", "Photos", "Reminders", "Safari"].map {
         LauncherApp(path: "/System/Applications/\($0).app", name: $0, fileName: $0)
       }
-    )))
+    )).encoded()
 
     let inputs: [InputEvent] = [
       .pointer(x: 0.25, y: 1, buttons: PointerButtons.left.rawValue),

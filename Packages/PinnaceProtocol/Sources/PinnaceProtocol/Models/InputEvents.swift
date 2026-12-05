@@ -1,4 +1,5 @@
 import Foundation
+import PinnaceCore
 
 /// Pointer buttons held, as `InputEvent.pointer` sends them.
 public struct PointerButtons: OptionSet, Sendable, Hashable {
@@ -13,94 +14,15 @@ public struct PointerButtons: OptionSet, Sendable, Hashable {
   public static let middle = PointerButtons(rawValue: 1 << 2)
 }
 
-/// Where a scroll falls in a trackpad-style gesture. Apps scroll smoothly and rubber-band only with phased events.
-public enum ScrollGesturePhase: UInt8, Hashable, Sendable {
-  case began = 0, changed, ended
-  /// The glide after a flick. The phone sends only `momentumBegan`, with the velocity, and `momentumEnded` when a touch
-  /// catches the glide; the host runs it in between, keeping 0.998 of the velocity every millisecond as UIScrollView does,
-  /// and ends it once it slows to a stop.
-  case momentumBegan, momentum, momentumEnded
-}
+extension InputEvent {
+  /// The payload an input frame carries, `[kind: u8][fields]` (`Host/Protocol/v1.md`, section 8). Places are fractions
+  /// of the session's display, 0 at its top-left to 1 at its bottom-right, sent as 32-bit floats.
+  public func encode() -> Data { encodeInput(event: self) }
 
-/// Where a magnify falls in a pinch.
-public enum MagnifyPhase: UInt8, Hashable, Sendable {
-  case began = 0, changed, ended
-}
-
-/// An input event, sent on the input channel as `[kind: u8][fields]` (`Host/Protocol/v1.md`, section 8). Places are
-/// fractions of the session's display: 0 at its top-left to 1 at its bottom-right.
-public enum InputEvent: Hashable, Sendable {
-  /// Moves the pointer on the session's virtual display and holds `buttons` (bit 0 left, bit 1 right, bit 2 middle).
-  case pointer(x: Double, y: Double, buttons: UInt8)
-  /// Scrolls at a point, the way a trackpad does: the content follows the fingers by `dx` and `dy`, fractions of the
-  /// display's width and height, positive right and down. For `momentumBegan` they are the flick's velocity per second.
-  case scroll(x: Double, y: Double, dx: Double, dy: Double, phase: ScrollGesturePhase)
-  /// Pinches at a point, the way a trackpad does: the content grows by `amount` since the last one, 0.1 for a tenth
-  /// bigger, negative for smaller.
-  case magnify(x: Double, y: Double, amount: Double, phase: MagnifyPhase)
-  /// Presses or releases the key for an X11 keysym. Modifiers stay held until released.
-  case key(keysym: UInt32, down: Bool)
-
-  public func encode() -> Data {
-    var payload = Data()
-    switch self {
-    case .pointer(let x, let y, let buttons):
-      payload.append(1)
-      payload.appendBigEndian(Float(x).bitPattern)
-      payload.appendBigEndian(Float(y).bitPattern)
-      payload.append(buttons)
-    case .scroll(let x, let y, let dx, let dy, let phase):
-      payload.append(2)
-      for value in [x, y, dx, dy] { payload.appendBigEndian(Float(value).bitPattern) }
-      payload.append(phase.rawValue)
-    case .magnify(let x, let y, let amount, let phase):
-      payload.append(3)
-      for value in [x, y, amount] { payload.appendBigEndian(Float(value).bitPattern) }
-      payload.append(phase.rawValue)
-    case .key(let keysym, let down):
-      payload.append(4)
-      payload.appendBigEndian(keysym)
-      payload.append(down ? 1 : 0)
-    }
-    return payload
-  }
-
+  /// Reads an input frame, failing on an unknown kind, a field out of range, or a byte too many or too few.
   public init(_ payload: Data) throws(WireError) {
-    var reader = WireReader(payload, channel: .input)
-    switch try reader.unsigned(UInt8.self) {
-    case 1:
-      let x = try reader.float()
-      let y = try reader.float()
-      let buttons = try reader.unsigned(UInt8.self)
-      try reader.finish()
-      guard buttons & ~0b111 == 0 else { throw .malformed(.input) }
-      self = .pointer(x: x, y: y, buttons: buttons)
-    case 2:
-      let x = try reader.float()
-      let y = try reader.float()
-      let dx = try reader.float()
-      let dy = try reader.float()
-      let rawPhase = try reader.unsigned(UInt8.self)
-      try reader.finish()
-      guard let phase = ScrollGesturePhase(rawValue: rawPhase) else { throw .malformed(.input) }
-      self = .scroll(x: x, y: y, dx: dx, dy: dy, phase: phase)
-    case 3:
-      let x = try reader.float()
-      let y = try reader.float()
-      let amount = try reader.float()
-      let rawPhase = try reader.unsigned(UInt8.self)
-      try reader.finish()
-      guard let phase = MagnifyPhase(rawValue: rawPhase) else { throw .malformed(.input) }
-      self = .magnify(x: x, y: y, amount: amount, phase: phase)
-    case 4:
-      let keysym = try reader.unsigned(UInt32.self)
-      let down = try reader.unsigned(UInt8.self)
-      try reader.finish()
-      guard down <= 1 else { throw .malformed(.input) }
-      self = .key(keysym: keysym, down: down == 1)
-    default:
-      throw .malformed(.input)
-    }
+    guard let event = decodeInput(payload: payload) else { throw .malformed(.input) }
+    self = event
   }
 }
 

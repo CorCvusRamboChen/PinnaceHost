@@ -11,10 +11,10 @@ private let studio: [UInt8] = [0x66, 0x53, 0x74, 0x75, 0x64, 0x69, 0x6F]
     == .resizeDisplay(DisplaySize(width: 1180, height: 2556)))
   let session = ControlRequest.beginSession(options: SessionOptions(
     display: DisplaySize(width: 1180, height: 2556), maxBitrate: 20_000_000,
-    fullChroma: true, hdr: false, maxFPS: nil, fitsContent: true,
-    videoCodecs: [.hevc], audioCodecs: [.aacELD], audio: true
+    fullChroma: true, hdr: false, maxFps: nil, fitsContent: true,
+    videoCodecs: [.hevc], audioCodecs: [.aacEld], audio: true
   ), role: .control)
-  #expect(try ControlRequest.decode(CBOREncoder().encode(session)) == session)
+  #expect(try ControlRequest.decode(session.encoded()) == session)
 }
 
 @Test func knownResponsesDecode() throws {
@@ -98,9 +98,9 @@ private let studio: [UInt8] = [0x66, 0x53, 0x74, 0x75, 0x64, 0x69, 0x6F]
   }
 
   func encoded(_ scale: Double) throws -> Data {
-    try CBOREncoder().encode(ControlResponse.quality(StreamQuality(
+    try ControlResponse.quality(StreamQuality(
       bitrate: 1, fps: 2, fullChroma: true, scale: scale, hdr: false, size: DisplaySize(width: 3, height: 4)
-    )))
+    )).encoded()
   }
   #expect(try encoded(0.75) == quality([0xFA, 0x3F, 0x40, 0x00, 0x00]))
   #expect(try encoded(1) == quality([0xFA, 0x3F, 0x80, 0x00, 0x00]))

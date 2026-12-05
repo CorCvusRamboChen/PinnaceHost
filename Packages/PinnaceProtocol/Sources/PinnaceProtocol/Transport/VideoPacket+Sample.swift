@@ -1,4 +1,5 @@
 import CoreMedia
+import PinnaceCore
 import Foundation
 
 extension VideoPacket {

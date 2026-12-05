@@ -1,17 +1,9 @@
 import CloudKit
 import Foundation
+import PinnaceCore
 
-/// Device category reported during pairing, authentication, and account discovery (`Host/Protocol/v1.md`, section 5.3).
-/// Defaults to `.iphone` (`0`).
-public enum DeviceKind: Int, Codable, Hashable, Sendable, CaseIterable {
-  case iphone = 0
-  case ipad = 1
-  case duo = 2
-  case android = 3
-  case harmony = 4
-  case mac = 5
-  case pc = 6
-
+// `DeviceKind` and `ClientInfo` are the Rust core's. A kind is kept in saved devices and trust lists as its number.
+extension DeviceKind: @retroactive Codable {
   public init?(tag: String) {
     switch tag {
     case "iphone": self = .iphone
@@ -25,6 +17,7 @@ public enum DeviceKind: Int, Codable, Hashable, Sendable, CaseIterable {
     }
   }
 
+  /// How CloudKit records name it.
   public var tag: String {
     switch self {
     case .iphone: "iphone"
@@ -38,18 +31,10 @@ public enum DeviceKind: Int, Codable, Hashable, Sendable, CaseIterable {
   }
 }
 
-/// What a client tells a host about itself during pairing and authentication (`Host/Protocol/v1.md`, section 5.3).
-public struct ClientInfo: Codable, Hashable, Sendable {
-  public var name: String
-  public var kind: DeviceKind
-
-  public init(name: String, kind: DeviceKind = .iphone) {
-    self.name = name
-    self.kind = kind
-  }
-
-  enum CodingKeys: Int, CodingKey {
-    case name, kind
+extension ClientInfo {
+  /// An iPhone named `name`.
+  public init(name: String) {
+    self.init(name: name, kind: .iphone)
   }
 }
 

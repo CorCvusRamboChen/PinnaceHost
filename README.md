@@ -143,9 +143,9 @@ The last two are optional, and turn on what needs a capability of your own:
 ### Tests
 
 ```sh
-(cd Packages/PinnaceProtocol && swift test)      # the Swift protocol and the Cloudflare client
+(cd Packages/PinnaceProtocol && swift test)      # the Swift around the protocol, and the Cloudflare client
 (cd Packages/PinnaceHostKit && swift test)       # the host's Mac-side pieces
-(cd Core && cargo test)                          # the Rust core, against the same vectors
+(cd Core && cargo test)                          # the Rust core and the protocol's codec, against the same vectors
 ```
 
 ### Protocol
@@ -154,10 +154,11 @@ The last two are optional, and turn on what needs a capability of your own:
 implementation disagrees with it, the spec wins. Control messages are CBOR, beside the video, audio and input
 channels.
 
-[`Protocol/vectors/v1.json`](Protocol/vectors/v1.json) is written by the Swift encoders
-(`PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheSwiftEncodersWrite`), and both the Swift package and
-the Rust core read it back, so the two can't drift apart unnoticed. [`Core/README.md`](Core/README.md) describes the
-Rust core.
+Every message and payload is encoded and decoded by one implementation, the codec in the Rust core
+(`Core/ffi/src/codec`), which the apps call through UniFFI; a client on another platform uses the same one.
+[`Protocol/vectors/v1.json`](Protocol/vectors/v1.json) holds one example of each wire form. The Swift package writes it
+through the codec (`PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheEncodersWrite`), and both the
+Swift package and the Rust core read it back. [`Core/README.md`](Core/README.md) describes the Rust core.
 
 ### Camera extension
 
@@ -186,10 +187,11 @@ PinnaceHost/                  the app
   Permissions/                Accessibility, Screen Recording and audio capture, as they stand
   Views/                      the menu bar panel, pairing and setup
 PinnaceCamera/                the camera extension
-Packages/PinnaceProtocol/     the wire format between phone and Mac in Swift, with its tests
-  PinnaceProtocol/            transport, messages, pairing, identity, and the models the messages carry
+Packages/PinnaceProtocol/     the Swift around the wire format between phone and Mac, with its tests
+  PinnaceProtocol/            the codec's messages re-exported, pairing schedule, identity, signaling
   PinnaceCloudflare/          the Cloudflare account, mailbox and TURN credentials remote connections use
-Packages/PinnaceCore/         the Rust core as a Swift package, built by Core/ffi/build-apple.sh
+Packages/PinnaceCore/         the Rust core as a Swift package, built by Core/ffi/build-apple.sh: transport, and the
+                              protocol's messages and their codec
 Packages/PinnaceHostKit/      what the host does on the Mac, without any UI
   Display/                    the virtual display, the privacy screen, the lock screen
   Capture/                    ScreenCaptureKit capture, HEVC and AAC-ELD encoding, system audio, previews
@@ -198,15 +200,16 @@ Packages/PinnaceHostKit/      what the host does on the Mac, without any UI
   Accessibility/              focus, focused text, menu bars
   TouchBar/                   reading an app's Touch Bar
   System/                     logging, and the private system calls in one place
-Core/                         pinnace-core, the protocol in Rust: frames, messages, keys, pairing, and the carriers
-                              (TLS over a stream, QUIC, ICE); vendor/ holds two patched crates, see Core/Cargo.toml
+Core/                         pinnace-core, the protocol in Rust: frames, keys and the carriers (TLS over a stream,
+                              QUIC, ICE); ffi/ binds it for the apps, with the messages' codec and pairing; vendor/
+                              holds two patched crates, see Core/Cargo.toml
 Protocol/                     the wire protocol, v1: the spec and the shared test vectors
 Config/                       build settings, Info.plists and entitlements
 scripts/                      install.sh, package.sh, forget-displays.swift
 ```
 
 Dependencies run one way: the app uses the packages, `PinnaceHostKit` uses `PinnaceProtocol`, and `PinnaceProtocol`
-uses only Apple's frameworks, so a client can depend on it alone.
+uses only `PinnaceCore` and Apple's frameworks, so a client can depend on those two alone.
 
 ### Private system interfaces
 
