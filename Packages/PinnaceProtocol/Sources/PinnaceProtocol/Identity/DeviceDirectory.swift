@@ -196,10 +196,9 @@ public actor DeviceDirectory {
       }
       for (id, result) in changes.modificationResultsByID {
         guard let record = try? result.get().record,
-              let role = (record["role"] as? String).flatMap(Role.init)
+              let role = (record["role"] as? String).flatMap(Role.init),
+              let kind = (record["kind"] as? String).flatMap(DeviceKind.init(tag:))
         else { continue }
-        let kind = (record["kind"] as? String).flatMap(DeviceKind.init(tag:))
-          ?? (role == .host ? .mac : .iphone)
         entriesByKey[id.recordName] = Entry(
           key: id.recordName,
           role: role,

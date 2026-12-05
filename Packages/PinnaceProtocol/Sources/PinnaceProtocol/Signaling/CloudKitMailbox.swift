@@ -38,7 +38,6 @@ public actor CloudKitMailbox {
   private func subscribeConfigured(in db: CKDatabase) async throws {
     try await ensureZone(in: db)
     guard !subscribed else { return }
-    _ = try? await db.modifySubscriptions(saving: [], deleting: [Self.subscriptionPrefix])
     let subscription = CKRecordZoneSubscription(zoneID: Self.zone, subscriptionID: Self.subscriptionID)
     let info = CKSubscription.NotificationInfo()
     info.shouldSendContentAvailable = true
@@ -65,7 +64,6 @@ public actor CloudKitMailbox {
       record["recipient"] = recipient
       record["sender"] = sender
       record["body"] = encodedBody
-      record["created"] = Date.now
       return record
     }
     do {
@@ -102,7 +100,7 @@ public actor CloudKitMailbox {
         let changes = try await db.recordZoneChanges(inZoneWith: Self.zone, since: token)
         for (id, result) in changes.modificationResultsByID {
           guard let record = try? result.get().record, record.recordType == Self.recordType else { continue }
-          let created = (record["created"] as? Date) ?? record.creationDate ?? .distantPast
+          let created = record.creationDate ?? .distantPast
           if created < cutoff {
             obsolete.append(id)
             continue
@@ -159,12 +157,7 @@ public actor CloudKitMailbox {
 
   /// Whether a remote notification dictionary came from the signals zone subscription.
   public nonisolated static func isSignalNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
-    guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) else { return false }
-    if let id = notification.subscriptionID, id.hasPrefix(subscriptionPrefix) { return true }
-    if let zone = notification as? CKRecordZoneNotification, zone.recordZoneID?.zoneName == Self.zone.zoneName {
-      return true
-    }
-    return false
+    CKNotification(fromRemoteNotificationDictionary: userInfo)?.subscriptionID?.hasPrefix(subscriptionPrefix) == true
   }
 
   /// How many signal pushes arrived so far. Read it before taking signals and pass it to `waitForPush(after:upTo:)`:
