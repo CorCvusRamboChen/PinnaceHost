@@ -151,6 +151,7 @@ final class RemoteAccess {
 
   private func signOut() {
     polling?.cancel()
+    responder.setRelayServers([])
     tokensItem.delete()
     accountItem.delete()
     session = nil
@@ -163,17 +164,17 @@ final class RemoteAccess {
   /// poll, so it comes every 5 s while idle; while a phone is connected, every 30 s, as a second one seldom comes.
   /// Nothing polls while the Mac sleeps. First this Mac lists itself in the mailbox with fresh TURN credentials, for
   /// phones signed in to the account to find and relay with, trying again each poll until it has, and again every hour,
-  /// as the credentials last 24.
+  /// as the credentials last 24. The same TURN servers answer relayed attempts that come by any channel.
   private func poll(_ account: RemoteAccount, session: CloudflareSession) async {
-    var servers: [IceServerEntry] = []
     var listed: ContinuousClock.Instant?
     while !Task.isCancelled {
       do {
         if relistRequested || listed.map({ ContinuousClock.now - $0 >= .seconds(3600) }) ?? true {
           relistRequested = false
-          servers = [StunServers.entry] + (try await turnServers(for: account.turnKey))
+          let relays = try await turnServers(for: account.turnKey)
           let own = Mailbox.Host(key: deviceKey, name: LocalMac.name, addresses: LocalMac.addresses)
-          try await account.mailbox.register(own, iceServers: servers, api: session.api())
+          try await account.mailbox.register(own, iceServers: [StunServers.entry] + relays, api: session.api())
+          responder.setRelayServers(relays)
           listed = .now
         }
         for signal in try await account.mailbox.takeSignals(for: deviceKey, api: session.api()) {
@@ -181,8 +182,8 @@ final class RemoteAccess {
           let responder = self.responder
           let deviceKey = self.deviceKey
           let sender = signal.sender
-          Task { [servers] in
-            await responder.respond(to: offer, from: sender, via: "cloudflare", servers: servers) { answer in
+          Task {
+            await responder.respond(to: offer, from: sender, via: "cloudflare") { answer in
               try await account.mailbox.send(.answer(answer), from: deviceKey, to: sender, api: session.api())
             }
           }
@@ -201,7 +202,8 @@ final class RemoteAccess {
         log.error("Polling the mailbox failed: \(error.localizedDescription)")
         failure = "检查连接请求失败：\(error.localizedDescription)"
       }
-      try? await Task.sleep(for: hasSessions() ? .seconds(30) : .seconds(5))
+      // The tolerance lets macOS fold this wake-up into others nearby.
+      try? await Task.sleep(for: hasSessions() ? .seconds(30) : .seconds(5), tolerance: .seconds(1))
     }
   }
 

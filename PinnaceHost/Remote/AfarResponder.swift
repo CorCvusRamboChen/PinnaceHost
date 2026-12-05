@@ -25,11 +25,15 @@ nonisolated private final class IceLog: LogSink {
   }
 }
 
-/// Answers incoming ICE offers from any signaling channel (`CloudKitSignalChannel`, `RemoteAccess`, etc.),
-/// deduplicating attempt IDs across wakeups so a single offer never spawns two ICE agents.
+/// Answers incoming ICE offers from every signaling channel (`CloudKitSignalChannel`, `RemoteAccess`) the same way. A
+/// phone leaves one offer in each mailbox it shares with this Mac, so the first delivery of an attempt is answered,
+/// over the channel it came by, and every later one, from any channel, is ignored: one attempt, one ICE agent, one
+/// mapping of the NAT. What the Mac gathers with doesn't depend on the channel either (see `servers(for:)`).
 nonisolated final class AfarResponder: Sendable {
   private let answerAttempt: @Sendable (IceAgent, String, String) async throws -> AnswerOutcome?
   private let seenAttempts = Mutex<[(id: String, at: ContinuousClock.Instant)]>([])
+  /// This Mac's TURN servers with their credentials, while Cloudflare remote access is on (see `RemoteAccess`).
+  private let relayServers = Mutex<[IceServerEntry]>([])
 
   init(
     answerAttempt: @escaping @Sendable (IceAgent, String, String) async throws -> AnswerOutcome?
@@ -38,18 +42,36 @@ nonisolated final class AfarResponder: Sendable {
     self.answerAttempt = answerAttempt
   }
 
-  /// Gathers candidates with `servers`, hands the agent to the QUIC listener, sends the answer over `sendAnswer`, and
-  /// waits for ICE to pick a pair. Duplicate deliveries of the same `offer.attempt` are ignored.
+  /// Sets the TURN servers this Mac relays with, or none.
+  func setRelayServers(_ servers: [IceServerEntry]) {
+    relayServers.withLock { $0 = servers }
+  }
+
+  /// The public STUN servers always, and this Mac's TURN servers only when the phone offered relay candidates: relaying
+  /// is relay to relay (v1.md section 11), so without them a TURN allocation is never used.
+  private func servers(for offer: SignalBody.Ice) -> [IceServerEntry] {
+    guard offer.hasRelayCandidates else { return [StunServers.entry] }
+    let relays = relayServers.withLock { $0 }
+    if relays.isEmpty {
+      log.notice(
+        "Attempt \(offer.attempt.prefix(8), privacy: .public) offers relay candidates, but this Mac has no TURN server"
+      )
+    }
+    return ([StunServers.entry] + relays).merged()
+  }
+
+  /// Gathers candidates (see `servers(for:)`), hands the agent to the QUIC listener, sends the answer over
+  /// `sendAnswer`, and waits for ICE to pick a pair. Later deliveries of the same `offer.attempt`, by any channel, are
+  /// ignored.
   func respond(
     to offer: SignalBody.Ice,
     from phone: String,
     via channel: String,
-    servers: [IceServerEntry],
     sendAnswer: (SignalBody.Ice) async throws -> Void
   ) async {
     guard claimAttempt(offer.attempt) else { return }
     do {
-      let agent = try await IceAgent.gather(servers: servers.flatMap { server in
+      let agent = try await IceAgent.gather(servers: servers(for: offer).flatMap { server in
         server.urls.map { IceServer(url: $0, username: server.username ?? "", credential: server.credential ?? "") }
       })
       let candidates = try await agent.candidates()
