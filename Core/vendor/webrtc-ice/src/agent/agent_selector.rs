@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use stun::agent::*;
 use stun::attributes::*;
 use stun::fingerprint::*;
-use stun::integrity::*;
 use stun::message::*;
 use stun::textattrs::*;
 use tokio::time::{Duration, Instant};
@@ -17,6 +16,7 @@ use crate::control::*;
 use crate::network_type::NetworkType;
 use crate::priority::*;
 use crate::use_candidate::*;
+use crate::util::short_term_integrity;
 
 // async_trait expands to a #[must_use] fn returning a #[must_use] future (rustc 1.99 clippy)
 #[allow(clippy::double_must_use)]
@@ -133,9 +133,7 @@ impl AgentInternal {
                         Box::<UseCandidateAttr>::default(),
                         Box::new(AttrControlling(self.tie_breaker.load(Ordering::SeqCst))),
                         Box::new(PriorityAttr(pair.local.priority())),
-                        Box::new(MessageIntegrity::new_short_term_integrity(
-                            ufrag_pwd.remote_pwd.clone(),
-                        )),
+                        Box::new(short_term_integrity(&ufrag_pwd.remote_pwd)),
                         Box::new(FINGERPRINT),
                     ]);
                     (msg, result)
@@ -208,37 +206,51 @@ impl AgentInternal {
         let Some((local, conn)) = local.and_then(|c| c.get_conn().cloned().map(|conn| (c, conn))) else {
             return;
         };
-        let mut ticks = tokio::time::interval(interval);
-        for (index, target) in targets.into_iter().enumerate() {
-            if index % batch.max(1) == 0 {
-                ticks.tick().await;
-            }
-            if self.agent_conn.get_selected_pair().is_some() || self.done_tx.lock().await.is_none() {
+        let (username, integrity) = {
+            let ufrag_pwd = self.ufrag_pwd.lock().await;
+            if ufrag_pwd.remote_ufrag.is_empty() || ufrag_pwd.remote_pwd.is_empty() {
                 return;
             }
+            (
+                format!("{}:{}", ufrag_pwd.remote_ufrag, ufrag_pwd.local_ufrag),
+                short_term_integrity(&ufrag_pwd.remote_pwd),
+            )
+        };
+        let tie_breaker = self.tie_breaker.load(Ordering::SeqCst);
+        let is_controlling = self.is_controlling.load(Ordering::SeqCst);
+        let priority = PriorityAttr(local.priority());
+
+        let mut ticks = tokio::time::interval(interval);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        for chunk in targets.chunks(batch.max(1)) {
+            ticks.tick().await;
+            if self.agent_conn.done.load(Ordering::Relaxed) || self.agent_conn.get_selected_pair().is_some() {
+                return;
+            }
+            let role: Box<dyn Setter> = if is_controlling {
+                Box::new(AttrControlling(tie_breaker))
+            } else {
+                Box::new(AttrControlled(tie_breaker))
+            };
             let mut msg = Message::new();
-            let built = {
-                let ufrag_pwd = self.ufrag_pwd.lock().await;
-                let tie_breaker = self.tie_breaker.load(Ordering::SeqCst);
-                let role: Box<dyn Setter> = if self.is_controlling.load(Ordering::SeqCst) {
-                    Box::new(AttrControlling(tie_breaker))
-                } else {
-                    Box::new(AttrControlled(tie_breaker))
-                };
-                msg.build(&[
+            if msg
+                .build(&[
                     Box::new(BINDING_REQUEST),
                     Box::new(TransactionId::new()),
-                    Box::new(Username::new(
-                        ATTR_USERNAME,
-                        ufrag_pwd.remote_ufrag.clone() + ":" + ufrag_pwd.local_ufrag.as_str(),
-                    )),
+                    Box::new(Username::new(ATTR_USERNAME, username.clone())),
                     role,
-                    Box::new(PriorityAttr(local.priority())),
-                    Box::new(MessageIntegrity::new_short_term_integrity(ufrag_pwd.remote_pwd.clone())),
+                    Box::new(priority),
+                    Box::new(integrity.clone()),
                     Box::new(FINGERPRINT),
                 ])
-            };
-            if built.is_ok() {
+                .is_err()
+            {
+                continue;
+            }
+            for &target in chunk {
+                if self.agent_conn.done.load(Ordering::Relaxed) || self.agent_conn.get_selected_pair().is_some() {
+                    return;
+                }
                 let _ = conn.send_to(&msg.raw, target).await;
             }
         }
@@ -345,9 +357,7 @@ impl ControllingSelector for AgentInternal {
                 Box::new(Username::new(ATTR_USERNAME, username)),
                 Box::new(AttrControlling(self.tie_breaker.load(Ordering::SeqCst))),
                 Box::new(PriorityAttr(local.priority())),
-                Box::new(MessageIntegrity::new_short_term_integrity(
-                    ufrag_pwd.remote_pwd.clone(),
-                )),
+                Box::new(short_term_integrity(&ufrag_pwd.remote_pwd)),
                 Box::new(FINGERPRINT),
             ]);
             (msg, result)
@@ -398,7 +408,7 @@ impl ControllingSelector for AgentInternal {
                 log::error!("Success response from invalid candidate pair");
             }
         } else {
-            log::warn!(
+            log::debug!(
                 "discard message from ({}), unknown TransactionID 0x{:?}",
                 remote,
                 m.transaction_id
@@ -495,9 +505,7 @@ impl ControlledSelector for AgentInternal {
                 Box::new(Username::new(ATTR_USERNAME, username)),
                 Box::new(AttrControlled(self.tie_breaker.load(Ordering::SeqCst))),
                 Box::new(PriorityAttr(local.priority())),
-                Box::new(MessageIntegrity::new_short_term_integrity(
-                    ufrag_pwd.remote_pwd.clone(),
-                )),
+                Box::new(short_term_integrity(&ufrag_pwd.remote_pwd)),
                 Box::new(FINGERPRINT),
             ]);
             (msg, result)
@@ -550,7 +558,7 @@ impl ControlledSelector for AgentInternal {
                 log::error!("Success response from invalid candidate pair");
             }
         } else {
-            log::warn!(
+            log::debug!(
                 "discard message from ({}), unknown TransactionID 0x{:?}",
                 remote,
                 m.transaction_id

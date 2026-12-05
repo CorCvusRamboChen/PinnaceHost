@@ -99,9 +99,9 @@ final class DeviceTrust {
   /// first, for a phone that joined the account since the last look. Unknown keys that arrive while a look waits or
   /// runs share it, and looks begin at least `accountLookGap` apart: a run of unknown connections can't keep CloudKit
   /// busy, and each still gets a look of its own within seconds, so it can't crowd out a phone that just joined.
-  func standing(of key: String) async -> Standing {
+  func standing(of key: String, sameTailnetAccount: Bool = false) async -> Standing {
     if approved.contains(where: { $0.key == key }) { return .approved }
-    if isOnAccount(key) { return .onAccount }
+    if sameTailnetAccount || isOnAccount(key) { return .onAccount }
     guard directory != nil else { return .unknown }
     let look = accountLook ?? Task {
       if let lastAccountLook { try? await Task.sleep(until: lastAccountLook + Self.accountLookGap) }
@@ -226,13 +226,14 @@ final class DeviceTrust {
   /// stop password checks for everyone for a while; see `PairingLimiter`. A phone that gave a wrong one may try again
   /// in the same connection: it waits out its wait here, if short, rather than being turned away.
   func admit(
-    key: String, source: String, client: ClientInfo, password: String, paired: Bool
+    key: String, source: String, client: ClientInfo, password: String, paired: Bool,
+    sameTailnetAccount: Bool = false
   ) async -> AuthenticationFailure? {
     let wait = limiter.waitLeft(key: key, source: source)
     guard wait <= Self.longestPasswordWait else { return .tooManyAttempts }
     if wait > .zero { try? await Task.sleep(for: wait) }
     if paired, !isPairingOpen { return .pairingClosed }
-    if !paired, !isOnAccount(key) { return .denied }
+    if !paired, !sameTailnetAccount, !isOnAccount(key) { return .denied }
     guard limiter.mayAsk(key: key, source: source) else { return .tooManyAttempts }
     // Another phone's password is being checked: wait for it, a few seconds at most.
     for _ in 0..<50 where limiter.isChecking { try? await Task.sleep(for: .milliseconds(200)) }

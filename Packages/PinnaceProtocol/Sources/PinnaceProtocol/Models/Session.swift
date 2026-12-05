@@ -16,19 +16,27 @@ public struct HostInfo: Codable, Hashable, Sendable {
   /// made, and its list can say so without connecting. Nil when unlocked. Changes from here on come as `screenLocked`
   /// and `screenUnlocked`, once the session is ready.
   public var locked: MacUser?
+  /// Installed structured surface providers on this host (such as `["codex"]`), or nil when none is installed.
+  public var surfaceProviders: [String]?
 
   public init(
-    computerName: String, platform: HostPlatform, features: [HostFeature], controller: String?, locked: MacUser?
+    computerName: String,
+    platform: HostPlatform,
+    features: [HostFeature],
+    controller: String?,
+    locked: MacUser?,
+    surfaceProviders: [String]? = nil
   ) {
     self.computerName = computerName
     self.platform = platform
     self.features = features
     self.controller = controller
     self.locked = locked
+    self.surfaceProviders = surfaceProviders
   }
 
   enum CodingKeys: Int, CodingKey {
-    case computerName, platform, features, controller, locked
+    case computerName, platform, features, controller, locked, surfaceProviders
   }
 }
 
@@ -44,6 +52,8 @@ public enum HostFeature: Int, Codable, Hashable, Sendable {
   case launcher, menuBar, touchBar, textInput, unlock, audio
   /// The Mac has the phone's camera among its own, and may send `captureWanted`.
   case camera
+  /// Structured agent and terminal threads (`fetchSurfaceThreads`, `watchSurfaceThread`, `performSurfaceAction`).
+  case surfaces
 }
 
 /// How a session takes part. Only one session operates the Mac at a time; the others watch the same display.
@@ -81,7 +91,7 @@ public enum Controller: Codable, Hashable, Sendable {
 
 /// A client's choices for one session. The host always covers its own displays while a session runs.
 public struct SessionOptions: Codable, Hashable, Sendable {
-  /// The display the host makes for the phone.
+  /// The usable stage viewport in points the host sizes windows to.
   public var display: DisplaySize
   /// The bitrate the host aims for, in bits per second: it climbs there as fast as the network shows room, and never
   /// above.
@@ -129,7 +139,8 @@ public struct SessionOptions: Codable, Hashable, Sendable {
   }
 }
 
-/// A display in pixels. The host's displays are HiDPI, so half that in points.
+/// 2D integer dimensions: points for the session's stage viewport (`SessionOptions.display`, `resizeDisplay`,
+/// `sessionReady`, `display`), and pixels for encoded video (`StreamQuality.size`, `CameraWant.size`).
 public struct DisplaySize: Codable, Hashable, Sendable {
   public var width: Int
   public var height: Int
@@ -151,21 +162,24 @@ public struct StreamQuality: Codable, Hashable, Sendable {
   public var fps: Int
   /// 4:4:4, every pixel's own color, which keeps colored text sharp; otherwise 4:2:0.
   public var fullChroma: Bool
-  /// The video's size as a fraction of the display's; the phone stretches it back.
+  /// Resolution tier (`1.0`, `0.75`, `0.5`) relative to the stage's native capture size.
   public var scale: Double
   /// HDR: 10-bit Display P3 with the HLG transfer function; otherwise 8-bit SDR.
   public var hdr: Bool
+  /// Encoded video dimensions in pixels.
+  public var size: DisplaySize
 
-  public init(bitrate: Int, fps: Int, fullChroma: Bool, scale: Double, hdr: Bool) {
+  public init(bitrate: Int, fps: Int, fullChroma: Bool, scale: Double, hdr: Bool, size: DisplaySize) {
     self.bitrate = bitrate
     self.fps = fps
     self.fullChroma = fullChroma
     self.scale = scale
     self.hdr = hdr
+    self.size = size
   }
 
   enum CodingKeys: Int, CodingKey {
-    case bitrate, fps, fullChroma, scale, hdr
+    case bitrate, fps, fullChroma, scale, hdr, size
   }
 }
 

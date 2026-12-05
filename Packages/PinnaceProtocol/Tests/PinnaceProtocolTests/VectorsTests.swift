@@ -1,3 +1,4 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 @testable import PinnaceProtocol
@@ -201,9 +202,20 @@ private struct Vectors: Codable, Equatable {
       .setAudio(on: false),
       .captureFailed(reason: .background),
       .captureFailed(reason: .off),
+      .showWindow(id: 4242),
+      .closeWindow(id: 4242),
+      .closeWindow(),
       .fetchDockMenu(path: "/Applications/Safari.app"),
       .pressDockMenuItem(path: "/Applications/Safari.app", item: [0, 1]),
       .setTouchBarValue(pid: 501, path: [0, 2], value: 0.5),
+      .fetchSurfaceThreads(provider: nil),
+      .fetchSurfaceThreads(provider: "codex"),
+      .watchSurfaceThread(provider: "codex", id: "thr_1", cursor: 128),
+      .unwatchSurfaceThread(provider: "codex", id: "thr_1"),
+      .performSurfaceAction(provider: "codex", id: "thr_1", action: .send(text: "fix it")),
+      .performSurfaceAction(provider: "codex", id: nil, action: .create(cwd: "/tmp", text: "init")),
+      .performSurfaceAction(provider: "codex", id: "thr_1", action: .approve(approvalID: "call_1", allow: true)),
+      .performSurfaceAction(provider: "codex", id: "thr_1", action: .interrupt),
     ]
     let responses: [ControlResponse] = [
       .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacELD),
@@ -224,6 +236,33 @@ private struct Vectors: Codable, Equatable {
         .buttons([TouchBarButton(path: [0, 0], symbol: "paintpalette", color: 0xFF2600, isSelected: true)]),
         .slider(TouchBarSlider(path: [0, 1], title: "R", value: 0.5, color: 0xFF383C)),
       ]),
+      .closeButton(rect: WireRect(CGRect(x: 0.025, y: 0.015, width: 0.09, height: 0.02))),
+      .closeButton(rect: nil),
+      .hello(host: HostInfo(
+        computerName: "Studio", platform: .macos, features: [.launcher, .surfaces], controller: nil, locked: nil,
+        surfaceProviders: ["codex"]
+      )),
+      .surfaceThreads(threads: [
+        SurfaceThread(
+          provider: "codex", id: "thr_1", title: "Fix build", cwd: "/tmp", updatedAt: 1_700_000_000,
+          status: .running(detail: "cargo test"), appPath: "/Applications/ChatGPT.app"
+        )
+      ]),
+      .surfaceUpdate(
+        provider: "codex", id: "thr_1", cursor: 512, reset: false,
+        blocks: [
+          SurfaceBlock(id: "b1", body: .input(text: "hi")),
+          SurfaceBlock(id: "b2", body: .markdown(text: "done")),
+          SurfaceBlock(id: "b3", body: .thought(text: "checking")),
+          SurfaceBlock(
+            id: "b4",
+            body: .command(command: "swift test", cwd: nil, output: "ok", exitCode: 0, isRunning: false)
+          ),
+          SurfaceBlock(id: "b5", body: .patch(summary: "1 file", diff: "+ok")),
+        ],
+        status: .awaitingApproval(id: "call_1", command: "rm -rf build", reason: nil)
+      ),
+      .surfaceActionFailed(message: "Unavailable"),
     ]
     let messages = try requests.map { Message(direction: "request", cbor: hex(try CBOREncoder().encode($0))) }
       + responses.map { Message(direction: "response", cbor: hex(try CBOREncoder().encode($0))) }

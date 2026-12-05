@@ -41,7 +41,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private var stream: SCStream?
   /// `stop()` was called, maybe before the capture had started.
   private var isStopped = false
-  private var geometry: DisplaySize
+  private var areaSize: DisplaySize
   private var maxBitrate: Int
   /// The most frames a second the phone wants, at most the capture's 60.
   private let maxFrameRate: Int
@@ -119,7 +119,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public init(
     displayID: CGDirectDisplayID,
     menuBarHeight: Int,
-    geometry: DisplaySize,
+    areaSize: DisplaySize,
     maxBitrate: Int,
     maxFrameRate: Int,
     fitsContent: Bool,
@@ -133,7 +133,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   ) {
     self.displayID = displayID
     self.menuBarHeight = menuBarHeight
-    self.geometry = geometry
+    self.areaSize = areaSize
     self.maxBitrate = maxBitrate
     self.maxFrameRate = min(max(maxFrameRate, 1), 60)
     self.fitsContent = fitsContent
@@ -145,7 +145,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.onQuality = onQuality
     self.backlog = backlog
     let start = Self.initialBitrate(for: maxBitrate)
-    quality = StreamQuality(bitrate: start, fps: 30, fullChroma: false, scale: 1, hdr: highDynamicRange)
+    quality = StreamQuality(bitrate: start, fps: 30, fullChroma: false, scale: 1, hdr: highDynamicRange, size: areaSize)
     super.init()
     let initial = ladder(for: start)
     ladderScale = initial.tierScale
@@ -195,7 +195,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       wake()
     }
     let base = captureBaseSize()
-    log.info("Capturing display \(self.displayID) at \(base.width)x\(base.height) (requested \(self.geometry.width)x\(self.geometry.height))")
+    log.info("Capturing display \(self.displayID) at \(base.width)x\(base.height) (area \(self.areaSize.width)x\(self.areaSize.height)pt)")
   }
 
   public func stop() {
@@ -212,18 +212,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     encoder = nil
   }
 
-  /// Follows the display to its new size.
-  public func displayResized(to geometry: DisplaySize) {
-    self.geometry = geometry
-    reshapeDisplay()
-  }
-
-  /// Follows the display's points changing, which crops a different area of it.
-  public func displayChanged() {
-    reshapeDisplay()
-  }
-
-  private func reshapeDisplay() {
+  /// Follows the stage's usable area changing in points.
+  public func areaChanged(to areaSize: DisplaySize) {
+    self.areaSize = areaSize
     let previous = quality
     let updated = ladder(for: quality.bitrate)
     ladderScale = updated.tierScale
@@ -525,40 +516,35 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     [NSNumber(value: bitrate * 5 / 2 / 8), NSNumber(value: 1.0)] as CFArray
   }
 
-  /// Native usable pixel size of the virtual display, capped at `geometry`: 1:1 with `geometry` on 2x HiDPI displays,
-  /// and 1:1 with the display's native 1x pixels on non-HiDPI VMs so `ScreenCaptureKit` never blurs via 2x bilinear
-  /// upscaling before encoding.
+  /// Native pixel size and capture rectangle of `areaSize` on the virtual display.
   private func captureBaseSize() -> (width: Int, height: Int, sourceRect: CGRect) {
-    let points = CGDisplayBounds(displayID).size
+    let bounds = CGDisplayBounds(displayID).size
     let menuBar = CGFloat(menuBarHeight)
+    let availWidth = max(2, bounds.width)
+    let availHeight = max(2, bounds.height - menuBar - CGFloat(VirtualDisplay.dockStrip))
     let sourceRect = CGRect(
       x: 0,
       y: menuBar,
-      width: max(2, points.width),
-      height: max(2, points.height - menuBar - CGFloat(VirtualDisplay.dockStrip))
+      width: min(availWidth, CGFloat(max(2, areaSize.width))),
+      height: min(availHeight, CGFloat(max(2, areaSize.height)))
     )
     let ppp = CGDisplayCopyDisplayMode(displayID).map { max(1, $0.pixelWidth / max($0.width, 1)) } ?? 2
-    let nativeWidth = Int(sourceRect.width.rounded()) * ppp
-    let nativeHeight = Int(sourceRect.height.rounded()) * ppp
     return (
-      width: max(2, min(geometry.width, nativeWidth)),
-      height: max(2, min(geometry.height, nativeHeight)),
+      width: max(2, (Int(sourceRect.width.rounded()) * ppp) & ~1),
+      height: max(2, (Int(sourceRect.height.rounded()) * ppp) & ~1),
       sourceRect: sourceRect
     )
   }
 
   /// What to send at `bitrate`: below about 3 Mbps 30 frames a second, below 1.5 Mbps a smaller picture, and full
-  /// chroma scaled by encoded pixel area (~16 Mbps on 2x HiDPI, ~4–6 Mbps on 1x displays so colored text stays sharp).
+  /// chroma scaled by encoded pixel area (~16 Mbps at 4 MP, ~4 Mbps on small viewports).
   private func ladder(
     for bitrate: Int,
     forcingTierScale: Double? = nil,
     forcingFullChroma: Bool? = nil
   ) -> (quality: StreamQuality, tierScale: Double) {
     let base = captureBaseSize()
-    let areaRatio = min(
-      1.0,
-      Double(base.width * base.height) / Double(max(geometry.width * geometry.height, 1))
-    )
+    let areaRatio = min(1.0, Double(base.width * base.height) / 4_000_000)
     let fast = bitrate >= (quality.fps == 60 ? 2_500_000 : 3_000_000)
     let tierScale = forcingTierScale ?? {
       switch bitrate {
@@ -570,12 +556,14 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let chromaDown = max(2_500_000, Int((10_000_000 * areaRatio).rounded()))
     let chromaUp = max(4_000_000, Int((16_000_000 * areaRatio).rounded()))
     let fullChroma = fullChromaAllowed && (forcingFullChroma ?? (bitrate >= (quality.fullChroma ? chromaDown : chromaUp)))
-    let encodedWidth = max(2, Int(Double(base.width) * tierScale) & ~1)
-    let effectiveScale = Double(encodedWidth) / Double(max(geometry.width, 1))
+    let size = DisplaySize(
+      width: max(2, Int(Double(base.width) * tierScale) & ~1),
+      height: max(2, Int(Double(base.height) * tierScale) & ~1)
+    )
     return (
       StreamQuality(
-        bitrate: bitrate, fps: min(fast ? 60 : 30, maxFrameRate), fullChroma: fullChroma, scale: effectiveScale,
-        hdr: highDynamicRange
+        bitrate: bitrate, fps: min(fast ? 60 : 30, maxFrameRate), fullChroma: fullChroma, scale: tierScale,
+        hdr: highDynamicRange, size: size
       ),
       tierScale
     )
@@ -601,10 +589,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private func configuration() -> SCStreamConfiguration {
     let configuration = SCStreamConfiguration()
     let base = captureBaseSize()
-    // Even sizes, which 4:2:0 needs.
-    configuration.width = max(2, Int(Double(base.width) * ladderScale) & ~1)
-    configuration.height = max(2, Int(Double(base.height) * ladderScale) & ~1)
-    // Everything but the menu bar and the Dock strip, which the phone doesn't show, in the display's points.
+    configuration.width = quality.size.width
+    configuration.height = quality.size.height
     configuration.sourceRect = base.sourceRect
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
     configuration.pixelFormat = switch (quality.fullChroma, highDynamicRange) {
@@ -623,9 +609,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
 }
 
 private extension StreamQuality {
-  /// As the log shows it: `30000 kbps 60 fps 4:4:4 ×1.00`.
+  /// As the log shows it: `30000 kbps 60 fps 4:4:4 2324x2008`.
   var summary: String {
-    String(format: "%d kbps %d fps %@ ×%.2f", bitrate / 1000, fps, fullChroma ? "4:4:4" : "4:2:0", scale)
+    String(format: "%d kbps %d fps %@ %dx%d", bitrate / 1000, fps, fullChroma ? "4:4:4" : "4:2:0", size.width, size.height)
   }
 }
 

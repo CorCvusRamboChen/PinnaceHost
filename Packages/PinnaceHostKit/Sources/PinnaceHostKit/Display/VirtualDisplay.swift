@@ -9,82 +9,92 @@ import PinnaceProtocol
 
 private let log = Logger.host("VirtualDisplay")
 
-/// A display that exists only for the phone, HiDPI where macOS allows it, made with CoreGraphics' private virtual
-/// display API.
+/// A virtual stage display made with CoreGraphics' private virtual display API.
 ///
-/// It goes away when this object does, except while the Mac's own displays sleep: WindowServer then puts off removing
-/// it until they wake. So the host keeps them awake until it lets its last display go.
+/// The underlying `CGVirtualDisplay` holds a square HiDPI canvas that only grows when needed, while `area` exposes the
+/// active window sub-rectangle on it: turning the phone, toggling content density, or fitting larger windows updates
+/// `area` immediately without reconfiguring `WindowServer`.
 @MainActor
 public final class VirtualDisplay {
+  private static let vendorID: UInt32 = 0x5049
+  private static let productID: UInt32 = 0x4E41
+  private static let maxPixels = 4096
+  /// macOS `CoreDisplay` synthesizes `@2x` HiDPI modes only once a virtual display's pixel side reaches 1600 px (800 pt);
+  /// `area` on top of the canvas has no lower bound.
+  private static let minHiDPISide = 800
+  /// The mode's transfer function that makes the display HDR, with five times SDR white's headroom; 0 is SDR.
+  private static let perceptualQuantizer: UInt32 = 1
+
   private let display: CGVirtualDisplay
-  public private(set) var geometry: DisplaySize
-  /// HDR only when the phone shows it: apps draw differently on an HDR display, and pay for it, as Mail's web views do
-  /// moving onto one, even when the stream would show none of it.
+  /// The usable stage viewport in points requested by the operating client.
+  public private(set) var viewport: DisplaySize
+  /// The active usable stage area in points (`viewport` scaled up by `pointScale` when a window needs more room).
+  public private(set) var areaSize: DisplaySize
+  /// HDR only when the phone shows it: apps draw differently on an HDR display, and pay for it, even when the stream
+  /// would show none of it.
   public let highDynamicRange: Bool
-  /// Points at the bottom of the display that no window and no pointer uses and the stream leaves out. The Dock comes
-  /// up on a display when the pointer reaches its bottom edge, which the pointer then can't.
+  /// Points at the bottom of the display that no window and no pointer uses and the stream leaves out, so the pointer
+  /// never reaches the bottom edge to wake the Dock.
   public nonisolated static let dockStrip = 32
-  /// The menu bar's height in points when macOS puts one on the display, 0 when it doesn't. The display is that much
-  /// taller, and its top is left out of `area` and of the stream.
+  /// The menu bar's height in points when macOS puts one on the display, 0 when it doesn't.
   public private(set) var menuBarHeight = 0
 
   public var id: CGDirectDisplayID { display.displayID }
 
-  public init?(_ geometry: DisplaySize, highDynamicRange: Bool) async {
+  /// Two when macOS gives the display its HiDPI mode, one on virtual machines that ignore `hiDPI = 1`.
+  private var pixelsPerPoint = 2
+  /// Usable square side of the underlying `CGVirtualDisplay` canvas in points.
+  private var canvasSide = 0
+  /// Scale factor applied to `viewport` while making room for a window larger than `viewport`.
+  public private(set) var pointScale = 1.0
+
+  public init?(_ viewport: DisplaySize, highDynamicRange: Bool) async {
+    let savedPhysical = Self.physicalModes()
     let descriptor = CGVirtualDisplayDescriptor()
     descriptor.queue = .main
     descriptor.name = "Pinnace"
-    descriptor.maxPixelsWide = 4096
-    descriptor.maxPixelsHigh = 4096
-    descriptor.sizeInMillimeters = CGSize(width: 70, height: 150)
-    descriptor.vendorID = 0x5049
-    descriptor.productID = 0x4E41
-    // Display P3, an iPhone screen's gamut.
+    descriptor.maxPixelsWide = UInt32(Self.maxPixels)
+    descriptor.maxPixelsHigh = UInt32(Self.maxPixels)
+    descriptor.sizeInMillimeters = CGSize(width: 200, height: 200)
+    descriptor.vendorID = Self.vendorID
+    descriptor.productID = Self.productID
     descriptor.redPrimary = CGPoint(x: 0.680, y: 0.320)
     descriptor.greenPrimary = CGPoint(x: 0.265, y: 0.690)
     descriptor.bluePrimary = CGPoint(x: 0.150, y: 0.060)
     descriptor.whitePoint = CGPoint(x: 0.3127, y: 0.3290)
     descriptor.terminationHandler = { _, _ in }
-    // ColorSync registers a device for good for every serial it sees, and after any display change reads its whole
-    // registry once per device. Input methods wait for that, and every app coming forward waits for its input method:
-    // 10 s and more with a couple of hundred devices. So displays share the lowest serials, each taking the first that
-    // no other display holds, one still held being refused, and the host never adds more than 4 devices: one phone's,
-    // the spare, and one of each still going away.
+    // ColorSync registers a device permanently per serial and re-reads its whole registry after display changes, so at
+    // most 4 serials are ever shared across active, spare, and departing displays.
     guard let display = (1...4).firstNonNil({ (serial: UInt32) -> CGVirtualDisplay? in
       descriptor.serialNum = serial
       return CGVirtualDisplay(descriptor: descriptor)
     }) else { return nil }
     log.notice("Display \(display.displayID) made with serial \(descriptor.serialNum)")
     self.display = display
-    self.geometry = geometry
+    self.viewport = viewport
+    self.areaSize = DisplaySize(width: max(2, viewport.width), height: max(2, viewport.height))
     self.highDynamicRange = highDynamicRange
-    // The first mode a new display gets is its 1x one, however HiDPI its settings; only a later change picks the
-    // HiDPI mode. Start one point narrower (so 4096-capped widths never overflow 4096) and then apply the real size.
-    let initial = usablePoints(for: geometry, chrome: Self.dockStrip)
-    let probeWidth = max(1, initial.width - 1)
-    await apply(width: probeWidth, height: initial.height + Self.dockStrip)
+
+    // A new `CGVirtualDisplay` starts on its 1x mode on first apply and switches to `@2x` on a subsequent mode change.
+    let initial = clampedArea(width: viewport.width, height: viewport.height, chrome: Self.dockStrip)
+    let initialSide = max(Self.minHiDPISide, initial.width, initial.height)
+    let probeWidth = max(1, initialSide - 1)
+    await applyMode(width: probeWidth, height: initialSide + Self.dockStrip)
     menuBarHeight = measureMenuBar()
-    // Virtual machines that ignore `hiDPI = 1` outright already settle at `probeWidth` 1x here, avoiding an extra pass.
     if let mode = CGDisplayCopyDisplayMode(id), mode.width == probeWidth, mode.pixelWidth == mode.width {
-      log.notice("Display \(self.id) has no HiDPI mode; using 1x mode with 1.25x point density")
+      log.notice("Display \(self.id) has no HiDPI mode; using 1x mode")
       pixelsPerPoint = 1
     }
-    await resize(to: geometry)
-    // Other Macs without HiDPI give a 1x mode at twice the points on the second apply; switch them to 1.25x density too.
+    await updateArea(scale: 1, restoringPhysical: savedPhysical)
     if pixelsPerPoint == 2, let mode = CGDisplayCopyDisplayMode(id), mode.pixelWidth == mode.width {
-      log.notice("Display \(self.id) has no HiDPI mode; using 1x mode with 1.25x point density")
+      log.notice("Display \(self.id) has no HiDPI mode; using 1x mode")
       pixelsPerPoint = 1
-      await resize(to: geometry)
+      canvasSide = 0
+      await updateArea(scale: 1, restoringPhysical: savedPhysical)
     }
   }
 
-  /// Two when macOS gives the display its HiDPI mode, one when it doesn't (where logical points are boosted 1.25x so
-  /// apps rasterize ~56% more real pixels per glyph while capturing 1:1 native pixels).
-  private var pixelsPerPoint = 2
-
-  /// How many displays ColorSync keeps registered that aren't connected. Each one slows every app coming forward after
-  /// a display change (see `init`); other tools that make virtual displays with new serials each time add them, and
-  /// only root can take them out, with `scripts/forget-displays.swift`. Takes seconds when there are hundreds.
+  /// How many displays ColorSync keeps registered that aren't connected.
   public nonisolated static func disconnectedColorSyncDisplays() -> Int {
     final class Found { var ids: Set<String> = [] }
     let found = Found()
@@ -105,81 +115,74 @@ public final class VirtualDisplay {
     return found.ids.subtracting(connected).count
   }
 
-  /// How many points the display has for each it has at the phone's size: above 1 while it makes room for a window
-  /// that can't be made as small as the phone's screen, which shows all of it, smaller. The stream stays the phone's
-  /// size either way. Set by `fit(_:)` for each window placed on the display.
-  public private(set) var pointScale = 1.0
-
-  /// The part of the display where windows go, in global coordinates, top-left origin, as `CGDisplayBounds` gives
-  /// them: below the menu bar and above the strip.
+  /// The part of the display where windows go, in global coordinates, top-left origin, as `CGDisplayBounds` gives them.
   public var area: CGRect {
     let bounds = CGDisplayBounds(id)
-    let menuBar = CGFloat(menuBarHeight)
     return CGRect(
       x: bounds.minX,
-      y: bounds.minY + menuBar,
-      width: bounds.width,
-      height: bounds.height - menuBar - CGFloat(Self.dockStrip)
+      y: bounds.minY + CGFloat(menuBarHeight),
+      width: CGFloat(areaSize.width),
+      height: CGFloat(areaSize.height)
     )
   }
 
-  /// Usable window-area size in points for `geometry`, clamped within `CGVirtualDisplay`'s 4096-pixel side limit
-  /// including `chrome`. On a 1x display without HiDPI, logical points are boosted 1.25x (`geometry * 0.625`, even-
-  /// aligned) so CoreText/AppKit rasterize ~56% more real pixels per glyph while `ScreenStreamer` captures 1:1.
-  private func evenIf1x(_ value: Int, roundingUp: Bool = false) -> Int {
-    pixelsPerPoint == 1 ? ((value + (roundingUp ? 1 : 0)) & ~1) : value
-  }
-
-  private func usablePoints(for geometry: DisplaySize, chrome: Int) -> (width: Int, height: Int) {
-    let factor = pixelsPerPoint == 2 ? 0.5 : 0.625
-    let rawWidth = Double(geometry.width) * factor
-    let rawHeight = Double(geometry.height) * factor
-    let most = Double(4096 / pixelsPerPoint)
-    let scale = min(1, most / max(rawWidth, 1), max(2, most - Double(chrome)) / max(rawHeight, 1))
-    return (
-      max(2, evenIf1x(Int((rawWidth * scale).rounded()))),
-      max(2, evenIf1x(Int((rawHeight * scale).rounded())))
-    )
-  }
-
-  /// Gives the display a new size and returns once CoreGraphics and AppKit have settled on it.
-  public func resize(to geometry: DisplaySize) async {
-    self.geometry = geometry
+  /// Updates the stage's usable viewport in points, growing the underlying canvas only when `viewport` exceeds it.
+  public func resize(to viewport: DisplaySize) async {
+    self.viewport = viewport
     pointScale = 1
-    let chrome = menuBarHeight + Self.dockStrip
-    let usable = usablePoints(for: geometry, chrome: chrome)
-    await apply(width: usable.width, height: usable.height + chrome)
+    await updateArea(scale: 1)
   }
 
-  /// Gives `area` just the room for `size` in points, keeping the display's shape, and no less than the phone's own size,
-  /// and returns once the display has it: larger for a window that can't be made as small as the phone's screen, back
-  /// to the phone's size for one that can. Returns whether the display's points changed.
+  /// Scales `area` proportionally to fit `size` in points (or back to `viewport` when `size` fits), growing the
+  /// underlying canvas only if needed. Returns whether `area` changed.
   @discardableResult
   public func fit(_ size: CGSize) async -> Bool {
-    let chrome = menuBarHeight + Self.dockStrip
-    let usable = usablePoints(for: geometry, chrome: chrome)
-    let width = Double(usable.width)
-    let height = Double(usable.height)
-    // The descriptor allows 4096 pixels a side, menu bar and strip included.
-    let most = Double(4096 / pixelsPerPoint)
-    let scale = min(max(size.width / width, size.height / height, 1), most / width, (most - Double(chrome)) / height)
-    guard scale != pointScale else { return false }
+    let width = Double(max(viewport.width, 2))
+    let height = Double(max(viewport.height, 2))
+    let maxSide = Double(Self.maxPixels / pixelsPerPoint - menuBarHeight - Self.dockStrip)
+    let limit = max(1, min(maxSide / width, maxSide / height))
+    let scale = min(max(size.width / width, size.height / height, 1), limit)
+    let previous = areaSize
     pointScale = scale
-    await apply(
-      width: evenIf1x(Int((width * scale).rounded(.up)), roundingUp: true),
-      height: evenIf1x(Int((height * scale).rounded(.up)), roundingUp: true) + chrome
-    )
-    return true
+    await updateArea(scale: scale)
+    return areaSize != previous
   }
 
-  /// The mode's transfer function that makes the display HDR, with five times SDR white's headroom, so apps draw
-  /// highlights brighter than white on it; 0 is SDR. Found by trying: the private API names neither.
-  private static let perceptualQuantizer: UInt32 = 1
+  private func clampedArea(width: Int, height: Int, chrome: Int) -> DisplaySize {
+    let maxSide = Double(max(2, Self.maxPixels / pixelsPerPoint - chrome))
+    let rawW = Double(max(width, 2))
+    let rawH = Double(max(height, 2))
+    let scale = min(1, maxSide / max(rawW, rawH))
+    let align = { [pixelsPerPoint] (value: Double) -> Int in
+      let rounded = max(2, Int(value.rounded()))
+      return pixelsPerPoint == 1 ? ((rounded + 1) & ~1) : rounded
+    }
+    return DisplaySize(width: align(rawW * scale), height: align(rawH * scale))
+  }
 
-  /// Gives the display one mode `width` by `height` points, `pixelsPerPoint` pixels to each, and returns once it has it.
-  private func apply(width: Int, height: Int) async {
+  private func updateArea(scale: Double, restoringPhysical saved: [CGDirectDisplayID: CGDisplayMode]? = nil) async {
+    let chrome = menuBarHeight + Self.dockStrip
+    let next = clampedArea(
+      width: Int((Double(max(viewport.width, 2)) * scale).rounded(.up)),
+      height: Int((Double(max(viewport.height, 2)) * scale).rounded(.up)),
+      chrome: chrome
+    )
+    areaSize = next
+    let maxSide = max(2, Self.maxPixels / pixelsPerPoint - chrome)
+    let neededSide = min(maxSide, max(Self.minHiDPISide, next.width, next.height))
+    if neededSide > canvasSide {
+      let baseline = saved ?? Self.physicalModes(excluding: id)
+      canvasSide = neededSide
+      await applyMode(width: neededSide, height: neededSide + chrome)
+      Self.restorePhysicalModes(baseline)
+    } else if let saved {
+      Self.restorePhysicalModes(saved)
+    }
+    keepPointerInsideArea()
+  }
+
+  private func applyMode(width: Int, height: Int) async {
     guard !isSettled(width: width, height: height, allowFallback1x: false) else { return }
-    keepPointerInside(width: width, height: height)
     let settings = CGVirtualDisplaySettings()
     settings.hiDPI = pixelsPerPoint == 2 ? 1 : 0
     settings.modes = [
@@ -194,36 +197,29 @@ public final class VirtualDisplay {
     }
   }
 
-  /// Pulls a pointer on this display into the usable area of `width` by `height` points so a shrink never clamps it
-  /// onto the bottom edge and wakes the Dock.
-  private func keepPointerInside(width: Int, height: Int) {
+  /// Pulls a pointer located anywhere on this display into `area` so shrinking `area` never leaves the pointer outside
+  /// it or on the bottom edge where it would wake the Dock.
+  private func keepPointerInsideArea() {
     let bounds = CGDisplayBounds(id)
-    guard let cursor = CGEvent(source: nil)?.location, bounds.contains(cursor) else { return }
-    let menuBar = CGFloat(menuBarHeight)
-    let safe = CGRect(
-      x: bounds.minX,
-      y: bounds.minY + menuBar,
-      width: CGFloat(width),
-      height: CGFloat(height - menuBarHeight - Self.dockStrip)
-    )
-    guard safe.width > 0, safe.height > 0, !safe.contains(cursor) else { return }
+    let safe = area
+    guard let cursor = CGEvent(source: nil)?.location,
+          bounds.contains(cursor), safe.width > 0, safe.height > 0, !safe.contains(cursor)
+    else { return }
     CGWarpMouseCursorPosition(CGPoint(
       x: min(max(cursor.x, safe.minX), safe.maxX - 1),
       y: min(max(cursor.y, safe.minY), safe.maxY - 1)
     ))
   }
 
-  /// Whether CoreGraphics and AppKit have both settled on the requested mode (`width * pixelsPerPoint` pixels, or
-  /// `width` 1x pixels when a VM ignores `hiDPI = 1`): `CGDisplayCopyDisplayMode` updates before `CGDisplayBounds`
-  /// and `NSScreen` do, and sizing windows or cropping the stream before those follow clamps both to the old bounds.
   private func isSettled(width: Int, height: Int, allowFallback1x: Bool) -> Bool {
     let pixelWidth = width * pixelsPerPoint
     let pixelHeight = height * pixelsPerPoint
     guard let mode = CGDisplayCopyDisplayMode(id) else { return false }
-    let matchesTarget = mode.pixelWidth == pixelWidth && mode.pixelHeight == pixelHeight
+    let matchesTarget = mode.width == width && mode.height == height
+      && mode.pixelWidth == pixelWidth && mode.pixelHeight == pixelHeight
     let matchesFallback1x = allowFallback1x && pixelsPerPoint == 2
-      && mode.width == width && mode.height == height
-      && mode.pixelWidth == width && mode.pixelHeight == height
+      && mode.pixelWidth == mode.width && mode.pixelHeight == mode.height
+      && (mode.width == width && mode.height == height || mode.width == pixelWidth && mode.height == pixelHeight)
     guard matchesTarget || matchesFallback1x else { return false }
     let bounds = CGDisplayBounds(id)
     guard Int(bounds.width.rounded()) == mode.width,
@@ -234,7 +230,6 @@ public final class VirtualDisplay {
       && Int(screen.frame.height.rounded()) == mode.height
   }
 
-  /// The menu bar's height from its screen's frame and visible frame, which differ at the top by the bar.
   private func measureMenuBar() -> Int {
     guard let screen = NSScreen.screens.first(where: { $0.displayID == id }) else {
       log.error("Display \(self.id) not in AppKit's screens; taken to have no menu bar")
@@ -243,5 +238,37 @@ public final class VirtualDisplay {
     let height = Int((screen.frame.maxY - screen.visibleFrame.maxY).rounded())
     log.notice("Menu bar on display \(self.id): \(height) points")
     return height
+  }
+
+  /// Active display modes of all online non-Pinnace displays, saved before `WindowServer` activates a multi-display
+  /// `DisplaySet` that may hold a stale resolution for a physical monitor.
+  private static func physicalModes(excluding virtualID: CGDirectDisplayID = 0) -> [CGDirectDisplayID: CGDisplayMode] {
+    var online = [CGDirectDisplayID](repeating: 0, count: 16)
+    var count: UInt32 = 0
+    CGGetOnlineDisplayList(16, &online, &count)
+    return Dictionary(
+      uniqueKeysWithValues: online.prefix(Int(count)).compactMap { id in
+        guard id != virtualID, CGDisplayVendorNumber(id) != vendorID, let mode = CGDisplayCopyDisplayMode(id) else {
+          return nil
+        }
+        return (id, mode)
+      }
+    )
+  }
+
+  /// Restores any physical display whose mode `WindowServer` switched when activating the virtual display's `DisplaySet`,
+  /// writing the current mode permanently into that `DisplaySet` so future connections don't switch it again.
+  private static func restorePhysicalModes(_ saved: [CGDirectDisplayID: CGDisplayMode]) {
+    let changed = saved.filter { id, mode in
+      CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != mode.ioDisplayModeID
+    }
+    guard !changed.isEmpty else { return }
+    var config: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+    for (id, mode) in changed {
+      log.notice("Restoring physical display \(id) to \(mode.width)x\(mode.height)pt (\(mode.pixelWidth)x\(mode.pixelHeight)px)")
+      CGConfigureDisplayWithDisplayMode(config, id, mode, nil)
+    }
+    CGCompleteDisplayConfiguration(config, .permanently)
   }
 }

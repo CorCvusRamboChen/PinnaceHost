@@ -43,7 +43,7 @@ async fn ice_selects_a_loopback_pair_and_quic_runs_over_it() {
     )
     .await
     .unwrap();
-    let client_side = Arc::new(client_config(&client, AcceptedKeys::only([host.key()])).unwrap());
+    let client_side = client_config(&client, AcceptedKeys::only([host.key()])).unwrap();
 
     listener.answerer().answer(host_agent, client_credentials.0, client_credentials.1);
     let (accepted, connected) = tokio::join!(
@@ -93,7 +93,7 @@ async fn stun_maps_the_nat_and_probing_still_selects_a_pair() {
     )
     .await
     .unwrap();
-    let client_side = Arc::new(client_config(&client, AcceptedKeys::only([host.key()])).unwrap());
+    let client_side = client_config(&client, AcceptedKeys::only([host.key()])).unwrap();
 
     listener.answerer().answer(host_agent, client_credentials.0, client_credentials.1);
     let (accepted, connected) = tokio::join!(

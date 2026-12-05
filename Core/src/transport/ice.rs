@@ -2,11 +2,12 @@
 //! becomes a socket that quinn runs on, with the same TLS, ALPN and preambles as on a listening port, kept open across
 //! sessions while ICE consent holds so checks and reconnects reuse the punched tunnel.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Debug, Formatter};
 use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -37,6 +38,8 @@ use super::quic;
 use super::{Connection, Error, PathKind, QUEUE};
 
 const ICE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Without TURN relay pairs, all STUN checks and 7 birthday-probe rounds complete within ~7.8 s.
+const PUNCH_TIMEOUT: Duration = Duration::from_secs(12);
 const GATHER_TIMEOUT: Duration = Duration::from_millis(1500);
 const CACHED_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Binding requests to a STUN server that hasn't answered go out again at these offsets from the first.
@@ -44,21 +47,22 @@ const STUN_RESENDS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(250),
 /// Two answers classify the NAT at once; with one answer, wait at most `STUN_SETTLE` for a second.
 const STUN_SETTLE: Duration = Duration::from_millis(400);
 const STUN_DEADLINE: Duration = Duration::from_millis(1200);
-/// The sockets sprayed toward a peer's server-reflexive candidate: one file descriptor each. Against M = 128 mapped
-/// ports among N = 64512, a round of K = 512 random probes hits with 1 - e^(-MK/N), about 64%; four rounds about 98%.
-const SPRAY_SOCKETS: usize = 128;
-/// Probes from a server-reflexive candidate: rounds of distinct random ports, `PROBE_BATCH` every `PROBE_INTERVAL`, so a
-/// round takes about a second, paced below gateways' flood protection.
-const PROBE_ROUND: usize = 512;
-const PROBE_ROUNDS: usize = 8;
+/// The sockets sprayed toward a peer's server-reflexive candidate: one file descriptor each. Against M = 96 mapped
+/// ports among N = 64512, a round of K = 448 random probes hits with 1 - e^(-MK/N), about 49%; four rounds (before
+/// `RELAY_DELAY`) about 93%, and all seven rounds on STUN-only channels over 99%.
+const SPRAY_SOCKETS: usize = 96;
+/// Probes from a server-reflexive candidate: rounds of distinct random ports, `PROBE_BATCH` every `PROBE_INTERVAL`, so
+/// a round takes ~1.12 s (~400 pkt/s, all 7 rounds in ~7.8 s), paced below gateways' flood protection.
+const PROBE_ROUND: usize = 448;
+const PROBE_ROUNDS: usize = 7;
 const PROBE_BATCH: usize = 4;
-const PROBE_INTERVAL: Duration = Duration::from_millis(8);
+const PROBE_INTERVAL: Duration = Duration::from_millis(10);
 /// Every unprivileged port: a carrier NAT that allocates port blocks may map a subscriber anywhere. 4500 (IPsec NAT
 /// traversal) is left out.
 const PROBE_PORTS: std::ops::RangeInclusive<u16> = 1024..=65_535;
 /// While punching, the peer's relay candidates wait this long: selection is final, and webrtc-ice would nominate a
-/// relayed pair 2 s into the checks, before the probes have had their rounds.
-const RELAY_DELAY: Duration = Duration::from_secs(4);
+/// relayed pair 2 s into the checks, before four rounds of probes (~93% hit rate) have run.
+const RELAY_DELAY: Duration = Duration::from_millis(4500);
 /// The RTP component: QUIC runs over the one component ICE checks here.
 const COMPONENT: u16 = 1;
 /// Larger than any datagram, so none is cut short on its way from the agent.
@@ -73,6 +77,15 @@ struct CachedPath {
 
 static CACHED_PATHS: LazyLock<Mutex<HashMap<String, CachedPath>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+fn close_cached(cached: CachedPath, reason: &'static [u8]) {
+    cached.endpoint.close(quinn::VarInt::from_u32(0), reason);
+    if let Some(agent) = cached.agent.upgrade() {
+        tokio::spawn(async move {
+            let _ = agent.close().await;
+        });
+    }
+}
+
 /// Opens a new QUIC session over the ICE tunnel cached for `host_key`, evicting it if it no longer answers.
 pub async fn connect_cached(host_key: &str, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
     let (agent, ep, remote, kind) = {
@@ -84,17 +97,22 @@ pub async fn connect_cached(host_key: &str, config: Arc<rustls::ClientConfig>) -
         let handshake = tokio::time::timeout(CACHED_HANDSHAKE_TIMEOUT, quic::handshake_on(ep, remote, config))
             .await
             .map_err(|_| Error::HandshakeTimeout(CACHED_HANDSHAKE_TIMEOUT))??;
-        let mut connection = handshake.finish().await?;
-        connection.path = kind;
+        let connection = handshake.finish().await?;
+        connection.set_path_kind(kind);
         Ok(connection)
     }
     .await;
     if attempt.is_err() {
-        let mut paths = CACHED_PATHS.lock().unwrap_or_else(PoisonError::into_inner);
-        if paths.get(host_key).is_some_and(|cached| Weak::ptr_eq(&cached.agent, &agent))
-            && let Some(removed) = paths.remove(host_key)
-        {
-            removed.endpoint.close(quinn::VarInt::from_u32(0), b"unreachable");
+        let evicted = {
+            let mut paths = CACHED_PATHS.lock().unwrap_or_else(PoisonError::into_inner);
+            paths
+                .get(host_key)
+                .is_some_and(|cached| Weak::ptr_eq(&cached.agent, &agent))
+                .then(|| paths.remove(host_key))
+                .flatten()
+        };
+        if let Some(removed) = evicted {
+            close_cached(removed, b"unreachable");
         }
     }
     attempt
@@ -124,6 +142,9 @@ pub struct IceAgent {
     mapping: Mapping,
     /// This side's server-reflexive candidate, on the socket its mapping was found with.
     reflexive: Option<String>,
+    has_local_relay: bool,
+    /// Set once both ends have relay candidates (`add_pair` pairs relay only with relay).
+    can_relay: AtomicBool,
 }
 
 impl IceAgent {
@@ -132,36 +153,44 @@ impl IceAgent {
     pub async fn gather(servers: &[IceServer], include_loopback: bool) -> Result<Self, Error> {
         let (stun, turn): (Vec<&IceServer>, Vec<&IceServer>) = servers.iter().partition(|server| server.url.starts_with("stun:"));
         let urls = turn.into_iter().map(server_url).collect::<Result<Vec<_>, _>>()?;
-        let candidate_types = if urls.is_empty() {
-            vec![CandidateType::Host]
-        } else {
+        let has_local_relay = !urls.is_empty();
+        let candidate_types = if has_local_relay {
             vec![CandidateType::Host, CandidateType::Relay]
+        } else {
+            vec![CandidateType::Host]
         };
-        let agent = Closing(Arc::new(
+        let agent = Closing::new(
             Agent::new(AgentConfig {
                 urls,
                 candidate_types,
                 network_types: vec![NetworkType::Udp4, NetworkType::Udp6],
                 multicast_dns_mode: MulticastDnsMode::Disabled,
                 include_loopback,
-                check_interval: Duration::from_millis(50),
+                check_interval: Duration::from_millis(150),
                 srflx_acceptance_min_wait: Some(Duration::from_millis(100)),
                 prflx_acceptance_min_wait: Some(Duration::from_millis(200)),
                 ..Default::default()
             })
             .await?,
-        ));
+        );
         let (sender, gathered) = mpsc::unbounded_channel();
-        agent.0.on_candidate(Box::new(move |candidate| {
+        agent.agent.on_candidate(Box::new(move |candidate| {
             // Only host and relay lines go out: the server-reflexive candidates are made here, from their own socket.
             if candidate.as_ref().is_none_or(|candidate| matches!(candidate.candidate_type(), CandidateType::Host | CandidateType::Relay)) {
                 let _ = sender.send(candidate.map(|candidate| format!("candidate:{}", candidate.marshal())));
             }
             Box::pin(std::future::ready(()))
         }));
-        agent.0.gather_candidates()?;
-        let (mapping, reflexive) = map_nat(&agent.0, &stun).await?;
-        Ok(IceAgent { agent, gathered, mapping, reflexive })
+        agent.agent.gather_candidates()?;
+        let (mapping, reflexive) = map_nat(&agent.agent, &stun).await?;
+        Ok(IceAgent {
+            agent,
+            gathered,
+            mapping,
+            reflexive,
+            has_local_relay,
+            can_relay: AtomicBool::new(false),
+        })
     }
 
     /// The candidates gathered, each once, until gathering finishes or `GATHER_TIMEOUT` passes. Lines are in the SDP
@@ -182,7 +211,7 @@ impl IceAgent {
     }
 
     pub async fn credentials(&self) -> (String, String) {
-        self.agent.0.get_local_user_credentials().await
+        self.agent.agent.get_local_user_credentials().await
     }
 
     /// Adds the other side's candidates and mapping. Where one side's NAT is symmetric and the other's is not, they
@@ -196,20 +225,23 @@ impl IceAgent {
                 Ok::<_, Error>(Arc::new(unmarshal_candidate(raw)?) as Arc<dyn Candidate + Send + Sync>)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if self.has_local_relay && remotes.iter().any(|remote| remote.candidate_type() == CandidateType::Relay) {
+            self.can_relay.store(true, Ordering::Relaxed);
+        }
         let punching = matches!(
             (self.mapping, peer),
             (Mapping::Dependent, Mapping::Independent) | (Mapping::Independent, Mapping::Dependent)
         );
         let (relays, direct): (Vec<_>, Vec<_>) =
             remotes.into_iter().partition(|remote| punching && remote.candidate_type() == CandidateType::Relay);
-        direct.iter().try_for_each(|remote| self.agent.0.add_remote_candidate(remote))?;
+        direct.iter().try_for_each(|remote| self.agent.agent.add_remote_candidate(remote))?;
         match (self.mapping, peer) {
             (Mapping::Dependent, Mapping::Independent) => self.spray().await?,
             (Mapping::Independent, Mapping::Dependent) => self.probe_peer(&direct),
             (ours, theirs) => log::info!("NAT {ours:?} with {theirs:?}: no birthday punching"),
         }
         if !relays.is_empty() {
-            let agent = Arc::downgrade(&self.agent.0);
+            let agent = Arc::downgrade(&self.agent.agent);
             tokio::spawn(async move {
                 tokio::time::sleep(RELAY_DELAY).await;
                 let Some(agent) = agent.upgrade().filter(|agent| agent.get_selected_candidate_pair().is_none()) else { return };
@@ -224,19 +256,21 @@ impl IceAgent {
 
     /// The controlling side: checks until a pair is selected, then runs QUIC over it as the client and caches the tunnel.
     pub async fn dial(self, remote_ufrag: String, remote_pwd: String, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
+        let timeout = if self.can_relay.load(Ordering::Relaxed) { ICE_TIMEOUT } else { PUNCH_TIMEOUT };
         let (_cancel, cancel) = mpsc::channel(1);
-        let conn = tokio::time::timeout(ICE_TIMEOUT, self.agent.0.dial(cancel, remote_ufrag, remote_pwd))
+        let conn = tokio::time::timeout(timeout, self.agent.agent.dial(cancel, remote_ufrag, remote_pwd))
             .await
-            .map_err(|_| Error::IceTimeout(ICE_TIMEOUT))??;
+            .map_err(|_| Error::IceTimeout(timeout))??;
         IcePath::new(self.agent, conn)?.connect(config).await
     }
 
     /// The controlled side: waits for the pair the controlling side selects.
     pub(super) async fn accept(self, remote_ufrag: String, remote_pwd: String) -> Result<IcePath, Error> {
+        let timeout = if self.can_relay.load(Ordering::Relaxed) { ICE_TIMEOUT } else { PUNCH_TIMEOUT };
         let (_cancel, cancel) = mpsc::channel(1);
-        let conn = tokio::time::timeout(ICE_TIMEOUT, self.agent.0.accept(cancel, remote_ufrag, remote_pwd))
+        let conn = tokio::time::timeout(timeout, self.agent.agent.accept(cancel, remote_ufrag, remote_pwd))
             .await
-            .map_err(|_| Error::IceTimeout(ICE_TIMEOUT))??;
+            .map_err(|_| Error::IceTimeout(timeout))??;
         IcePath::new(self.agent, conn)
     }
 
@@ -265,7 +299,7 @@ impl IceAgent {
                 }
                 .new_candidate_peer_reflexive()?,
             );
-            self.agent.0.add_local_candidate(&candidate).await?;
+            self.agent.agent.add_local_candidate(&candidate).await?;
         }
         log::info!("sprayed {SPRAY_SOCKETS} sockets toward the peer's server-reflexive candidate");
         Ok(())
@@ -282,7 +316,7 @@ impl IceAgent {
             return;
         };
         log::info!("probing {PROBE_ROUNDS} rounds of {PROBE_ROUND} random ports at {ip}");
-        self.agent.0.probe(probe_targets(ip), PROBE_BATCH, PROBE_INTERVAL);
+        self.agent.agent.probe(probe_targets(ip), PROBE_BATCH, PROBE_INTERVAL);
     }
 }
 
@@ -327,7 +361,8 @@ async fn map_nat(agent: &Agent, servers: &[&IceServer]) -> Result<(Mapping, Opti
     Ok((mapping, Some(format!("candidate:{}", candidate.marshal()))))
 }
 
-/// The IPv4 address of each STUN server, resolved concurrently; one that doesn't resolve is left out.
+/// The distinct IPv4 `SocketAddr` of each STUN server, resolved concurrently; duplicates and unresolved hosts are left
+/// out so two entries pointing at the same endpoint cannot masquerade as two independent NAT mappings.
 async fn stun_addresses(servers: &[&IceServer]) -> Vec<SocketAddr> {
     let mut lookups = JoinSet::new();
     for (index, server) in servers.iter().enumerate() {
@@ -345,7 +380,12 @@ async fn stun_addresses(servers: &[&IceServer]) -> Vec<SocketAddr> {
         resolved.push(item);
     }
     resolved.sort_unstable_by_key(|(index, _)| *index);
-    resolved.into_iter().map(|(_, addr)| addr).collect()
+    let mut seen = HashSet::new();
+    resolved
+        .into_iter()
+        .map(|(_, addr)| addr)
+        .filter(|addr| seen.insert(*addr))
+        .collect()
 }
 
 /// One socket sends a binding request to each address and reads the mapping each answer saw, in the order of the
@@ -361,7 +401,7 @@ async fn map_ports(addresses: &[SocketAddr]) -> Result<(Option<UdpSocket>, Vec<S
     let start = Instant::now();
     let mut round = 0;
     let mut first_answer: Option<Instant> = None;
-    let mut buffer = vec![0; DATAGRAM];
+    let mut buffer = vec![0; 1500];
     loop {
         let now = Instant::now();
         let deadline = first_answer.map_or(start + STUN_DEADLINE, |at| (at + STUN_SETTLE).min(start + STUN_DEADLINE));
@@ -431,18 +471,25 @@ fn raise_open_files() {
     }
 }
 
-/// Closes the agent when its last holder lets go, so its checks and gathering stop.
-struct Closing(Arc<Agent>);
+/// Closes the agent on the runtime it was created on when its owner lets go, even if dropped from an app thread
+/// (such as UniFFI freeing a cancelled `dial` future on Swift's executor).
+struct Closing {
+    agent: Arc<Agent>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Closing {
+    fn new(agent: Agent) -> Self {
+        Closing { agent: Arc::new(agent), runtime: tokio::runtime::Handle::current() }
+    }
+}
 
 impl Drop for Closing {
     fn drop(&mut self) {
-        let agent = Arc::clone(&self.0);
-        // Dropped off the runtime (say, from the app's own thread), there is nothing to close it on.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = agent.close().await;
-            });
-        }
+        let agent = Arc::clone(&self.agent);
+        self.runtime.spawn(async move {
+            let _ = agent.close().await;
+        });
     }
 }
 
@@ -463,7 +510,7 @@ impl IcePath {
         let local = conn.local_addr()?;
         let remote = conn.remote_addr().ok_or(Error::Closed)?;
         // The agent stores the pair before `dial` or `accept` returns, and the controlling side nominates only once.
-        let selected = agent.0.get_selected_candidate_pair();
+        let selected = agent.agent.get_selected_candidate_pair();
         let kind = selected.as_ref().map_or(PathKind::Unknown, |pair| {
             path_kind(pair.local.candidate_type(), pair.remote.candidate_type())
         });
@@ -481,6 +528,7 @@ impl IcePath {
                 )
             },
         );
+        log::info!("selected ICE pair: {pair}");
         let (outbound, mut sending) = mpsc::unbounded_channel::<Bytes>();
         let (inbound_sender, inbound) = mpsc::channel(QUEUE);
         let receiving = Arc::clone(&conn);
@@ -507,25 +555,25 @@ impl IcePath {
     async fn connect(self, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
         let (address, kind) = (self.remote, self.kind);
         let (ep, agent) = endpoint(self, None)?;
-        let mut connection = quic::handshake_on(ep.clone(), address, config).await?.finish().await?;
-        connection.path = kind;
-        if let Some(previous) = CACHED_PATHS
+        let connection = quic::handshake_on(ep.clone(), address, config).await?.finish().await?;
+        connection.set_path_kind(kind);
+        let replaced = CACHED_PATHS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(connection.peer_key().to_owned(), CachedPath { agent, endpoint: ep, remote: address, kind })
-        {
-            previous.endpoint.close(quinn::VarInt::from_u32(0), b"replaced");
+            .insert(connection.peer_key().to_owned(), CachedPath { agent, endpoint: ep, remote: address, kind });
+        if let Some(previous) = replaced {
+            close_cached(previous, b"replaced");
         }
         Ok(connection)
     }
 
     pub(super) async fn answer(self, server: quinn::ServerConfig, handoff: mpsc::Sender<Connection>) -> Result<(), Error> {
         let kind = self.kind;
-        let (ep, _) = endpoint(self, Some(server))?;
+        let (ep, agent) = endpoint(self, Some(server))?;
         let first = tokio::time::timeout(super::HANDSHAKE_TIMEOUT, async {
             let incoming = ep.accept().await.ok_or(Error::Closed)?;
-            let mut conn = quic::accept(incoming, ep.clone()).await?;
-            conn.path = kind;
+            let conn = quic::accept(incoming, ep.clone()).await?;
+            conn.set_path_kind(kind);
             Ok::<_, Error>(conn)
         })
         .await
@@ -539,8 +587,8 @@ impl IcePath {
                         let (ep, tx) = (ep.clone(), handoff.clone());
                         tokio::spawn(super::take_in(
                             async move {
-                                let mut conn = quic::accept(incoming, ep).await?;
-                                conn.path = kind;
+                                let conn = quic::accept(incoming, ep).await?;
+                                conn.set_path_kind(kind);
                                 Ok(conn)
                             },
                             tx,
@@ -548,6 +596,9 @@ impl IcePath {
                     }
                     () = handoff.closed() => {
                         ep.close(quinn::VarInt::from_u32(0), b"closed");
+                        if let Some(agent) = agent.upgrade() {
+                            let _ = agent.close().await;
+                        }
                         break;
                     }
                 }
@@ -569,18 +620,20 @@ fn path_kind(local: CandidateType, remote: CandidateType) -> PathKind {
 
 fn endpoint(path: IcePath, server: Option<quinn::ServerConfig>) -> Result<(quinn::Endpoint, Weak<Agent>), Error> {
     let runtime = quinn::default_runtime().ok_or_else(|| Error::QuicConfig("no async runtime".into()))?;
-    let weak_agent = Arc::downgrade(&path.agent.0);
+    let weak_agent = Arc::downgrade(&path.agent.agent);
     let arc_path = Arc::new(path);
     let ep = quinn::Endpoint::new_with_abstract_socket(EndpointConfig::default(), server, arc_path.clone(), runtime)?;
-    let ep_on_close = ep.clone();
+    let ep_on_close = Mutex::new(Some(ep.clone()));
     let agent_on_close = weak_agent.clone();
-    arc_path.agent.0.on_connection_state_change(Box::new(move |state| {
+    arc_path.agent.agent.on_connection_state_change(Box::new(move |state| {
         if matches!(state, ConnectionState::Failed | ConnectionState::Closed) {
             CACHED_PATHS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .retain(|_, cached| !Weak::ptr_eq(&cached.agent, &agent_on_close));
-            ep_on_close.close(quinn::VarInt::from_u32(0), b"ice closed");
+            if let Some(ep) = ep_on_close.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                ep.close(quinn::VarInt::from_u32(0), b"ice closed");
+            }
             let weak = agent_on_close.clone();
             tokio::spawn(async move {
                 if let Some(agent) = weak.upgrade() {
@@ -661,5 +714,75 @@ mod tests {
         round.sort_unstable();
         round.dedup();
         assert_eq!(round.len(), PROBE_ROUND - 1);
+    }
+
+    #[test]
+    fn dropping_agent_off_runtime_closes_underlying_ice_agent() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (closed_tx, mut closed_rx) = tokio::sync::oneshot::channel();
+        let ice_agent = runtime.block_on(async {
+            let gathered = IceAgent::gather(&[], true).await.unwrap();
+            let tx = Mutex::new(Some(closed_tx));
+            gathered.agent.agent.on_connection_state_change(Box::new(move |state| {
+                if state == ConnectionState::Closed
+                    && let Some(tx) = tx.lock().unwrap_or_else(PoisonError::into_inner).take()
+                {
+                    let _ = tx.send(());
+                }
+                Box::pin(std::future::ready(()))
+            }));
+            gathered
+        });
+
+        std::thread::spawn(move || {
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            drop(ice_agent);
+        })
+        .join()
+        .unwrap();
+
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), &mut closed_rx)
+                .await
+                .expect("Closing::drop should close the underlying Agent even off the Tokio runtime")
+                .unwrap();
+        });
+    }
+
+    #[tokio::test]
+    async fn closing_endpoint_breaks_state_callback_cycle_and_releases_agent() {
+        use webrtc_util::vnet::net::{Net, NetConfig};
+        let net = Net::new(Some(NetConfig {
+            static_ips: vec!["127.0.0.1".to_owned()],
+            ..Default::default()
+        }));
+        let conn = net.bind("127.0.0.1:50000".parse().unwrap()).await.unwrap();
+        conn.connect("127.0.0.1:50001".parse().unwrap()).await.unwrap();
+
+        let gathered = IceAgent::gather(&[], true).await.unwrap();
+        let path = IcePath::new(gathered.agent, conn).unwrap();
+        let (ep, weak_agent) = endpoint(path, None).unwrap();
+        assert!(weak_agent.upgrade().is_some());
+
+        ep.close(quinn::VarInt::from_u32(0), b"evicted");
+        if let Some(agent) = weak_agent.upgrade() {
+            let _ = agent.close().await;
+        }
+        drop(ep);
+
+        for _ in 0..100 {
+            if weak_agent.upgrade().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            weak_agent.upgrade().is_none(),
+            "IcePath/Endpoint/on_connection_state_change retained Arc<Agent> after close"
+        );
     }
 }

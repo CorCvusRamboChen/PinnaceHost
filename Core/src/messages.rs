@@ -70,11 +70,10 @@ pub enum Request {
     },
     ShowWindow {
         id: u32,
-        pid: i32,
     },
     CloseWindow {
-        id: u32,
-        pid: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
     },
     Unlock {
         password: String,
@@ -96,6 +95,25 @@ pub enum Request {
         pid: i32,
         path: Vec<u32>,
         value: f64,
+    },
+    FetchSurfaceThreads {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+    },
+    WatchSurfaceThread {
+        provider: String,
+        id: String,
+        cursor: u64,
+    },
+    UnwatchSurfaceThread {
+        provider: String,
+        id: String,
+    },
+    PerformSurfaceAction {
+        provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        action: SurfaceAction,
     },
 }
 
@@ -202,6 +220,24 @@ pub enum Response {
     DockMenu {
         path: String,
         items: Vec<MenuItem>,
+    },
+    CloseButton {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<Rect>,
+    },
+    SurfaceThreads {
+        threads: Vec<SurfaceThread>,
+    },
+    SurfaceUpdate {
+        provider: String,
+        id: String,
+        cursor: u64,
+        reset: bool,
+        blocks: Vec<SurfaceBlock>,
+        status: SurfaceStatus,
+    },
+    SurfaceActionFailed {
+        message: String,
     },
 }
 
@@ -318,6 +354,7 @@ pub enum Feature {
     Unlock,
     Audio,
     Camera,
+    Surfaces,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +381,9 @@ pub struct HostInfo {
     /// Whose password unlocks the screen; absent when it is unlocked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<MacUser>,
+    /// Installed structured surface providers (such as `["codex"]`); absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_providers: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +421,7 @@ pub struct StreamQuality {
     pub full_chroma: bool,
     pub scale: f64,
     pub hdr: bool,
+    pub size: DisplaySize,
 }
 
 /// How video arrived over one reporting interval: the payload of a `report` frame, client to host, once the session is
@@ -548,6 +589,95 @@ pub struct Rect {
     pub height: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum SurfaceStatus {
+    Idle {},
+    Running {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    AwaitingApproval {
+        id: String,
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Completed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceThread {
+    pub provider: String,
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub updated_at: i64,
+    pub status: SurfaceStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceBlock {
+    pub id: String,
+    pub body: SurfaceBlockBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum SurfaceBlockBody {
+    Input {
+        text: String,
+    },
+    Markdown {
+        text: String,
+    },
+    Thought {
+        text: String,
+    },
+    Command {
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        is_running: bool,
+    },
+    Patch {
+        summary: String,
+        diff: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum SurfaceAction {
+    Send {
+        text: String,
+    },
+    Create {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        text: String,
+    },
+    Approve {
+        approval_id: String,
+        allow: bool,
+    },
+    Interrupt {},
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,8 +744,9 @@ mod tests {
             Request::PressTouchBarItem { pid: 501, path: vec![0] },
             Request::FetchLauncher { cached_icons: vec!["/Applications/Safari.app".into()] },
             Request::OpenApp { path: "/Applications/Safari.app".into() },
-            Request::ShowWindow { id: 42, pid: 501 },
-            Request::CloseWindow { id: 42, pid: 501 },
+            Request::ShowWindow { id: 42 },
+            Request::CloseWindow { id: Some(42) },
+            Request::CloseWindow { id: None },
             Request::Unlock { password: "hunter2".into() },
             Request::SetAudio { on: false },
             Request::CaptureFailed { reason: CaptureFailure::Denied },
@@ -626,6 +757,20 @@ mod tests {
             Request::FetchDockMenu { path: "/Applications/Safari.app".into() },
             Request::PressDockMenuItem { path: "/Applications/Safari.app".into(), item: vec![7, 0] },
             Request::SetTouchBarValue { pid: 501, path: vec![0, 2], value: 0.5 },
+            Request::FetchSurfaceThreads { provider: None },
+            Request::FetchSurfaceThreads { provider: Some("codex".into()) },
+            Request::WatchSurfaceThread { provider: "codex".into(), id: "thr_1".into(), cursor: 128 },
+            Request::UnwatchSurfaceThread { provider: "codex".into(), id: "thr_1".into() },
+            Request::PerformSurfaceAction {
+                provider: "codex".into(),
+                id: Some("thr_1".into()),
+                action: SurfaceAction::Send { text: "fix it".into() },
+            },
+            Request::PerformSurfaceAction {
+                provider: "codex".into(),
+                id: None,
+                action: SurfaceAction::Interrupt {},
+            },
         ]
     }
 
@@ -646,6 +791,7 @@ mod tests {
                     features: vec![Feature::Launcher, Feature::MenuBar, Feature::TouchBar, Feature::TextInput, Feature::Unlock, Feature::Audio, Feature::Camera],
                     controller: Some("iPad".into()),
                     locked: Some(user()),
+                    surface_providers: Some(vec!["codex".into()]),
                 },
             },
             Response::PairingRequired {},
@@ -671,7 +817,14 @@ mod tests {
             Response::SessionFailed { message: "No codec in common".into() },
             Response::Display { display: DisplaySize { width: 100, height: 200 } },
             Response::Quality {
-                quality: StreamQuality { bitrate: 1, fps: 60, full_chroma: false, scale: 0.75, hdr: true },
+                quality: StreamQuality {
+                    bitrate: 1,
+                    fps: 60,
+                    full_chroma: false,
+                    scale: 0.75,
+                    hdr: true,
+                    size: DisplaySize { width: 1200, height: 900 },
+                },
             },
             Response::MenuBar { menu_bar: MenuBar { pid: 501, app_name: None, titles: vec!["Apple".into(), "Finder".into()] } },
             Response::Menu {
@@ -751,6 +904,40 @@ mod tests {
                 path: "/Applications/Safari.app".into(),
                 items: vec![MenuItem { title: "Quit".into(), is_enabled: true, mark: None, shortcut: None, submenu: None }],
             },
+            Response::CloseButton { rect: Some(rect()) },
+            Response::CloseButton { rect: None },
+            Response::SurfaceThreads {
+                threads: vec![SurfaceThread {
+                    provider: "codex".into(),
+                    id: "thr_1".into(),
+                    title: "Fix build".into(),
+                    cwd: Some("/tmp".into()),
+                    updated_at: 1_700_000_000,
+                    status: SurfaceStatus::Running { detail: Some("cargo test".into()) },
+                    app_path: Some("/Applications/ChatGPT.app".into()),
+                }],
+            },
+            Response::SurfaceUpdate {
+                provider: "codex".into(),
+                id: "thr_1".into(),
+                cursor: 512,
+                reset: false,
+                blocks: vec![
+                    SurfaceBlock { id: "b1".into(), body: SurfaceBlockBody::Input { text: "hi".into() } },
+                    SurfaceBlock {
+                        id: "b2".into(),
+                        body: SurfaceBlockBody::Command {
+                            command: "swift test".into(),
+                            cwd: None,
+                            output: "ok".into(),
+                            exit_code: Some(0),
+                            is_running: false,
+                        },
+                    },
+                ],
+                status: SurfaceStatus::Completed { detail: None },
+            },
+            Response::SurfaceActionFailed { message: "Unavailable".into() },
         ]
     }
 

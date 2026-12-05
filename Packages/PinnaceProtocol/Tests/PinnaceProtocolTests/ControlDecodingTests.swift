@@ -75,7 +75,7 @@ private let studio: [UInt8] = [0x66, 0x53, 0x74, 0x75, 0x64, 0x69, 0x6F]
 /// `quality` with its `scale`, field 3, in each form a float might take.
 @Test func floatsHaveOneForm() throws {
   func quality(_ scale: [UInt8]) -> Data {
-    Data([0xA1, 0x0D, 0xA1, 0x00, 0xA5, 0x00, 0x01, 0x01, 0x02, 0x02, 0xF5, 0x03] + scale + [0x04, 0xF4])
+    Data([0xA1, 0x0D, 0xA1, 0x00, 0xA6, 0x00, 0x01, 0x01, 0x02, 0x02, 0xF5, 0x03] + scale + [0x04, 0xF4, 0x05, 0xA2, 0x00, 0x03, 0x01, 0x04])
   }
   func scale(_ bytes: [UInt8]) throws -> Double {
     guard case .quality(let quality) = try ControlResponse.decode(quality(bytes)) else { return .nan }
@@ -99,7 +99,7 @@ private let studio: [UInt8] = [0x66, 0x53, 0x74, 0x75, 0x64, 0x69, 0x6F]
 
   func encoded(_ scale: Double) throws -> Data {
     try CBOREncoder().encode(ControlResponse.quality(StreamQuality(
-      bitrate: 1, fps: 2, fullChroma: true, scale: scale, hdr: false
+      bitrate: 1, fps: 2, fullChroma: true, scale: scale, hdr: false, size: DisplaySize(width: 3, height: 4)
     )))
   }
   #expect(try encoded(0.75) == quality([0xFA, 0x3F, 0x40, 0x00, 0x00]))

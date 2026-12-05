@@ -132,11 +132,12 @@ nonisolated final class RelaySession: @unchecked Sendable {
   func start() {
     queue.async { [self] in
       let key = connection.peerKey()
+      let sameTailnet = connection.isSameTailnetUser()
       peerKey = key
       receive()
       startDeadlines()
       Task { [weak self, trust, capabilities] in
-        let standing = await trust.standing(of: key)
+        let standing = await trust.standing(of: key, sameTailnetAccount: sameTailnet)
         let mayPair = await trust.isPairingOpen
         let told = await capabilities(key)
         self?.queue.async { [weak self] in self?.greet(standing: standing, mayPair: mayPair, capabilities: told) }
@@ -159,19 +160,34 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
+  /// Sends a control reply or push to a client in `admitted` or `session` phase (never during `admission` or `starting`).
+  func sendAdmitted(_ response: ControlResponse) {
+    queue.async { [self] in
+      guard phase == .admitted || phase == .session else { return }
+      sendControl(response)
+    }
+  }
+
+  func sendAdmitted(_ blob: Blob) {
+    queue.async { [self] in
+      guard phase == .admitted || phase == .session else { return }
+      sendBlob(blob)
+    }
+  }
+
   func cancel() {
     queue.async { [self] in stop() }
   }
 
-  func displayChanged() {
-    queue.async { [self] in streamer?.displayChanged() }
+  func areaChanged(to areaSize: DisplaySize) {
+    queue.async { [self] in streamer?.areaChanged(to: areaSize) }
   }
 
-  func displayResized(to geometry: DisplaySize) {
+  func displayResized(to display: DisplaySize, areaSize: DisplaySize) {
     queue.async { [self] in
       guard sessionReady else { return }
-      streamer?.displayResized(to: geometry)
-      sendControl(.display(geometry))
+      streamer?.areaChanged(to: areaSize)
+      sendControl(.display(display))
     }
   }
 
@@ -331,7 +347,10 @@ nonisolated final class RelaySession: @unchecked Sendable {
     case .captureFailed(let reason):
       log.notice("Client \(self.id.uuidString, privacy: .public) can't send its camera: \(String(describing: reason), privacy: .public)")
     default:
-      let reply = Reply(control: { [weak self] in self?.send($0) }, blob: { [weak self] in self?.send($0) })
+      let reply = Reply(
+        control: { [weak self] in self?.sendAdmitted($0) },
+        blob: { [weak self] in self?.sendAdmitted($0) }
+      )
       Task { [onControl] in await onControl(request, reply) }
     }
   }
@@ -499,11 +518,13 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// Checks the password the client gave, and lets it in, asks again after a wrong one, or closes the connection.
   private func admit(password: String, client: ClientInfo, paired: Bool) {
     guard let key = peerKey else { return stop() }
+    let sameTailnet = connection.isSameTailnetUser()
     admission = .finishing
     log.info("Client \(self.id.uuidString, privacy: .public) gave the password as \(client.name, privacy: .public) from \(self.source, privacy: .public)")
     pairingTask = Task { [weak self, trust, source, capabilities] in
       let failure = await trust.admit(
-        key: key, source: source, client: client, password: password, paired: paired
+        key: key, source: source, client: client, password: password, paired: paired,
+        sameTailnetAccount: sameTailnet
       )
       let told = await capabilities(key)
       self?.queue.async { [weak self] in
@@ -548,6 +569,9 @@ nonisolated final class RelaySession: @unchecked Sendable {
     sessionReady = true
     sendControl(.sessionReady(display: start.display, videoCodec: .hevc, audioCodec: .aacELD))
     sendControl(.controller(start.controller, showsWindow: start.showsWindow))
+    if start.controller == .you, let closeButton = start.closeButton {
+      sendControl(.closeButton(rect: closeButton))
+    }
     // `hello` said whether the screen was locked; a change since then wasn't sent (`Host/Protocol/v1.md`, 5.2).
     if ScreenLock.isLocked {
       Task { [weak self] in
@@ -561,7 +585,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     let streamer = ScreenStreamer(
       displayID: start.displayID,
       menuBarHeight: start.menuBarHeight,
-      geometry: start.display,
+      areaSize: start.areaSize,
       maxBitrate: options.maxBitrate,
       maxFrameRate: options.maxFPS ?? 60,
       fitsContent: options.fitsContent,
@@ -670,6 +694,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     streamer = nil
     CameraFeed.shared.leave(id)
     connection.close()
-    onFinished(sessionStarted)
+    let wasAdmitted = if case .admitted = admission { true } else { false }
+    onFinished(sessionStarted || wasAdmitted)
   }
 }

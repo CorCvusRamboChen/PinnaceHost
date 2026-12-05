@@ -84,6 +84,17 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   case requestCameraKeyframe
   /// The menu of the Dock tile of the app at `path`, as a right-click opens it, answering `fetchDockMenu`.
   case dockMenu(path: String, items: [MenuItem])
+  /// Where the active window's traffic-light button cluster sits on the phone's display, in fractions of its width and
+  /// height from its top-left; nil when no window on the display can be closed now.
+  case closeButton(rect: WireRect?)
+  /// Recent structured threads across active plugins, answering `fetchSurfaceThreads` and pushed when thread statuses change.
+  case surfaceThreads(threads: [SurfaceThread])
+  /// Incremental or initial structured blocks and status for thread `id`.
+  case surfaceUpdate(
+    provider: String, id: String, cursor: UInt64, reset: Bool, blocks: [SurfaceBlock], status: SurfaceStatus
+  )
+  /// A `performSurfaceAction` or `watchSurfaceThread` request could not be completed.
+  case surfaceActionFailed(message: String)
 
   /// A message's key is its case's position, and a field's its position in the case, so new ones go at the end.
   private enum CodingKeys: Int, CodingKey {
@@ -91,7 +102,8 @@ public enum ControlResponse: Codable, Hashable, Sendable {
     case authenticationFailed, sessionReady, controller, sessionFailed, display, quality, menuBar, menu, menuFailed
     case launcher, launched, launchFailed, awaitingWindow, noWindowOpened, windowClosed, closeFailed, touchBar
     case touchBarFailed, textInputFocus, textInputMoved, screenLocked, screenUnlocked, unlockFailed
-    case captureWanted, requestCameraKeyframe, dockMenu
+    case captureWanted, requestCameraKeyframe, dockMenu, closeButton
+    case surfaceThreads, surfaceUpdate, surfaceActionFailed
   }
   private enum HelloCodingKeys: Int, CodingKey { case host }
   private enum PasswordRequiredCodingKeys: Int, CodingKey { case user }
@@ -119,6 +131,10 @@ public enum ControlResponse: Codable, Hashable, Sendable {
   private enum UnlockFailedCodingKeys: Int, CodingKey { case reason }
   private enum CaptureWantedCodingKeys: Int, CodingKey { case camera }
   private enum DockMenuCodingKeys: Int, CodingKey { case path, items }
+  private enum CloseButtonCodingKeys: Int, CodingKey { case rect }
+  private enum SurfaceThreadsCodingKeys: Int, CodingKey { case threads }
+  private enum SurfaceUpdateCodingKeys: Int, CodingKey { case provider, id, cursor, reset, blocks, status }
+  private enum SurfaceActionFailedCodingKeys: Int, CodingKey { case message }
 }
 
 public enum AuthenticationFailure: Int, Codable, Hashable, Sendable {

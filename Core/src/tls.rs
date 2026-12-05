@@ -2,8 +2,8 @@
 //! by its key alone. Names, dates and chains are never looked at; the handshake signatures are checked by the ring
 //! provider, and key exchange uses post-quantum hybrid `X25519MLKEM768` (`0x11ec`).
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{
@@ -152,22 +152,33 @@ impl AcceptedKeys {
     }
 }
 
-/// `pinnace/1` end-to-end provider: mandates post-quantum hybrid `X25519MLKEM768` with no classical downgrade path.
-pub fn provider() -> Arc<CryptoProvider> {
+static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     let mut base = rustls::crypto::ring::default_provider();
     base.kx_groups = vec![&X25519_MLKEM768];
     Arc::new(base)
-}
+});
 
-/// Public HTTPS provider (Tailscale control plane, Headscale, DERP): prefers `X25519MLKEM768` first and retains
-/// classical ECDHE groups (`X25519`, `SECP256R1`, `SECP384R1`) via `hybrid_component` for 1-RTT fallback.
-pub fn webpki_provider() -> Arc<CryptoProvider> {
+static WEBPKI_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     let mut base = rustls::crypto::ring::default_provider();
     let mut kx_groups: Vec<&'static dyn SupportedKxGroup> = Vec::with_capacity(1 + base.kx_groups.len());
     kx_groups.push(&X25519_MLKEM768);
     kx_groups.extend(base.kx_groups);
     base.kx_groups = kx_groups;
     Arc::new(base)
+});
+
+static CLIENT_CONFIGS: LazyLock<Mutex<HashMap<(String, String), Arc<rustls::ClientConfig>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// `pinnace/1` end-to-end provider: mandates post-quantum hybrid `X25519MLKEM768` with no classical downgrade path.
+pub fn provider() -> Arc<CryptoProvider> {
+    Arc::clone(&PROVIDER)
+}
+
+/// Public HTTPS provider (Tailscale control plane, Headscale, DERP): prefers `X25519MLKEM768` first and retains
+/// classical ECDHE groups (`X25519`, `SECP256R1`, `SECP384R1`) via `hybrid_component` for 1-RTT fallback.
+pub fn webpki_provider() -> Arc<CryptoProvider> {
+    Arc::clone(&WEBPKI_PROVIDER)
 }
 
 /// Whether `provider` negotiates post-quantum `X25519MLKEM768` exclusively.
@@ -187,7 +198,26 @@ pub fn server_config(identity: &Identity, accepted: AcceptedKeys) -> Result<rust
     Ok(config)
 }
 
-pub fn client_config(identity: &Identity, accepted: AcceptedKeys) -> Result<rustls::ClientConfig, rustls::Error> {
+/// Builds or reuses a `rustls::ClientConfig`. Single-host pinned configs are cached per `(client_key, host_key)` so
+/// repeated checks and reconnects reuse TLS 1.3 session tickets and skip reparsing PKCS#8 keys without mixing hosts.
+pub fn client_config(
+    identity: &Identity,
+    accepted: AcceptedKeys,
+) -> Result<Arc<rustls::ClientConfig>, rustls::Error> {
+    let single_host = match &accepted {
+        AcceptedKeys::Only(keys) if keys.len() == 1 => keys.iter().next().cloned(),
+        _ => None,
+    };
+    if let Some(ref host_key) = single_host
+        && let Some(cached) = CLIENT_CONFIGS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(identity.key().to_owned(), host_key.clone()))
+            .cloned()
+    {
+        return Ok(cached);
+    }
+
     let provider = provider();
     let verifier = Arc::new(PinnedKeys::new(accepted, &provider));
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
@@ -196,7 +226,16 @@ pub fn client_config(identity: &Identity, accepted: AcceptedKeys) -> Result<rust
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(vec![identity.certificate().clone()], identity.rustls_key())?;
     config.alpn_protocols = vec![ALPN.to_vec()];
-    Ok(config)
+    let arc = Arc::new(config);
+
+    if let Some(host_key) = single_host {
+        let mut cache = CLIENT_CONFIGS.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache.insert((identity.key().to_owned(), host_key), Arc::clone(&arc));
+    }
+    Ok(arc)
 }
 
 /// The peer's key from the certificates its handshake presented, leaf first.
@@ -381,7 +420,11 @@ mod tests {
         let host_id = Identity::generate().unwrap();
         let client_id = Identity::generate().unwrap();
         let server_cfg = Arc::new(server_config(&host_id, AcceptedKeys::Any).unwrap());
-        let client_cfg = Arc::new(client_config(&client_id, AcceptedKeys::only([host_id.key()])).unwrap());
+        let client_cfg = client_config(&client_id, AcceptedKeys::only([host_id.key()])).unwrap();
+        assert!(Arc::ptr_eq(
+            &client_cfg,
+            &client_config(&client_id, AcceptedKeys::only([host_id.key()])).unwrap()
+        ));
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 5988));
         let (c_io, s_io) = tokio::io::duplex(64 * 1024);
 

@@ -9,7 +9,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::{Arc, LazyLock, OnceLock};
 
-use pinnace_core::tailnet::{self, LoginSession, TailnetNode, TailnetStatus};
+use pinnace_core::tailnet::{self, LoginSession, TailnetNode, TailnetPeer, TailnetStatus};
 use pinnace_core::tls::{self, AcceptedKeys};
 use pinnace_core::transport::{self, Carrier, IceServer, Mapping, PathKind};
 use pinnace_core::wire::{self, Channel};
@@ -108,12 +108,13 @@ pub enum Carrier {
     Quic,
 }
 
-/// What a connection's packets travel over: an address without ICE, or ICE's selected pair by its candidate types.
+/// What a connection's packets travel over: direct, LAN/punched P2P, Tailnet Peer Relay, or TURN/DERP relay.
 #[uniffi::remote(Enum)]
 pub enum PathKind {
     Direct,
     Lan,
     Punched,
+    PeerRelay,
     Relayed,
     Unknown,
 }
@@ -165,8 +166,8 @@ impl Identity {
 #[derive(uniffi::Object)]
 pub struct Connection {
     carrier: Carrier,
-    path_kind: PathKind,
     post_quantum: bool,
+    same_tailnet_user: bool,
     peer_key: String,
     peer_ip: String,
     sender: transport::Sender,
@@ -178,8 +179,8 @@ impl Connection {
     fn new(connection: transport::Connection) -> Arc<Self> {
         Arc::new(Connection {
             carrier: connection.carrier(),
-            path_kind: connection.path_kind(),
             post_quantum: connection.is_post_quantum(),
+            same_tailnet_user: connection.is_same_tailnet_user(),
             peer_key: connection.peer_key().to_string(),
             peer_ip: connection.address().ip().to_string(),
             sender: connection.sender(),
@@ -195,14 +196,19 @@ impl Connection {
         self.carrier
     }
 
-    /// The path as it was when the connection was made.
+    /// Live transport path classification, backed by a lock-free atomic in `Link`.
     pub fn path_kind(&self) -> PathKind {
-        self.path_kind
+        self.sender.path_kind()
     }
 
     /// Whether the connection negotiated post-quantum hybrid encryption (`X25519MLKEM768`).
     pub fn is_post_quantum(&self) -> bool {
         self.post_quantum
+    }
+
+    /// Whether the connection arrived over an authenticated WireGuard session of this host's own Tailnet user.
+    pub fn is_same_tailnet_user(&self) -> bool {
+        self.same_tailnet_user
     }
 
     /// QUIC's current round-trip estimate in milliseconds; 0 on the stream carrier, which has none.
@@ -311,16 +317,12 @@ static SINK: OnceLock<Arc<dyn LogSink>> = OnceLock::new();
 struct Bridge;
 
 impl log::Log for Bridge {
-    /// ICE down to its pings, which say which pairs were checked and how each ended; TURN, STUN and the core's own
-    /// records (the NAT and its punching) down to info, as TURN's debug records come for every relayed packet, one
-    /// of them the whole packet in decimal.
+    /// Forwards ICE, TURN, STUN and core transport milestones at `Info` and above (`Warn`, `Error`), keeping NAT
+    /// classification, punching, state transitions and errors while dropping per-packet `Debug`/`Trace` traffic.
     fn enabled(&self, metadata: &log::Metadata) -> bool {
         let target = metadata.target();
-        if target.starts_with("webrtc_ice") {
-            return true;
-        }
         metadata.level() <= log::Level::Info
-            && ["turn", "stun", "pinnace_core"].iter().any(|prefix| target.starts_with(prefix))
+            && ["webrtc_ice", "turn", "stun", "pinnace_core"].iter().any(|prefix| target.starts_with(prefix))
     }
 
     fn log(&self, record: &log::Record) {
@@ -342,7 +344,7 @@ pub fn set_log_sink(sink: Arc<dyn LogSink>) {
         return;
     }
     if log::set_logger(&Bridge).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
+        log::set_max_level(log::LevelFilter::Info);
     }
 }
 
@@ -440,10 +442,8 @@ impl IceAgent {
         remote_pwd: String,
         host_key: String,
     ) -> Result<Arc<Connection>, PinnaceError> {
-        let config = Arc::new(
-            tls::client_config(&identity.0, AcceptedKeys::only([host_key]))
-                .map_err(|error| PinnaceError::Identity(error.to_string()))?,
-        );
+        let config = tls::client_config(&identity.0, AcceptedKeys::only([host_key]))
+            .map_err(|error| PinnaceError::Identity(error.to_string()))?;
         on_runtime(async {
             let agent = self.agent.lock().await.take().ok_or_else(used_agent)?;
             Ok(Connection::new(agent.dial(remote_ufrag, remote_pwd, config).await?))
@@ -538,10 +538,8 @@ impl Listener {
 /// Connects to `host_key` over the ICE path cached from an earlier connection, evicting it if it no longer answers.
 #[uniffi::export]
 pub async fn connect_cached(identity: Arc<Identity>, host_key: String) -> Result<Arc<Connection>, PinnaceError> {
-    let config = Arc::new(
-        tls::client_config(&identity.0, AcceptedKeys::only([host_key.as_str()]))
-            .map_err(|error| PinnaceError::Identity(error.to_string()))?,
-    );
+    let config = tls::client_config(&identity.0, AcceptedKeys::only([host_key.as_str()]))
+        .map_err(|error| PinnaceError::Identity(error.to_string()))?;
     on_runtime(async move {
         transport::connect_cached(&host_key, config)
             .await
@@ -565,9 +563,8 @@ pub async fn connect(
     host_key: Option<String>,
 ) -> Result<Arc<Connection>, PinnaceError> {
     let accepted = host_key.map_or(AcceptedKeys::Any, |key| AcceptedKeys::only([key]));
-    let config = Arc::new(
-        tls::client_config(&identity.0, accepted).map_err(|error| PinnaceError::Identity(error.to_string()))?,
-    );
+    let config = tls::client_config(&identity.0, accepted)
+        .map_err(|error| PinnaceError::Identity(error.to_string()))?;
     on_runtime(async {
         let addresses = tokio::net::lookup_host((host.as_str(), port))
             .await
@@ -592,6 +589,16 @@ pub struct TailnetStatus {
     pub preferred_derp: u16,
     pub peer_count: u32,
     pub error: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct TailnetPeer {
+    pub ip: String,
+    pub name: String,
+    pub os: String,
+    pub online: bool,
+    pub same_user: bool,
+    pub is_pinnace: bool,
 }
 
 /// Generates a persistent 32-byte hex `MachineKey` stored once per device in Keychain across Tailscale sign-outs.
@@ -716,6 +723,14 @@ impl Tailnet {
         self.node.state_json()
     }
 
+    pub fn peers(&self) -> Vec<TailnetPeer> {
+        self.node.peers()
+    }
+
+    pub fn has_peer_ip(&self, ip: String) -> bool {
+        self.node.has_peer_ip(&ip)
+    }
+
     /// Routes incoming Tailnet UDP `:5988` QUIC connections into `listener`'s `accept()` queue.
     pub fn attach_listener(&self, listener: Arc<Listener>) -> Result<(), PinnaceError> {
         let _entered = RUNTIME.enter();
@@ -723,15 +738,19 @@ impl Tailnet {
         Ok(())
     }
 
-    /// Dials `host_key` over Tailnet (`allow_derp = false` for fast direct UDP only, `true` to permit DERP relay).
+    /// Dials a host over Tailnet by `host_key` and/or `ip` (`allow_derp = false` for fast direct UDP only).
     pub async fn dial(
         &self,
         identity: Arc<Identity>,
-        host_key: String,
+        host_key: Option<String>,
+        ip: Option<String>,
         allow_derp: bool,
     ) -> Result<Option<Arc<Connection>>, PinnaceError> {
         let node = Arc::clone(&self.node);
-        let conn = on_runtime(async move { node.dial(&identity.0, &host_key, allow_derp).await }).await?;
+        let conn = on_runtime(async move {
+            node.dial(&identity.0, host_key.as_deref(), ip.as_deref(), allow_derp).await
+        })
+        .await?;
         Ok(conn.map(Connection::new))
     }
 

@@ -20,8 +20,10 @@ use super::keys::{PrivateKey, TailnetState, format_prefixed_key, parse_prefixed_
 use super::noise::ClientHandshake;
 use super::tls_http::{CertVerify, dial_stream, http1_request, http1_upgrade};
 
-/// Advertises modern `HomeDERP` (`>= 111`), compact `AllowedIPs` (`>= 112`), and uncompressed JSON (`Compress: ""`).
-pub const CAPABILITY_VERSION: u16 = 115;
+/// Advertises modern `HomeDERP` (`>= 111`), compact `AllowedIPs` (`>= 112`), and Peer Relay client/alloc (`>= 121`).
+pub const CAPABILITY_VERSION: u16 = 121;
+pub const RELAY_CAPABLE_VERSION: u16 = 121;
+const RELAY_TARGET_SUFFIX: &str = "/cap/relay-target";
 const MAP_WATCHDOG: Duration = Duration::from_secs(120);
 const MAX_MAP_MSG_LEN: usize = 32 * 1024 * 1024;
 const H2_CHUNK_LEN: usize = 16 * 1024;
@@ -165,10 +167,34 @@ pub struct WireMapResponse {
     pub peers_changed_patch: Vec<WirePeerChange>,
     #[serde(rename = "OnlineChange", default)]
     pub online_change: BTreeMap<i64, bool>,
+    #[serde(rename = "PacketFilter", default)]
+    pub packet_filter: Option<Vec<WireFilterRule>>,
     #[serde(rename = "Domain", default)]
     pub domain: String,
     #[serde(rename = "UserProfiles", default)]
     pub user_profiles: Vec<WireUserProfile>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WireFilterRule {
+    #[serde(rename = "SrcIPs", default)]
+    pub src_ips: Vec<String>,
+    #[serde(rename = "CapGrant", default)]
+    pub cap_grant: Vec<WireCapGrant>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WireCapGrant {
+    #[serde(rename = "Dsts", default)]
+    pub dsts: Vec<String>,
+    #[serde(rename = "CapMap", default)]
+    pub cap_map: BTreeMap<String, serde_json::Value>,
+}
+
+impl WireCapGrant {
+    fn grants_relay_target(&self) -> bool {
+        self.cap_map.keys().any(|k| k.ends_with(RELAY_TARGET_SUFFIX))
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -195,6 +221,8 @@ pub struct WireNode {
     pub name: String,
     #[serde(rename = "User", default)]
     pub user: i64,
+    #[serde(rename = "Cap", default)]
+    pub cap: u16,
     #[serde(rename = "Key", default)]
     pub key: String,
     #[serde(rename = "DiscoKey", default)]
@@ -203,8 +231,6 @@ pub struct WireNode {
     pub addresses: Vec<String>,
     #[serde(rename = "Endpoints", default)]
     pub endpoints: Vec<String>,
-    #[serde(rename = "DERP", default)]
-    pub legacy_derp: String,
     #[serde(rename = "HomeDERP", default)]
     pub home_derp: u16,
     #[serde(rename = "Online", default)]
@@ -229,6 +255,8 @@ pub struct WireNodeHostinfo {
 pub struct WirePeerChange {
     #[serde(rename = "NodeID", default)]
     pub node_id: i64,
+    #[serde(rename = "Cap", default)]
+    pub cap: Option<u16>,
     #[serde(rename = "DERPRegion", default)]
     pub derp_region: u16,
     #[serde(rename = "Endpoints", default)]
@@ -244,6 +272,8 @@ pub struct WirePeerChange {
 #[derive(Debug, Clone)]
 pub struct PeerInfo {
     pub id: i64,
+    pub user_id: i64,
+    pub cap: u16,
     pub name: String,
     pub hostname: String,
     pub os: String,
@@ -268,11 +298,7 @@ impl PeerInfo {
         let disco_key = parse_prefixed_key(&w.disco_key, "discokey").unwrap_or([0u8; 32]);
         let (ipv4, ipv6) = parse_node_ips(&w.addresses);
         let endpoints = w.endpoints.iter().filter_map(|s| s.parse::<SocketAddr>().ok()).collect();
-        let home_derp = if w.home_derp != 0 {
-            w.home_derp
-        } else {
-            parse_legacy_derp(&w.legacy_derp)
-        };
+        let home_derp = w.home_derp;
         let short_name = w
             .name
             .trim_end_matches('.')
@@ -283,6 +309,8 @@ impl PeerInfo {
             .to_owned();
         Some(Self {
             id: w.id,
+            user_id: w.user,
+            cap: w.cap,
             name: short_name,
             hostname: w.hostinfo.hostname.clone(),
             os: w.hostinfo.os.clone(),
@@ -312,6 +340,7 @@ pub struct NetMapSnapshot {
     pub expired: bool,
     pub derp_map: DerpMap,
     pub peers: BTreeMap<i64, PeerInfo>,
+    pub packet_filter: Vec<WireFilterRule>,
     pub user_logins: BTreeMap<i64, String>,
 }
 
@@ -345,13 +374,8 @@ impl NetMapSnapshot {
             if v6.is_some() {
                 self.ipv6 = v6;
             }
-            let hd = if self_node.home_derp != 0 {
-                self_node.home_derp
-            } else {
-                parse_legacy_derp(&self_node.legacy_derp)
-            };
-            if hd != 0 {
-                self.home_derp = hd;
+            if self_node.home_derp != 0 {
+                self.home_derp = self_node.home_derp;
             }
         }
         if let Some(login) = self.user_logins.get(&self.self_user_id) {
@@ -361,6 +385,9 @@ impl NetMapSnapshot {
             && !dm.regions.is_empty()
         {
             self.derp_map = dm;
+        }
+        if let Some(pf) = resp.packet_filter {
+            self.packet_filter = pf;
         }
         if let Some(full_peers) = resp.peers {
             self.peers.clear();
@@ -383,6 +410,9 @@ impl NetMapSnapshot {
         }
         for patch in resp.peers_changed_patch {
             if let Some(peer) = self.peers.get_mut(&patch.node_id) {
+                if let Some(cap) = patch.cap {
+                    peer.cap = cap;
+                }
                 if patch.derp_region != 0 {
                     peer.home_derp = patch.derp_region;
                 }
@@ -411,6 +441,52 @@ impl NetMapSnapshot {
         }
     }
 
+    pub fn candidate_relay_keys(&self) -> Vec<[u8; 32]> {
+        if self.packet_filter.is_empty() {
+            return Vec::new();
+        }
+        let self_ips: Vec<IpAddr> = [self.ipv4.map(IpAddr::V4), self.ipv6.map(IpAddr::V6)]
+            .into_iter()
+            .flatten()
+            .collect();
+        if self_ips.is_empty() {
+            return Vec::new();
+        }
+        let pref_derp = self.pick_preferred_derp();
+        let mut candidates: Vec<(bool, bool, i64, [u8; 32])> = self
+            .peers
+            .values()
+            .filter(|p| {
+                p.cap >= RELAY_CAPABLE_VERSION
+                    && p.disco_key != [0u8; 32]
+                    && p.home_derp != 0
+                    && p.online != Some(false)
+                    && self.peer_is_relay_target(p, &self_ips)
+            })
+            .map(|p| (p.home_derp != pref_derp, p.online != Some(true), p.id, p.node_key))
+            .collect();
+        candidates.sort_unstable();
+        candidates.into_iter().map(|(_, _, _, nk)| nk).collect()
+    }
+
+    fn peer_is_relay_target(&self, peer: &PeerInfo, self_ips: &[IpAddr]) -> bool {
+        let peer_ips: [Option<IpAddr>; 2] = [peer.ipv4.map(IpAddr::V4), peer.ipv6.map(IpAddr::V6)];
+        self.packet_filter.iter().any(|rule| {
+            let src_ok = peer_ips
+                .into_iter()
+                .flatten()
+                .any(|ip| rule.src_ips.iter().any(|spec| ip_matches_spec(ip, spec)));
+            src_ok
+                && rule.cap_grant.iter().any(|g| {
+                    g.grants_relay_target()
+                        && (g.dsts.is_empty()
+                            || self_ips
+                                .iter()
+                                .any(|&ip| g.dsts.iter().any(|spec| ip_matches_spec(ip, spec))))
+                })
+        })
+    }
+
     pub fn pick_preferred_derp(&self) -> u16 {
         if self.home_derp != 0 && self.derp_map.regions.contains_key(&self.home_derp) {
             return self.home_derp;
@@ -422,6 +498,38 @@ impl NetMapSnapshot {
             .min_by_key(|r| (r.region_id < 900, r.region_id))
             .map_or(0, |r| r.region_id)
     }
+}
+
+fn ip_matches_spec(ip: IpAddr, spec: &str) -> bool {
+    let spec = spec.trim();
+    if spec == "*" {
+        return true;
+    }
+    if let Some((net_str, prefix_str)) = spec.split_once('/') {
+        let (Ok(net), Ok(prefix)) = (net_str.parse::<IpAddr>(), prefix_str.parse::<u8>()) else {
+            return false;
+        };
+        return match (ip, net) {
+            (IpAddr::V4(a), IpAddr::V4(b)) if prefix <= 32 => {
+                prefix == 0 || (u32::from(a) & (u32::MAX << (32 - prefix))) == (u32::from(b) & (u32::MAX << (32 - prefix)))
+            }
+            (IpAddr::V6(a), IpAddr::V6(b)) if prefix <= 128 => {
+                prefix == 0
+                    || (u128::from(a) & (u128::MAX << (128 - prefix))) == (u128::from(b) & (u128::MAX << (128 - prefix)))
+            }
+            _ => false,
+        };
+    }
+    if let Some((lo_str, hi_str)) = spec.split_once('-') {
+        return match (ip, lo_str.parse::<IpAddr>(), hi_str.parse::<IpAddr>()) {
+            (IpAddr::V4(a), Ok(IpAddr::V4(lo)), Ok(IpAddr::V4(hi))) => (u32::from(lo)..=u32::from(hi)).contains(&u32::from(a)),
+            (IpAddr::V6(a), Ok(IpAddr::V6(lo)), Ok(IpAddr::V6(hi))) => {
+                (u128::from(lo)..=u128::from(hi)).contains(&u128::from(a))
+            }
+            _ => false,
+        };
+    }
+    spec.parse::<IpAddr>().is_ok_and(|target| target == ip)
 }
 
 fn parse_node_ips(prefixes: &[String]) -> (Option<Ipv4Addr>, Option<Ipv6Addr>) {
@@ -438,10 +546,6 @@ fn parse_node_ips(prefixes: &[String]) -> (Option<Ipv4Addr>, Option<Ipv6Addr>) {
         }
     }
     (v4, v6)
-}
-
-fn parse_legacy_derp(s: &str) -> u16 {
-    s.strip_prefix("127.3.3.40:").and_then(|p| p.parse::<u16>().ok()).unwrap_or(0)
 }
 
 const fn os_name() -> &'static str {

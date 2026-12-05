@@ -29,5 +29,13 @@ let package = Package(
       ],
       swiftSettings: swiftSettings
     ),
+    .testTarget(
+      name: "PinnaceHostKitTests",
+      dependencies: [
+        "PinnaceHostKit",
+        .product(name: "PinnaceProtocol", package: "PinnaceProtocol"),
+      ],
+      swiftSettings: swiftSettings
+    ),
   ]
 )

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,19 @@ const CONTROL_PRIORITY: i32 = 1;
 const VIDEO_PRIORITY: i32 = 0;
 const NO_BUTTONS: u16 = u16::MAX;
 
+static CLIENT_TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| build_transport(Peer::Host));
+static HOST_TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| build_transport(Peer::Client));
+
+struct EphemeralEndpoint(Option<quinn::Endpoint>);
+
+impl Drop for EphemeralEndpoint {
+    fn drop(&mut self) {
+        if let Some(ep) = self.0.take() {
+            ep.close(VarInt::from_u32(0), b"");
+        }
+    }
+}
+
 /// Connects to a host over QUIC only.
 pub async fn connect_quic(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
     handshake(address, config).await?.finish().await
@@ -40,16 +53,27 @@ pub async fn connect_quic(address: SocketAddr, config: Arc<rustls::ClientConfig>
 /// A QUIC connection whose handshake finished, before the control stream is opened.
 pub(super) struct Handshake {
     endpoint: quinn::Endpoint,
+    ephemeral: EphemeralEndpoint,
     connection: quinn::Connection,
     post_quantum: bool,
     key: String,
 }
 
 impl Handshake {
-    pub(super) async fn finish(self) -> Result<Connection, Error> {
+    pub(super) async fn finish(mut self) -> Result<Connection, Error> {
         let (mut send, mut recv) = self.connection.open_bi().await?;
         client_preamble(&mut recv, &mut send).await?;
-        Ok(start(self.connection, self.endpoint, send, recv, self.post_quantum, self.key, Peer::Host))
+        let owns_endpoint = self.ephemeral.0.take().is_some();
+        Ok(start(
+            self.connection,
+            self.endpoint,
+            owns_endpoint,
+            send,
+            recv,
+            self.post_quantum,
+            self.key,
+            Peer::Host,
+        ))
     }
 }
 
@@ -58,10 +82,14 @@ pub(super) async fn handshake(address: SocketAddr, config: Arc<rustls::ClientCon
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
-    handshake_on(quinn::Endpoint::client(local)?, address, config).await
+    let ep = quinn::Endpoint::client(local)?;
+    let guard = EphemeralEndpoint(Some(ep.clone()));
+    let mut done = handshake_on(ep, address, config).await?;
+    done.ephemeral = guard;
+    Ok(done)
 }
 
-/// The handshake over an endpoint the caller made, such as one on an ICE path.
+/// The handshake over a shared endpoint the caller owns (such as a cached ICE tunnel or embedded Tailnet socket).
 pub(super) async fn handshake_on(
     endpoint: quinn::Endpoint,
     address: SocketAddr,
@@ -73,7 +101,13 @@ pub(super) async fn handshake_on(
     client.transport_config(transport(Peer::Host));
     let connection = endpoint.connect_with(client, address, SERVER_NAME)?.await?;
     let key = verified_key(&connection)?;
-    Ok(Handshake { endpoint, connection, post_quantum, key })
+    Ok(Handshake {
+        endpoint,
+        ephemeral: EphemeralEndpoint(None),
+        connection,
+        post_quantum,
+        key,
+    })
 }
 
 pub(super) fn server_config(config: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig, Error> {
@@ -81,6 +115,13 @@ pub(super) fn server_config(config: Arc<rustls::ServerConfig>) -> Result<quinn::
     let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     server.transport_config(transport(Peer::Client));
     Ok(server)
+}
+
+fn transport(peer: Peer) -> Arc<TransportConfig> {
+    match peer {
+        Peer::Host => Arc::clone(&CLIENT_TRANSPORT),
+        Peer::Client => Arc::clone(&HOST_TRANSPORT),
+    }
 }
 
 /// The transport of the end that hears from `peer`. It allows the peer no stream the protocol doesn't have: a client
@@ -92,7 +133,7 @@ pub(super) fn server_config(config: Arc<rustls::ServerConfig>) -> Result<quinn::
 /// A phone receiving video otherwise sends an ACK for every two packets it gets. That is about 300 a second at 5 Mbps.
 /// Each one is a system call, and over cellular each one is also a radio transmission. A packet that arrives out of
 /// order is still acknowledged at once, so losses are found as quickly as before.
-fn transport(peer: Peer) -> Arc<TransportConfig> {
+fn build_transport(peer: Peer) -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(DEAD_AFTER.as_millis() as u32))));
     transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
@@ -134,12 +175,14 @@ pub(super) async fn accept(incoming: quinn::Incoming, endpoint: quinn::Endpoint)
     let key = verified_key(&connection)?;
     let (mut send, mut recv) = connection.accept_bi().await?;
     host_preamble(&mut recv, &mut send).await?;
-    Ok(start(connection, endpoint, send, recv, true, key, Peer::Client))
+    Ok(start(connection, endpoint, false, send, recv, true, key, Peer::Client))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start(
     connection: quinn::Connection,
     endpoint: quinn::Endpoint,
+    owns_endpoint: bool,
     control: SendStream,
     recv: RecvStream,
     post_quantum: bool,
@@ -147,7 +190,13 @@ fn start(
     peer: Peer,
 ) -> Connection {
     let _ = control.set_priority(CONTROL_PRIORITY);
-    let address = connection.remote_address();
+    let address = match connection.remote_address() {
+        SocketAddr::V6(v6) => v6
+            .ip()
+            .to_ipv4_mapped()
+            .map_or(SocketAddr::V6(v6), |v4| SocketAddr::new(v4.into(), v6.port())),
+        addr => addr,
+    };
     let link = Link::new(peer);
     let (pong, pongs) = watch::channel(None);
     let route = Route {
@@ -167,7 +216,7 @@ fn start(
         tokio::spawn(read_datagrams(connection.clone(), frames.clone(), link.clone())),
         tokio::spawn(read_videos(connection.clone(), frames, link)),
     ];
-    let tasks = Tasks { handles, quic: Some((connection, endpoint)) };
+    let tasks = Tasks { handles, quic: Some((connection, endpoint, owns_endpoint)) };
     super::connection(Carrier::Quic, post_quantum, key, address, sender, frames_receiver, tasks)
 }
 

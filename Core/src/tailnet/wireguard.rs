@@ -151,9 +151,14 @@ impl WgPeerSession {
             || self.previous.as_ref().is_some_and(|p| p.local_idx == local_idx)
     }
 
-    /// Single-allocation hot path: writes the inner IP packet directly behind the 16-byte WireGuard Type 4 header,
-    /// pads to 16 bytes, and seals `ChaCha20-Poly1305` in place when an active session is established.
-    pub fn encapsulate_with(&mut self, ip_len: usize, write_ip: impl FnOnce(&mut Vec<u8>)) -> Result<WgOutbound, Error> {
+    /// Single-allocation hot path: writes optional outer underlay framing (`prefix`, e.g. 8-byte Geneve header)
+    /// directly ahead of the 16-byte WireGuard Type 4 header, pads to 16 bytes, and seals `ChaCha20-Poly1305` in place.
+    pub fn encapsulate_with(
+        &mut self,
+        prefix: &[u8],
+        ip_len: usize,
+        write_ip: impl FnOnce(&mut Vec<u8>),
+    ) -> Result<WgOutbound, Error> {
         let mut out = WgOutbound::default();
         let needs_rekey = self
             .current
@@ -161,9 +166,9 @@ impl WgPeerSession {
             .is_some_and(|s| s.confirmed && s.established_at.elapsed() >= REKEY_AFTER);
 
         if let Some(sess) = self.current.as_mut().filter(|s| s.confirmed) {
-            out.push(encrypt_data_with(sess, ip_len, write_ip)?);
+            out.push(encrypt_data_with(sess, prefix, ip_len, write_ip)?);
             if needs_rekey && self.should_initiate() {
-                out.push(self.build_initiation()?);
+                out.push(self.build_initiation(prefix)?);
             }
             return Ok(out);
         }
@@ -176,13 +181,13 @@ impl WgPeerSession {
         self.queued_ip.push_back(ip_pkt);
 
         if self.should_initiate() {
-            out.push(self.build_initiation()?);
+            out.push(self.build_initiation(prefix)?);
         }
         Ok(out)
     }
 
     pub fn encapsulate(&mut self, ip_pkt: &[u8]) -> Result<WgOutbound, Error> {
-        self.encapsulate_with(ip_pkt.len(), |buf| buf.extend_from_slice(ip_pkt))
+        self.encapsulate_with(&[], ip_pkt.len(), |buf| buf.extend_from_slice(ip_pkt))
     }
 
     /// Processes an incoming WireGuard UDP/DERP packet (Type 1, Type 2, or Type 4).
@@ -248,7 +253,7 @@ impl WgPeerSession {
         ts
     }
 
-    fn build_initiation(&mut self) -> Result<Bytes, Error> {
+    fn build_initiation(&mut self, prefix: &[u8]) -> Result<Bytes, Error> {
         let (mut ck, mut h) = init_transcript(&self.peer_static);
 
         let e_i = PrivateKey::generate();
@@ -271,13 +276,17 @@ impl WgPeerSession {
         h = hash_blake2s(&[&h, &enc_ts]);
 
         let local_idx = random_index();
-        let mut msg = Vec::with_capacity(INITIATION_LEN);
+        let mut msg = Vec::with_capacity(prefix.len() + INITIATION_LEN);
+        msg.extend_from_slice(prefix);
+        let wg_start = msg.len();
         msg.extend_from_slice(&[MSG_INITIATION, 0, 0, 0]);
         msg.extend_from_slice(&local_idx.to_le_bytes());
         msg.extend_from_slice(&e_pub);
         msg.extend_from_slice(&enc_static);
         msg.extend_from_slice(&enc_ts);
-        append_macs(&self.peer_mac1_key, &mut msg);
+        let mac1 = mac_blake2s_128(&self.peer_mac1_key, &msg[wg_start..]);
+        msg.extend_from_slice(&mac1);
+        msg.extend_from_slice(&[0u8; 16]);
 
         self.pending = Some(PendingInitiation {
             local_idx,
@@ -461,11 +470,12 @@ fn decrypt_data(sess: &mut TransportKeys, counter: u64, ciphertext: &[u8]) -> Re
 }
 
 fn encrypt_data(sess: &mut TransportKeys, ip_pkt: &[u8]) -> Result<Bytes, Error> {
-    encrypt_data_with(sess, ip_pkt.len(), |buf| buf.extend_from_slice(ip_pkt))
+    encrypt_data_with(sess, &[], ip_pkt.len(), |buf| buf.extend_from_slice(ip_pkt))
 }
 
 fn encrypt_data_with(
     sess: &mut TransportKeys,
+    prefix: &[u8],
     ip_len: usize,
     write_ip: impl FnOnce(&mut Vec<u8>),
 ) -> Result<Bytes, Error> {
@@ -476,14 +486,16 @@ fn encrypt_data_with(
         .ok_or_else(|| Error::Crypto("WireGuard tx counter exhausted".into()))?;
 
     let padded_len = if ip_len == 0 { 0 } else { (ip_len + 15) & !15 };
-    let mut out = Vec::with_capacity(DATA_HEADER_LEN + padded_len + AEAD_TAG_LEN);
+    let mut out = Vec::with_capacity(prefix.len() + DATA_HEADER_LEN + padded_len + AEAD_TAG_LEN);
+    out.extend_from_slice(prefix);
+    let wg_base = out.len();
     out.extend_from_slice(&[MSG_DATA, 0, 0, 0]);
     out.extend_from_slice(&sess.peer_idx.to_le_bytes());
     out.extend_from_slice(&counter.to_le_bytes());
     write_ip(&mut out);
-    debug_assert_eq!(out.len(), DATA_HEADER_LEN + ip_len);
-    out.resize(DATA_HEADER_LEN + padded_len, 0);
-    sess.tx_cipher.seal_in_place(data_nonce(counter), &[], &mut out, DATA_HEADER_LEN)?;
+    debug_assert_eq!(out.len(), wg_base + DATA_HEADER_LEN + ip_len);
+    out.resize(wg_base + DATA_HEADER_LEN + padded_len, 0);
+    sess.tx_cipher.seal_in_place(data_nonce(counter), &[], &mut out, wg_base + DATA_HEADER_LEN)?;
     Ok(Bytes::from(out))
 }
 

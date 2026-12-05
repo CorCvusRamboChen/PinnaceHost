@@ -112,8 +112,9 @@ import Testing
     .setTouchBarValue(pid: 501, path: [1, 2], value: 0.5),
     .fetchLauncher(cachedIcons: ["/System/Applications/Notes.app"]),
     .openApp(path: "/System/Applications/Notes.app"),
-    .showWindow(id: 4242, pid: 501),
-    .closeWindow(id: 4242, pid: 501),
+    .showWindow(id: 4242),
+    .closeWindow(id: 4242),
+    .closeWindow(),
     .unlock(password: "pw"),
     .setAudio(on: true),
     .captureFailed(reason: .denied),
@@ -145,7 +146,7 @@ import Testing
     .controller(.nobody, showsWindow: false),
     .sessionFailed(message: "需要录屏权限"),
     .display(DisplaySize(width: 2622, height: 1200)),
-    .quality(StreamQuality(bitrate: 16_000_000, fps: 60, fullChroma: true, scale: 1, hdr: true)),
+    .quality(StreamQuality(bitrate: 16_000_000, fps: 60, fullChroma: true, scale: 1, hdr: true, size: DisplaySize(width: 1600, height: 1400))),
     .menuBar(MenuBar(pid: 501, appName: "访达", titles: ["Apple", "访达", "文件"])),
     .menu(pid: 501, index: 2, items: items),
     .menuFailed(message: "需要辅助功能权限"),
@@ -175,6 +176,8 @@ import Testing
     .captureWanted(camera: nil),
     .requestCameraKeyframe,
     .dockMenu(path: "/Applications/Parallels Desktop.app", items: items),
+    .closeButton(rect: WireRect(CGRect(x: 0.025, y: 0.015, width: 0.09, height: 0.02))),
+    .closeButton(rect: nil),
   ]
   for response in responses {
     #expect(try decoder.decode(ControlResponse.self, from: encoder.encode(response)) == response)
@@ -314,6 +317,10 @@ import Testing
     hdr: false, maxFPS: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
   ), role: .control).phases == [.admitted])
   #expect(ControlRequest.fetchPreview.phases == [.admitted, .session])
+  #expect(ControlRequest.fetchSurfaceThreads(provider: nil).phases == [.admitted, .session])
+  #expect(ControlRequest.watchSurfaceThread(provider: "codex", id: "1", cursor: 0).phases == [.admitted, .session])
+  #expect(ControlRequest.unwatchSurfaceThread(provider: "codex", id: "1").phases == [.admitted, .session])
+  #expect(ControlRequest.performSurfaceAction(provider: "codex", id: nil, action: .interrupt).phases == [.admitted, .session])
   #expect(ControlRequest.resizeDisplay(DisplaySize(width: 1, height: 1)).phases == [.session])
   #expect(ControlRequest.unlock(password: "pw").phases == [.session])
   #expect(ControlRequest.setAudio(on: true).phases == [.session])

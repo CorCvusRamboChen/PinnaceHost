@@ -14,7 +14,14 @@ nonisolated private final class IceLog: LogSink {
   private let ice = Logger.host("ICE")
 
   func record(level: String, target: String, message: String) {
-    ice.info("\(level, privacy: .public) \(target, privacy: .public): \(message, privacy: .public)")
+    switch level {
+    case "ERROR":
+      ice.error("\(target, privacy: .public): \(message, privacy: .public)")
+    case "WARN":
+      ice.warning("\(target, privacy: .public): \(message, privacy: .public)")
+    default:
+      ice.info("\(target, privacy: .public): \(message, privacy: .public)")
+    }
   }
 }
 

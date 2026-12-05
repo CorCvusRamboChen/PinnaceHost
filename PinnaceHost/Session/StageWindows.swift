@@ -12,7 +12,7 @@ final class StageWindows {
   private let launcher = AppLauncher()
   /// The stage, while there is one.
   private let stage: () -> VirtualDisplay?
-  /// Sends what only the operating session acts on: its window closing, or a window coming in its place.
+  /// Sends what only the operating session acts on: its window closing, a window coming in its place, or its close button.
   private let tellController: (ControlResponse) -> Void
   /// The stage's points changed to make room for a window, so every stream crops the display anew.
   private let onDisplayChanged: () -> Void
@@ -41,11 +41,16 @@ final class StageWindows {
   /// Kept until another window is shown or the phone turns, so the stage doesn't shrink and grow again with each of
   /// its app's layouts.
   private var extraRoom = CGSize.zero
-  /// The minimize, zoom and full-screen buttons of the shown window, from its top-left corner.
-  private var windowButtons: [CGRect] = []
-  /// `windowButtons` from the stage's area's top-left corner, where the window was last placed: at it, or, kept smaller
-  /// by its app, further in. The phone's pointer doesn't go there.
+  /// Title-bar buttons of the placed standard window, relative to its top-left corner.
+  private var placedButtons: AppLauncher.WindowButtons?
+  /// Title-bar buttons of a focused auxiliary window (such as Quick Look), relative to its top-left corner.
+  private var auxiliary: (id: CGWindowID, buttons: AppLauncher.WindowButtons)?
+  private var auxiliaryWatch: Task<Void, Never>?
+  private var controlsSync: Task<Void, Never>?
+  /// Every title-bar button on the stage, from the stage area's top-left corner. The phone's pointer doesn't go there.
   private(set) var titleBarButtons: [CGRect] = []
+  /// Normalized traffic-light cluster of the active window on the stage, for the phone's two-step close control.
+  private(set) var closeButton: WireRect?
 
   init(
     stage: @escaping () -> VirtualDisplay?, tellController: @escaping (ControlResponse) -> Void,
@@ -60,6 +65,12 @@ final class StageWindows {
   /// Whether the stage shows a window.
   var showsWindow: Bool { placement != nil }
 
+  /// Presses the close button of whichever window is active on the stage (auxiliary panel first, else placed window).
+  func closeActiveWindow() async throws(LaunchError) {
+    guard let id = auxiliary?.id ?? placement?.windowID else { return }
+    _ = try await launcher.close(window: id, waitForClose: false)
+  }
+
   /// Opens the app at `path` and puts its window on the stage, replying `launched` or `launchFailed`.
   func open(appAt path: String, reply: (ControlResponse) -> Void) async {
     await launch(reply: reply) { room throws(LaunchError) in
@@ -68,7 +79,7 @@ final class StageWindows {
   }
 
   /// Puts window `id` on the stage, replying `launched` or `launchFailed`.
-  func show(window id: CGWindowID, of processIdentifier: pid_t, reply: (ControlResponse) -> Void) async {
+  func show(window id: CGWindowID, of processIdentifier: pid_t? = nil, reply: (ControlResponse) -> Void) async {
     await launch(showing: id, reply: reply) { room throws(LaunchError) in
       try await launcher.show(window: id, of: processIdentifier, in: room)
     }
@@ -116,17 +127,7 @@ final class StageWindows {
   /// The stage took a new size at its own scale again, which the shown window and any focused auxiliary panel follow.
   func stageResized() async {
     await fitPlacedWindow(resized: true)
-    guard let placement, placement.windowID != 0 else { return }
-    if windowButtons.isEmpty {
-      windowButtons = await launcher.titleBarButtons(of: placement) ?? []
-      placeButtons()
-    }
-    if let area = stage()?.area,
-       let focus = await launcher.focusedWindow(of: placement.processIdentifier),
-       focus.kind == .auxiliary, let frame = focus.frame,
-       frame.width > 0, frame.height > 0, !area.insetBy(dx: -2, dy: -2).contains(frame) {
-      await launcher.fitAuxiliary(window: focus.id, of: placement.processIdentifier, in: area)
-    }
+    await syncButtons()
   }
 
   /// The last session ended and the stage is no longer shown.
@@ -135,8 +136,7 @@ final class StageWindows {
     windowsAtPlacement = nil
     settling?.cancel()
     settling = nil
-    windowButtons = []
-    titleBarButtons = []
+    clearControls()
   }
 
   /// Puts every window shown on the stage back where it came from, off `stageBounds`, and returns how many.
@@ -145,9 +145,12 @@ final class StageWindows {
     let placed = [placement].compactMap { $0 } + kept
     placement = nil
     kept = []
+    clearControls()
     guard !placed.isEmpty else { return 0 }
     watchPlacements()
-    for placement in placed { await launcher.restore(placement, to: homeFrame(of: placement, offStage: stageBounds)) }
+    for placement in placed {
+      await launcher.restore(placement, to: homeFrame(of: placement, offStage: stageBounds))
+    }
     return placed.count
   }
 
@@ -171,6 +174,7 @@ final class StageWindows {
       // The window shown before stays on the phone's display, behind the next one, until the session ends.
       if let previous = placement, previous.windowID != windowID {
         placement = nil
+        clearControls()
         // Without an ID it can't be found again anyway.
         if previous.windowID != 0 { kept.append(previous) }
       }
@@ -211,6 +215,7 @@ final class StageWindows {
         guard placement?.windowID == windowID else { return }
         placement = nil
         windowsAtPlacement = nil
+        clearControls()
         await resumeUnderlyingWindow()
         return
       }
@@ -234,20 +239,21 @@ final class StageWindows {
   /// shorter than the display, after it had filled it; the window server tells each move and size change.
   private func settle() {
     settling?.cancel()
-    windowButtons = []
-    titleBarButtons = []
+    clearControls()
     guard let windowID = placement?.windowID, windowID != 0 else { return }
     // Made before the task starts, so no change is missed meanwhile.
     let events = WindowServer.events(watching: [windowID], for: 15)
     settling = Task {
       await fitPlacedWindow()
-      if let placement, placement.windowID == windowID {
-        windowButtons = await launcher.titleBarButtons(of: placement) ?? []
-        placeButtons()
-      }
+      await syncButtons(wait: true)
       for await event in events where event == .moved(windowID) || event == .resized(windowID) {
         guard !Task.isCancelled, placement?.windowID == windowID else { return }
         await fitPlacedWindow()
+        if event == .resized(windowID), let buttons = await launcher.windowButtons(of: windowID),
+           placement?.windowID == windowID {
+          placedButtons = buttons
+          placeButtons()
+        }
       }
     }
   }
@@ -267,11 +273,104 @@ final class StageWindows {
     await launcher.fill(placement, in: stage.area)
   }
 
-  /// Puts `titleBarButtons` where the shown window is now on the stage.
+  /// Recomputes `titleBarButtons` and `closeButton` from the windows' current frames on `stage.area`.
   private func placeButtons() {
-    guard let area = stage()?.area, let windowID = placement?.windowID, let frame = WindowServer.frame(of: windowID)
-    else { return titleBarButtons = [] }
-    titleBarButtons = windowButtons.map { $0.offsetBy(dx: frame.minX - area.minX, dy: frame.minY - area.minY) }
+    let area = stage()?.area
+    let locate = { (id: CGWindowID?, buttons: AppLauncher.WindowButtons?) -> (blocked: [CGRect], close: CGRect?) in
+      guard let area, let id, let buttons, let origin = WindowServer.frame(of: id)?.origin else { return ([], nil) }
+      let dx = origin.x - area.minX
+      let dy = origin.y - area.minY
+      return (
+        buttons.blocked.map { $0.offsetBy(dx: dx, dy: dy) },
+        buttons.closeCluster?.offsetBy(dx: dx, dy: dy)
+      )
+    }
+    let placed = locate(placement?.windowID, placedButtons)
+    let overlay = locate(auxiliary?.id, auxiliary?.buttons)
+    titleBarButtons = placed.blocked + overlay.blocked
+    let close = (auxiliary != nil ? overlay.close : placed.close).flatMap { local -> WireRect? in
+      guard let area, CGRect(origin: .zero, size: area.size).intersects(local) else { return nil }
+      return WireRect(CGRect(
+        x: local.minX / area.width, y: local.minY / area.height,
+        width: local.width / area.width, height: local.height / area.height
+      ))
+    }
+    guard close != closeButton else { return }
+    closeButton = close
+    tellController(.closeButton(rect: close))
+  }
+
+  private func clearAuxiliary() {
+    auxiliaryWatch?.cancel()
+    auxiliaryWatch = nil
+    auxiliary = nil
+  }
+
+  private func clearControls() {
+    controlsSync?.cancel()
+    controlsSync = nil
+    clearAuxiliary()
+    placedButtons = nil
+    placeButtons()
+  }
+
+  /// Coalesces in-app UI notifications (such as a sheet opening or closing) to refresh window button availability.
+  func scheduleControlsSync() {
+    guard placement != nil, launching == 0 else { return }
+    controlsSync?.cancel()
+    controlsSync = Task {
+      try? await Task.sleep(for: .milliseconds(90))
+      if !Task.isCancelled { await syncButtons() }
+    }
+  }
+
+  private func syncButtons(focus: AppLauncher.FocusedWindow? = nil, wait: Bool = false) async {
+    guard let placed = placement, launching == 0, let area = stage()?.area else { return }
+    let current: AppLauncher.FocusedWindow? = if let focus { focus } else {
+      await launcher.focusedWindow(of: placed.processIdentifier)
+    }
+    let buttons = await launcher.windowButtons(of: placed.windowID, wait: wait)
+    guard placement?.windowID == placed.windowID, launching == 0 else { return }
+    placedButtons = buttons
+    if let current, current.kind == .auxiliary, current.id != placed.windowID {
+      if let frame = current.frame, !area.insetBy(dx: -2, dy: -2).contains(frame) {
+        await launcher.fitAuxiliary(window: current.id, of: placed.processIdentifier, in: area)
+      }
+      if let overlay = await launcher.windowButtons(of: current.id), placement?.windowID == placed.windowID {
+        auxiliary = (current.id, overlay)
+        watchAuxiliary(current.id)
+      } else {
+        clearAuxiliary()
+      }
+    } else {
+      clearAuxiliary()
+    }
+    placeButtons()
+  }
+
+  private func watchAuxiliary(_ id: CGWindowID) {
+    auxiliaryWatch?.cancel()
+    let events = WindowServer.events(watching: [id])
+    auxiliaryWatch = Task {
+      for await event in events {
+        guard !Task.isCancelled, auxiliary?.id == id else { return }
+        switch event {
+        case .moved(id):
+          placeButtons()
+        case .resized(id):
+          if let buttons = await launcher.windowButtons(of: id), auxiliary?.id == id {
+            auxiliary = (id, buttons)
+            placeButtons()
+          }
+        case .closed(id), .orderedOut(id):
+          clearAuxiliary()
+          placeButtons()
+          return
+        default:
+          break
+        }
+      }
+    }
   }
 
   /// Gives the stage's area the points window `id` needs, and no more: the phone's own size, or the smallest the window's
@@ -303,20 +402,14 @@ final class StageWindows {
     }
 
     cancelFollow(uncover: true)
-    guard let focus = await launcher.focusedWindow(of: placed.processIdentifier),
-          placement?.windowID == placed.windowID, launching == 0, focus.id != placed.windowID
-    else { return }
+    let focus = await launcher.focusedWindow(of: placed.processIdentifier)
+    guard placement?.windowID == placed.windowID, launching == 0 else { return }
 
-    switch focus.kind {
-    case .standard where windowsAtPlacement?.contains(focus.id) == false || isStillShowing(placed):
+    if let focus, focus.id != placed.windowID, focus.kind == .standard,
+       windowsAtPlacement?.contains(focus.id) == false || isStillShowing(placed) {
       await show(window: focus.id, of: placed.processIdentifier, reply: tellController)
-    case .auxiliary:
-      if let area = stage()?.area, let frame = focus.frame,
-         frame.width > 0, frame.height > 0, !area.insetBy(dx: -2, dy: -2).contains(frame) {
-        await launcher.fitAuxiliary(window: focus.id, of: placed.processIdentifier, in: area)
-      }
-    default:
-      break
+    } else {
+      await syncButtons(focus: focus)
     }
   }
 

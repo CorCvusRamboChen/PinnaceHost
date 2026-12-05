@@ -6,7 +6,10 @@ import Synchronization
 /// CloudKit database. Silent push notifications (`CKRecordZoneSubscription`) wake the recipient as soon as a signal is
 /// saved, so neither end polls while idle.
 public actor CloudKitMailbox {
-  public static let subscriptionID = "pinnace.signals"
+  private static let subscriptionPrefix = "pinnace.signals"
+  public nonisolated static var subscriptionID: String {
+    "\(subscriptionPrefix).\(Bundle.main.bundleIdentifier ?? "app")"
+  }
 
   private static let zone = CKRecordZone.ID(zoneName: "Signals")
   private static let recordType = "Signal"
@@ -29,6 +32,7 @@ public actor CloudKitMailbox {
   private func subscribeConfigured(in db: CKDatabase) async throws {
     try await ensureZone(in: db)
     guard !subscribed else { return }
+    _ = try? await db.modifySubscriptions(saving: [], deleting: [Self.subscriptionPrefix])
     let subscription = CKRecordZoneSubscription(zoneID: Self.zone, subscriptionID: Self.subscriptionID)
     let info = CKSubscription.NotificationInfo()
     info.shouldSendContentAvailable = true
@@ -135,7 +139,7 @@ public actor CloudKitMailbox {
   /// Whether a remote notification dictionary came from the signals zone subscription.
   public nonisolated static func isSignalNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
     guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) else { return false }
-    if notification.subscriptionID == subscriptionID { return true }
+    if let id = notification.subscriptionID, id.hasPrefix(subscriptionPrefix) { return true }
     if let zone = notification as? CKRecordZoneNotification, zone.recordZoneID?.zoneName == Self.zone.zoneName {
       return true
     }

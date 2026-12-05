@@ -126,7 +126,7 @@ public actor DeviceDirectory {
   /// Publishes `own` when changed and incrementally fetches updates since the last `CKServerChangeToken`.
   public func sync(publishing own: Entry) async throws -> [Entry] {
     let config = CKOperation.Configuration()
-    config.qualityOfService = .utility
+    config.qualityOfService = .userInitiated
     return try await database.configuredWith(configuration: config) { db in
       try await self.syncConfigured(publishing: own, db: db)
     }

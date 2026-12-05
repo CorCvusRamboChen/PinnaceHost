@@ -16,10 +16,12 @@ final class RelayServer {
     var displayID: CGDirectDisplayID
     var menuBarHeight: Int
     var display: DisplaySize
+    var areaSize: DisplaySize
     /// The display shows HDR, which a phone that shows HDR is then sent.
     var highDynamicRange: Bool
     var controller: Controller
     var showsWindow: Bool
+    var closeButton: WireRect?
   }
 
   private let trust: DeviceTrust
@@ -145,6 +147,11 @@ final class RelayServer {
     sessions.values.forEach { $0.send(response) }
   }
 
+  /// Sends a control message to every admitted or active session client.
+  func broadcastAdmitted(_ response: ControlResponse) {
+    sessions.values.forEach { $0.sendAdmitted(response) }
+  }
+
   /// Sends a picture to every client whose session is ready.
   func broadcast(_ blob: Blob) {
     sessions.values.forEach { $0.send(blob) }
@@ -155,14 +162,14 @@ final class RelayServer {
     sessions[id]?.send(response)
   }
 
-  /// Tells every stream that the display's points changed, so it crops the display anew.
-  func displayChanged() {
-    sessions.values.forEach { $0.displayChanged() }
+  /// Tells every stream that the stage's usable area changed, so it crops `SCStream` anew.
+  func areaChanged(to areaSize: DisplaySize) {
+    sessions.values.forEach { $0.areaChanged(to: areaSize) }
   }
 
-  /// Tells every stream, and every client, the display's new size.
-  func displayResized(to geometry: DisplaySize) {
-    sessions.values.forEach { $0.displayResized(to: geometry) }
+  /// Tells every stream and every client the stage's updated viewport and usable area.
+  func displayResized(to display: DisplaySize, areaSize: DisplaySize) {
+    sessions.values.forEach { $0.displayResized(to: display, areaSize: areaSize) }
   }
 
   private func accept(_ incoming: Connection) {

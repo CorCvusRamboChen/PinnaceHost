@@ -62,9 +62,10 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   /// it is there, or `launchFailed`.
   case openApp(path: String)
   /// Brings window `id` to the session's display and puts it full screen, like `openApp`.
-  case showWindow(id: UInt32, pid: Int32)
-  /// Closes window `id` as its close button does. Answered with `launcher` once it closed, or `closeFailed`.
-  case closeWindow(id: UInt32, pid: Int32)
+  case showWindow(id: UInt32)
+  /// Closes window `id` (or the active window on the session's display when `id` is nil) as its close button does.
+  /// With `id`, answered with `launcher` once it closed, or `closeFailed`.
+  case closeWindow(id: UInt32? = nil)
   /// Unlocks the host's screen with its login password, typed into the lock screen once the host checked it. Answered
   /// with `screenUnlocked`, or `unlockFailed`.
   case unlock(password: String)
@@ -80,6 +81,14 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   case pressDockMenuItem(path: String, item: [Int])
   /// Sets the continuous value of the Touch Bar slider at `path`.
   case setTouchBarValue(pid: Int32, path: [Int], value: Double)
+  /// Lists recent structured threads across plugins, or for `provider` alone, answered with `surfaceThreads`.
+  case fetchSurfaceThreads(provider: String?)
+  /// Streams structured blocks and status changes of thread `id` from byte offset `cursor`, answered with `surfaceUpdate`.
+  case watchSurfaceThread(provider: String, id: String, cursor: UInt64)
+  /// Stops streaming updates for thread `id`.
+  case unwatchSurfaceThread(provider: String, id: String)
+  /// Performs a discrete action on thread `id` (or creates a thread when `id` is nil); only the operating session's is heard.
+  case performSurfaceAction(provider: String, id: String?, action: SurfaceAction)
 
   /// A message's key is its case's position, and a field's its position in the case, so new ones go at the end.
   private enum CodingKeys: Int, CodingKey {
@@ -87,6 +96,7 @@ public enum ControlRequest: Codable, Hashable, Sendable {
     case resizeDisplay, requestKeyframe, setMaxBitrate, setFitsContent, text, leaveTextInput, fetchMenuBar, fetchMenu
     case pressMenuItem, fetchTouchBar, pressTouchBarItem, fetchLauncher, openApp, showWindow, closeWindow, unlock
     case setAudio, captureFailed, fetchDockMenu, pressDockMenuItem, setTouchBarValue
+    case fetchSurfaceThreads, watchSurfaceThread, unwatchSurfaceThread, performSurfaceAction
   }
   private enum RequestCodeCodingKeys: Int, CodingKey { case client }
   private enum PasskeyCommitCodingKeys: Int, CodingKey { case round, commitment }
@@ -102,14 +112,18 @@ public enum ControlRequest: Codable, Hashable, Sendable {
   private enum PressTouchBarItemCodingKeys: Int, CodingKey { case pid, path }
   private enum FetchLauncherCodingKeys: Int, CodingKey { case cachedIcons }
   private enum OpenAppCodingKeys: Int, CodingKey { case path }
-  private enum ShowWindowCodingKeys: Int, CodingKey { case id, pid }
-  private enum CloseWindowCodingKeys: Int, CodingKey { case id, pid }
+  private enum ShowWindowCodingKeys: Int, CodingKey { case id }
+  private enum CloseWindowCodingKeys: Int, CodingKey { case id }
   private enum UnlockCodingKeys: Int, CodingKey { case password }
   private enum SetAudioCodingKeys: Int, CodingKey { case on }
   private enum CaptureFailedCodingKeys: Int, CodingKey { case reason }
   private enum FetchDockMenuCodingKeys: Int, CodingKey { case path }
   private enum PressDockMenuItemCodingKeys: Int, CodingKey { case path, item }
   private enum SetTouchBarValueCodingKeys: Int, CodingKey { case pid, path, value }
+  private enum FetchSurfaceThreadsCodingKeys: Int, CodingKey { case provider }
+  private enum WatchSurfaceThreadCodingKeys: Int, CodingKey { case provider, id, cursor }
+  private enum UnwatchSurfaceThreadCodingKeys: Int, CodingKey { case provider, id }
+  private enum PerformSurfaceActionCodingKeys: Int, CodingKey { case provider, id, action }
 
   /// The phases this request may be sent in. A request outside them is a protocol violation.
   public var phases: Set<RelayPhase> {
@@ -117,7 +131,8 @@ public enum ControlRequest: Codable, Hashable, Sendable {
     case .requestCode, .passkeyCommit, .passkeyReveal, .authenticate: [.admission]
     case .requestPairing: [.admission, .admitted]
     case .beginSession: [.admitted]
-    case .fetchPreview: [.admitted, .session]
+    case .fetchPreview, .fetchSurfaceThreads, .watchSurfaceThread, .unwatchSurfaceThread, .performSurfaceAction:
+      [.admitted, .session]
     case .takeControl, .resizeDisplay, .requestKeyframe, .setMaxBitrate, .setFitsContent, .text, .leaveTextInput,
       .fetchMenuBar, .fetchMenu, .pressMenuItem, .fetchTouchBar, .pressTouchBarItem, .setTouchBarValue, .fetchLauncher,
       .openApp, .showWindow, .closeWindow, .unlock, .setAudio, .captureFailed,

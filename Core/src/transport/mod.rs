@@ -9,8 +9,8 @@ mod stream;
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::pin::pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -37,6 +37,8 @@ const QUEUE: usize = 64;
 type Received = Result<(Frame, Duration), Error>;
 /// The room a reader keeps in its buffer for each read.
 const READ_AHEAD: usize = 64 * 1024;
+/// Maximum QUIC UDP datagram size over Tailnet WireGuard + Geneve overlays so outer UDP packets stay below 1492 MTU.
+const OVERLAY_MAX_UDP_PAYLOAD: u16 = 1340;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -88,25 +90,52 @@ pub enum Carrier {
 }
 
 /// What a connection's packets travel over, for the person to see.
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
     /// An address dialed or listened on, without ICE.
-    Direct,
-    /// An ICE pair of two host candidates.
-    Lan,
+    Direct = 0,
+    /// An ICE pair of two host candidates, or a private LAN endpoint.
+    Lan = 1,
     /// An ICE pair with a server- or peer-reflexive candidate: a hole punched through NAT.
-    Punched,
-    /// An ICE pair through a TURN relay.
-    Relayed,
-    Unknown,
+    Punched = 2,
+    /// An authenticated Tailnet Peer Relay (Geneve over UDP).
+    PeerRelay = 3,
+    /// A TURN or DERP relay.
+    Relayed = 4,
+    Unknown = 5,
+}
+
+impl PathKind {
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Direct,
+            1 => Self::Lan,
+            2 => Self::Punched,
+            3 => Self::PeerRelay,
+            4 => Self::Relayed,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Weak lock-free handle for an overlay to push live path transitions without polling.
+#[derive(Clone)]
+pub(crate) struct PathUpdater(Weak<Link>);
+
+impl PathUpdater {
+    pub(crate) fn set(&self, kind: PathKind) -> bool {
+        let Some(link) = self.0.upgrade() else { return false };
+        link.path.store(kind as u8, Ordering::Relaxed);
+        true
+    }
 }
 
 /// One session with a peer, over either carrier. Dropping it closes the connection.
 pub struct Connection {
     carrier: Carrier,
-    /// Set by the ICE path after the connection is made over it.
-    path: PathKind,
     post_quantum: bool,
+    same_tailnet_user: bool,
     peer_key: String,
     address: SocketAddr,
     sender: Sender,
@@ -120,9 +149,9 @@ impl Connection {
         self.carrier
     }
 
-    /// The path as it was when the connection was made: ICE's selected pair, or `Direct` without ICE.
+    /// Live transport path classification (`Direct` without ICE/overlay, ICE's selected pair, or active Tailnet route).
     pub fn path_kind(&self) -> PathKind {
-        self.path
+        self.sender.path_kind()
     }
 
     /// Whether the connection's TLS 1.3 handshake negotiated post-quantum hybrid key exchange (`X25519MLKEM768`).
@@ -130,8 +159,21 @@ impl Connection {
         self.post_quantum
     }
 
-    pub(crate) fn set_path_kind(&mut self, path: PathKind) {
-        self.path = path;
+    /// Whether the connection arrived over an authenticated WireGuard session belonging to this host's own Tailnet user.
+    pub fn is_same_tailnet_user(&self) -> bool {
+        self.same_tailnet_user
+    }
+
+    pub(crate) fn set_path_kind(&self, path: PathKind) {
+        self.link.path.store(path as u8, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_same_tailnet_user(&mut self, same: bool) {
+        self.same_tailnet_user = same;
+    }
+
+    pub(crate) fn path_updater(&self) -> PathUpdater {
+        PathUpdater(Arc::downgrade(&self.link))
     }
 
     /// QUIC's current estimate of the round trip; None on the stream carrier, which has none.
@@ -238,6 +280,11 @@ impl Sender {
         self.inner.link.video_backlog.load(Ordering::Relaxed)
     }
 
+    /// `Connection::path_kind`, lock-free for callers while another task waits in `recv`.
+    pub fn path_kind(&self) -> PathKind {
+        PathKind::from_u8(self.inner.link.path.load(Ordering::Relaxed))
+    }
+
     /// `Connection::rtt`, for a task that sends while another waits in `recv`.
     pub fn rtt(&self) -> Option<Duration> {
         match &self.inner.route {
@@ -274,6 +321,7 @@ impl Sender {
 struct Link {
     /// The other end.
     peer: Peer,
+    path: AtomicU8,
     sent: Stamp,
     /// When bytes last came from the peer, so a long frame still arriving is not silence.
     received: Stamp,
@@ -288,6 +336,7 @@ impl Link {
     fn new(peer: Peer) -> Arc<Self> {
         Arc::new(Link {
             peer,
+            path: AtomicU8::new(PathKind::Direct as u8),
             sent: Stamp::new(),
             received: Stamp::new(),
             admitted: AtomicBool::new(false),
@@ -329,7 +378,7 @@ impl Stamp {
 /// The tasks behind a connection or listener, stopped when it is dropped.
 struct Tasks {
     handles: Vec<JoinHandle<()>>,
-    quic: Option<(quinn::Connection, quinn::Endpoint)>,
+    quic: Option<(quinn::Connection, quinn::Endpoint, bool)>,
 }
 
 impl Drop for Tasks {
@@ -337,8 +386,11 @@ impl Drop for Tasks {
         for handle in &self.handles {
             handle.abort();
         }
-        if let Some((connection, _)) = &self.quic {
+        if let Some((connection, endpoint, owns_endpoint)) = &self.quic {
             connection.close(quinn::VarInt::from_u32(0), b"");
+            if *owns_endpoint {
+                endpoint.close(quinn::VarInt::from_u32(0), b"");
+            }
         }
     }
 }
@@ -354,7 +406,17 @@ fn connection(
 ) -> Connection {
     tasks.handles.push(tokio::spawn(keepalive(sender.clone())));
     let link = sender.inner.link.clone();
-    Connection { carrier, path: PathKind::Direct, post_quantum, peer_key, address, sender, frames, link, _tasks: tasks }
+    Connection {
+        carrier,
+        post_quantum,
+        same_tailnet_user: false,
+        peer_key,
+        address,
+        sender,
+        frames,
+        link,
+        _tasks: tasks,
+    }
 }
 
 async fn keepalive(sender: Sender) {
@@ -471,6 +533,14 @@ where
     writer.write_all(&Frame::bottle(BOTTLE)?.encode()).await?;
     writer.flush().await?;
     Ok(())
+}
+
+/// Caps overlay QUIC UDP payloads at 1340 bytes so outer IP/UDP + 8B Geneve + WireGuard + inner IP/UDP framing
+/// stays safely below 1492-byte PPPoE / cellular MTUs without outer UDP fragmentation.
+pub(crate) fn overlay_endpoint_config() -> quinn::EndpointConfig {
+    let mut cfg = quinn::EndpointConfig::default();
+    let _ = cfg.max_udp_payload_size(OVERLAY_MAX_UDP_PAYLOAD);
+    cfg
 }
 
 /// Connects over a caller-managed overlay `quinn::Endpoint` (such as an embedded Tailnet WireGuard socket).
@@ -593,29 +663,29 @@ impl Answerer {
 
     /// Accepts incoming QUIC sessions from an overlay socket (such as Tailnet UDP `:5988`) into this listener's
     /// admission queue until either `socket` or the listener closes.
-    pub(crate) fn serve_overlay<F>(&self, socket: Arc<dyn quinn::AsyncUdpSocket>, path_for: F) -> Result<JoinHandle<()>, Error>
+    pub(crate) fn serve_overlay<F>(&self, socket: Arc<dyn quinn::AsyncUdpSocket>, on_accept: F) -> Result<JoinHandle<()>, Error>
     where
-        F: Fn(SocketAddr) -> PathKind + Send + Sync + 'static,
+        F: Fn(&mut Connection) + Send + Sync + 'static,
     {
         let runtime = quinn::default_runtime().ok_or_else(|| Error::QuicConfig("no async runtime".into()))?;
         let ep = quinn::Endpoint::new_with_abstract_socket(
-            quinn::EndpointConfig::default(),
+            overlay_endpoint_config(),
             Some(self.server.clone()),
             socket,
             runtime,
         )?;
         let handoff = self.handoff.clone();
-        let path_for = Arc::new(path_for);
+        let on_accept = Arc::new(on_accept);
         Ok(tokio::spawn(async move {
             loop {
                 tokio::select! {
                     incoming = ep.accept() => {
                         let Some(incoming) = incoming else { break };
-                        let (ep_c, tx, pf) = (ep.clone(), handoff.clone(), path_for.clone());
+                        let (ep_c, tx, hook) = (ep.clone(), handoff.clone(), on_accept.clone());
                         tokio::spawn(take_in(
                             async move {
                                 let mut conn = quic::accept(incoming, ep_c).await?;
-                                conn.path = pf(conn.address);
+                                hook(&mut conn);
                                 Ok(conn)
                             },
                             tx,

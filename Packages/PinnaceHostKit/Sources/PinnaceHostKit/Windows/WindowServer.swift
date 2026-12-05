@@ -80,6 +80,11 @@ public enum WindowServer {
     info(of: id)?[kCGWindowIsOnscreen as String] as? Bool == true
   }
 
+  /// The process that owns window `id`; nil when the window server doesn't list it.
+  public static func ownerPID(of id: CGWindowID) -> pid_t? {
+    info(of: id)?[kCGWindowOwnerPID as String] as? pid_t
+  }
+
   /// What the window server knows of window `id`, on any Space; nil when it doesn't list it.
   static func info(of id: CGWindowID) -> [String: Any]? {
     (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first

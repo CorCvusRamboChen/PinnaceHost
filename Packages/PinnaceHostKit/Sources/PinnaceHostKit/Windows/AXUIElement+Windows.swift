@@ -79,6 +79,11 @@ extension AXUIElement {
     return raw as? [AXUIElement] ?? []
   }
 
+  /// Window `id` among the focused window and `listed` (or `windows`), so floating panels such as Quick Look are found too.
+  func window(_ id: CGWindowID, in listed: [AXUIElement]? = nil) -> AXUIElement? {
+    ([element(kAXFocusedWindowAttribute)].compactMap { $0 } + (listed ?? windows)).first { $0.windowID == id }
+  }
+
   /// The focused or main window, or else any window, as long as it is a regular titled window rather than a panel.
   var standardWindow: AXUIElement? {
     let preferred = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].compactMap(element)

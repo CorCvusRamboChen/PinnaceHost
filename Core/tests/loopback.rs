@@ -27,7 +27,7 @@ fn host_config(host: &Identity, accepts: AcceptedKeys) -> Arc<rustls::ServerConf
 }
 
 fn client_side(client: &Identity, host: &Identity) -> Arc<rustls::ClientConfig> {
-    Arc::new(client_config(client, AcceptedKeys::only([host.key()])).unwrap())
+    client_config(client, AcceptedKeys::only([host.key()])).unwrap()
 }
 
 fn control(payload: &[u8]) -> Frame {

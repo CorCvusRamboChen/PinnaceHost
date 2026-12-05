@@ -63,20 +63,21 @@ public struct AppLauncher: Sendable {
     return try await place(window, of: app, processIdentifier: processIdentifier, in: room, step: step)
   }
 
-  /// Puts window `id` of `processIdentifier` filling the area `room` gives for it, like `open(appAt:in:)`.
+  /// Puts window `id` filling the area `room` gives for it, like `open(appAt:in:)`.
   @concurrent
   public func show(
-    window id: UInt32, of processIdentifier: pid_t, in room: WindowArea
+    window id: UInt32, of processIdentifier: pid_t? = nil, in room: WindowArea
   ) async throws(LaunchError) -> WindowPlacement {
     guard AXIsProcessTrusted() else { throw .notTrusted }
-    let app = AXUIElementCreateApplication(processIdentifier)
+    guard let pid = processIdentifier ?? WindowServer.ownerPID(of: id) else { throw .windowNotFound }
+    let app = AXUIElementCreateApplication(pid)
     // A hung app is given up on after 1 s, as the window it would show isn't going to come any sooner.
     AXUIElementSetMessagingTimeout(app, 1)
     let start = ContinuousClock.now
     let step = { (name: String) in
       log.notice("Show window \(id): \(name, privacy: .public) at \(ContinuousClock.now - start, privacy: .public)")
     }
-    let find = { app.windows.first { $0.windowID == id } }
+    let find = { app.window(id) }
     let events = WindowServer.events(watching: [id], for: 2)
     guard let current = app.answeringWindows else {
       step("app didn't answer")
@@ -86,29 +87,31 @@ public struct AppLauncher: Sendable {
     // AX lists only the windows on each display's current Space; bringing the app forward switches to its Space.
     if !listed { app.set(kAXFrontmostAttribute, true as CFBoolean) }
     guard let window = await check(find, on: events) else {
-      throw missingWindow(id, of: app, processIdentifier: processIdentifier)
+      throw missingWindow(id, of: app, processIdentifier: pid)
     }
     step(listed ? "window found" : "window found after bringing its app forward")
-    return try await place(window, of: app, processIdentifier: processIdentifier, in: room, step: step)
+    return try await place(window, of: app, processIdentifier: pid, in: room, step: step)
   }
 
-  /// Presses the close button of window `id` of `processIdentifier`, and returns whether the window server saw it
-  /// close within 2 s: an app may ask first whether to save, and the window stays open meanwhile.
+  /// Presses the close button of window `id`. When `waitForClose` is true (as from the launcher), waits up to 2 s and
+  /// returns whether the window closed or ordered out; on the live stream it returns as soon as the press succeeds.
   @concurrent
-  public func close(window id: UInt32, of processIdentifier: pid_t) async throws(LaunchError) -> Bool {
+  public func close(window id: UInt32, waitForClose: Bool = true) async throws(LaunchError) -> Bool {
     guard AXIsProcessTrusted() else { throw .notTrusted }
-    let app = AXUIElementCreateApplication(processIdentifier)
+    guard let pid = WindowServer.ownerPID(of: id) else { throw .windowNotFound }
+    let app = AXUIElementCreateApplication(pid)
     // A hung app is given up on after 1 s, like `show`.
     AXUIElementSetMessagingTimeout(app, 1)
     guard let current = app.answeringWindows else { throw .notResponding(AXError.cannotComplete.rawValue) }
-    guard let window = current.first(where: { $0.windowID == id }) else {
-      throw missingWindow(id, of: app, processIdentifier: processIdentifier)
+    guard let window = app.window(id, in: current) else {
+      throw missingWindow(id, of: app, processIdentifier: pid)
     }
     guard let button = window.element(kAXCloseButtonAttribute) else { throw .cannotClose }
-    let events = WindowServer.events(watching: [id], for: 2)
+    let events = waitForClose ? WindowServer.events(watching: [id], for: 2) : nil
     let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString)
     guard pressed == .success else { throw .notResponding(pressed.rawValue) }
-    for await event in events where event == .closed(id) {
+    guard let events else { return true }
+    for await event in events where event == .closed(id) || event == .orderedOut(id) {
       return true
     }
     return false
@@ -177,11 +180,10 @@ public struct AppLauncher: Sendable {
   public func fitAuxiliary(window id: CGWindowID, of processIdentifier: pid_t, in area: CGRect) async {
     let app = AXUIElementCreateApplication(processIdentifier)
     AXUIElementSetMessagingTimeout(app, 1)
-    let candidates = [app.element(kAXFocusedWindowAttribute)].compactMap { $0 } + app.windows
-    guard let window = candidates.first(where: { $0.windowID == id }) else { return }
+    guard let window = app.window(id) else { return }
     let sizable = window.isSettable(kAXSizeAttribute) == true
     let place = {
-      guard let current = window.frame, current.width > 0, current.height > 0 else { return }
+      guard let current = window.frame, !current.isEmpty else { return }
       let size = sizable
         ? CGSize(width: min(current.width, area.width), height: min(current.height, area.height))
         : current.size
@@ -306,44 +308,69 @@ public struct AppLauncher: Sendable {
     let step = { (name: String) in
       log.notice("Fill window \(placement.windowID): \(name, privacy: .public) at \(ContinuousClock.now - start, privacy: .public)")
     }
-    guard let window = await answeringWindow(placement, step: step) else { return nil }
+    guard let window = await answeringWindow(placement.windowID, of: placement.processIdentifier, step: step) else {
+      return nil
+    }
     return await fill(window, in: area, step: step)
   }
 
-  /// Where the minimize, zoom and full-screen buttons of the window `placement` put on the phone's display are, from the
-  /// window's top-left corner; nil when its app didn't answer.
-  @concurrent
-  public func titleBarButtons(of placement: WindowPlacement) async -> [CGRect]? {
-    let step = { (name: String) in log.notice("Title bar buttons of window \(placement.windowID): \(name, privacy: .public)") }
-    guard let window = await answeringWindow(placement, step: step), let origin = window.frame?.origin else { return nil }
-    let buttons = [kAXMinimizeButtonAttribute, kAXZoomButtonAttribute, kAXFullScreenButtonAttribute].compactMap { name -> CGRect? in
-      guard let raw = window.value(name), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-      return (raw as! AXUIElement).frame?.offsetBy(dx: -origin.x, dy: -origin.y)
-    }
-    step("\(buttons.count) found")
-    return buttons
+  /// Title-bar buttons of one window, relative to its top-left corner.
+  public struct WindowButtons: Sendable, Equatable {
+    /// Every window button (close, minimize, zoom, full-screen), kept clear of direct pointer moves and clicks.
+    public let blocked: [CGRect]
+    /// The traffic-light cluster to tap on the phone when the close button is enabled; nil when absent or blocked by a sheet.
+    public let closeCluster: CGRect?
   }
 
-  /// The window `placement` put on the phone's display, from its app once it answers. Right after its window first comes
-  /// to the phone's display an app is often too busy to answer for seconds, as it lays the window out again for a display
-  /// with twice the pixels per point, so it is asked again for up to 10 s. Nil when it never answered or doesn't list the
-  /// window.
-  private func answeringWindow(_ placement: WindowPlacement, step: (String) -> Void) async -> AXUIElement? {
-    let app = AXUIElementCreateApplication(placement.processIdentifier)
+  /// Title-bar buttons of window `id`, relative to its top-left corner; when `wait` is true, waits up to 10 s if its
+  /// app is busy after moving.
+  @concurrent
+  public func windowButtons(of id: CGWindowID, wait: Bool = false) async -> WindowButtons? {
+    let step = { (name: String) in log.notice("Title bar buttons of window \(id): \(name, privacy: .public)") }
+    guard let pid = WindowServer.ownerPID(of: id),
+          let window = await answeringWindow(id, of: pid, wait: wait, step: step),
+          let origin = window.frame?.origin
+    else { return nil }
+    let local = { (button: AXUIElement?) -> CGRect? in
+      guard let rect = button?.frame?.offsetBy(dx: -origin.x, dy: -origin.y), !rect.isEmpty else { return nil }
+      return rect
+    }
+    let closeElement = window.element(kAXCloseButtonAttribute)
+    let close = local(closeElement)
+    let others = [kAXMinimizeButtonAttribute, kAXZoomButtonAttribute, kAXFullScreenButtonAttribute]
+      .compactMap { local(window.element($0)) }
+    let hasSheet = (window.value(kAXChildrenAttribute) as? [AXUIElement] ?? []).contains {
+      $0.value(kAXRoleAttribute) as? String == kAXSheetRole
+    }
+    let canClose = closeElement?.value(kAXEnabledAttribute) as? Bool == true && !hasSheet
+    let cluster = canClose ? close.map { red in
+      others.filter { hypot($0.midX - red.midX, $0.midY - red.midY) < 80 }.reduce(red) { $0.union($1) }
+    } : nil
+    let found = WindowButtons(blocked: [close].compactMap { $0 } + others, closeCluster: cluster)
+    if wait { step("\(found.blocked.count) found, close \(found.closeCluster != nil)") }
+    return found
+  }
+
+  /// Window `id` of `processIdentifier` once its app answers. Right after its window first comes to the phone's display
+  /// an app is often too busy to answer for seconds, as it lays the window out again for Retina, so `wait` asks again
+  /// for up to 10 s.
+  private func answeringWindow(
+    _ id: CGWindowID, of processIdentifier: pid_t, wait: Bool = true, step: (String) -> Void = { _ in }
+  ) async -> AXUIElement? {
+    let app = AXUIElementCreateApplication(processIdentifier)
     AXUIElementSetMessagingTimeout(app, 1)
     let start = ContinuousClock.now
     var windows = app.answeringWindows
-    // No event tells an app answering again; each ask waits out the 1 s timeout while it doesn't.
-    while windows == nil, ContinuousClock.now - start < .seconds(10) {
+    while windows == nil, wait, ContinuousClock.now - start < .seconds(10) {
       try? await Task.sleep(for: .milliseconds(100))
       windows = app.answeringWindows
     }
     guard let windows else {
-      step("app didn't answer in 10 s")
+      if wait { step("app didn't answer in 10 s") }
       return nil
     }
-    guard let window = windows.first(where: { $0.windowID == placement.windowID }) else {
-      step("not listed by its app")
+    guard let window = app.window(id, in: windows) else {
+      if wait { step("not listed by its app") }
       return nil
     }
     return window

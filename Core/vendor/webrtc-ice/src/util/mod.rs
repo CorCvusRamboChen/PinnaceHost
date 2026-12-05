@@ -44,6 +44,16 @@ pub fn assert_inbound_username(m: &Message, expected_username: &str) -> Result<(
     Ok(())
 }
 
+/// Fast-paths printable US-ASCII (`0x21..=0x7E`, covering RFC 8839 `ice-pwd`) where RFC 4013 `SASLprep` is the
+/// identity transform, avoiding per-packet Unicode NFKC/Bidi table scans.
+pub(crate) fn short_term_integrity(pwd: &str) -> MessageIntegrity {
+    if pwd.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+        MessageIntegrity(pwd.as_bytes().to_vec())
+    } else {
+        MessageIntegrity::new_short_term_integrity(pwd.to_owned())
+    }
+}
+
 pub fn assert_inbound_message_integrity(m: &mut Message, key: &[u8]) -> Result<()> {
     let message_integrity_attr = MessageIntegrity(key.to_vec());
     Ok(message_integrity_attr.check(m)?)

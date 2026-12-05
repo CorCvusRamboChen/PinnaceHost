@@ -340,6 +340,7 @@ impl AgentInternal {
 
         if let Some(p) = p {
             p.nominated.store(true, Ordering::SeqCst);
+            self.agent_conn.selected_pair.store(Some(Arc::clone(&p)));
             // Pinnace: the sprayed sockets (see add_pair) the selected pair doesn't use close, as there are hundreds.
             let spare: Vec<_> = {
                 let mut local_candidates = self.local_candidates.lock().await;
@@ -364,7 +365,6 @@ impl AgentInternal {
                     let _ = c.close().await;
                 }
             }
-            self.agent_conn.selected_pair.store(Some(p));
 
             self.update_connection_state(ConnectionState::Connected)
                 .await;
@@ -433,6 +433,11 @@ impl AgentInternal {
         // of new UDP flows for a flood and drop them.
         let mut sprayed = 0;
         for (local, remote) in pairs {
+            if self.agent_conn.done.load(Ordering::Relaxed)
+                || self.agent_conn.get_selected_pair().is_some()
+            {
+                break;
+            }
             self.ping_candidate(&local, &remote).await;
             if local.candidate_type() == CandidateType::PeerReflexive {
                 sprayed += 1;
@@ -677,6 +682,7 @@ impl AgentInternal {
             }
             done_tx.take();
         };
+        self.agent_conn.done.store(true, Ordering::SeqCst);
         self.delete_all_candidates().await;
         {
             let mut started_ch_tx = self.started_ch_tx.lock().await;
@@ -699,8 +705,6 @@ impl AgentInternal {
             let mut chan_state_tx = self.chan_state_tx.lock().await;
             chan_state_tx.take();
         }
-
-        self.agent_conn.done.store(true, Ordering::SeqCst);
 
         Ok(())
     }
@@ -776,12 +780,17 @@ impl AgentInternal {
             remote
         );
 
-        self.invalidate_pending_binding_requests(Instant::now())
-            .await;
+        let now = Instant::now();
         {
             let mut pending_binding_requests = self.pending_binding_requests.lock().await;
+            if pending_binding_requests.first().is_some_and(|oldest| {
+                now.checked_duration_since(oldest.timestamp)
+                    .is_some_and(|duration| duration >= MAX_BINDING_REQUEST_TIMEOUT)
+            }) {
+                Self::prune_expired_binding_requests(&mut pending_binding_requests, now);
+            }
             pending_binding_requests.push(BindingRequest {
-                timestamp: Instant::now(),
+                timestamp: now,
                 transaction_id: m.transaction_id,
                 destination: remote.addr(),
                 is_use_candidate: m.contains(ATTR_USE_CANDIDATE),
@@ -799,9 +808,9 @@ impl AgentInternal {
     ) {
         let addr = remote.addr();
         let (ip, port) = (addr.ip(), addr.port());
-        let local_pwd = {
+        let integrity = {
             let ufrag_pwd = self.ufrag_pwd.lock().await;
-            ufrag_pwd.local_pwd.clone()
+            short_term_integrity(&ufrag_pwd.local_pwd)
         };
 
         let (out, result) = {
@@ -810,7 +819,7 @@ impl AgentInternal {
                 Box::new(m.clone()),
                 Box::new(BINDING_SUCCESS),
                 Box::new(XorMappedAddress { ip, port }),
-                Box::new(MessageIntegrity::new_short_term_integrity(local_pwd)),
+                Box::new(integrity),
                 Box::new(FINGERPRINT),
             ]);
             (out, result)
@@ -835,25 +844,23 @@ impl AgentInternal {
     /// reference: (IETF ref-8445)[https://tools.ietf.org/html/rfc8445#appendix-B.1].
     pub(crate) async fn invalidate_pending_binding_requests(&self, filter_time: Instant) {
         let mut pending_binding_requests = self.pending_binding_requests.lock().await;
+        Self::prune_expired_binding_requests(&mut pending_binding_requests, filter_time);
+    }
+
+    fn prune_expired_binding_requests(
+        pending_binding_requests: &mut Vec<BindingRequest>,
+        filter_time: Instant,
+    ) {
         let initial_size = pending_binding_requests.len();
-
-        let mut temp = vec![];
-        for binding_request in pending_binding_requests.drain(..) {
-            if filter_time
+        pending_binding_requests.retain(|binding_request| {
+            filter_time
                 .checked_duration_since(binding_request.timestamp)
-                .map(|duration| duration < MAX_BINDING_REQUEST_TIMEOUT)
-                .unwrap_or(true)
-            {
-                temp.push(binding_request);
-            }
-        }
-
-        *pending_binding_requests = temp;
+                .is_none_or(|duration| duration < MAX_BINDING_REQUEST_TIMEOUT)
+        });
         let bind_requests_removed = initial_size - pending_binding_requests.len();
         if bind_requests_removed > 0 {
             log::trace!(
-                "[{}]: Discarded {} binding requests because they expired",
-                self.get_name(),
+                "Discarded {} binding requests because they expired",
                 bind_requests_removed
             );
         }
@@ -865,17 +872,13 @@ impl AgentInternal {
         &self,
         id: TransactionId,
     ) -> Option<BindingRequest> {
-        self.invalidate_pending_binding_requests(Instant::now())
-            .await;
-
+        let now = Instant::now();
         let mut pending_binding_requests = self.pending_binding_requests.lock().await;
-        for i in 0..pending_binding_requests.len() {
-            if pending_binding_requests[i].transaction_id == id {
-                let valid_binding_request = pending_binding_requests.remove(i);
-                return Some(valid_binding_request);
-            }
-        }
-        None
+        Self::prune_expired_binding_requests(&mut pending_binding_requests, now);
+        let index = pending_binding_requests
+            .iter()
+            .position(|req| req.transaction_id == id)?;
+        Some(pending_binding_requests.remove(index))
     }
 
     /// Processes STUN traffic from a remote candidate.
@@ -1158,6 +1161,7 @@ impl AgentInternal {
                     f(&p.local, &p.remote).await;
                 }
             }
+            ai.on_selected_candidate_pair_change_hdlr.store(None);
         });
 
         let ai = Arc::clone(self);
@@ -1198,6 +1202,8 @@ impl AgentInternal {
                     }
                 }
             }
+            ai.on_connection_state_change_hdlr.store(None);
+            ai.on_candidate_hdlr.store(None);
         });
     }
 

@@ -32,6 +32,7 @@ use portable_atomic::{AtomicU8, AtomicUsize};
 use stun::agent::*;
 use stun::attributes::*;
 use stun::fingerprint::*;
+#[cfg(test)]
 use stun::integrity::*;
 use stun::message::*;
 use stun::xoraddr::*;
@@ -430,7 +431,7 @@ impl Agent {
         }
         {
             let mut pending_binding_requests = self.internal.pending_binding_requests.lock().await;
-            *pending_binding_requests = vec![];
+            pending_binding_requests.clear();
         }
 
         {

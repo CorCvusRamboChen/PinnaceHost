@@ -25,6 +25,7 @@ final class HostModel {
   /// Displays ColorSync keeps that aren't connected, once there are enough to make apps hang coming forward; else 0.
   private(set) var disconnectedDisplays = 0
   private let launcher = AppLauncher()
+  private let surfaces = SurfaceHub()
   private let privacyScreen = PrivacyScreen()
   private let pointer = StagePointer()
   private var keys = KeyInjector()
@@ -80,8 +81,9 @@ final class HostModel {
       stage: { [weak self] in self?.stage },
       tellController: { [weak self] in self?.tellController($0) },
       onDisplayChanged: { [weak self] in
-        self?.relayServer?.displayChanged()
-        self?.frontApp.followFocus()
+        guard let self, let stage else { return }
+        relayServer?.areaChanged(to: stage.areaSize)
+        frontApp.followFocus()
       },
       onPlaced: { [weak self] in self?.frontApp.followFocus() }
     )
@@ -109,7 +111,10 @@ final class HostModel {
       afarResponder = responder
       if let container = trust.containerIdentifier {
         cloudKitChannel = CloudKitSignalChannel(
-          containerIdentifier: container, deviceKey: trust.identity.key, responder: responder
+          containerIdentifier: container,
+          deviceKey: trust.identity.key,
+          hasSessions: { [weak self] in (self?.activeSessionCount ?? 0) > 0 },
+          responder: responder
         )
       }
       remote = RemoteAccess(
@@ -162,6 +167,7 @@ final class HostModel {
         frontApp.followFocus()
         frontApp.scheduleTouchBarSync(delay: .milliseconds(90))
       case .uiChanged:
+        windows.scheduleControlsSync()
         frontApp.scheduleTouchBarSync(delay: .milliseconds(90))
       case .text(let element):
         frontApp.textChanged(in: element)
@@ -228,8 +234,9 @@ final class HostModel {
     if role == .control { takeControl(for: id) }
     applyPrivacyScreen()
     return RelayServer.SessionStart(
-      displayID: stage.id, menuBarHeight: stage.menuBarHeight, display: stage.geometry,
-      highDynamicRange: stage.highDynamicRange, controller: controller(seenBy: id), showsWindow: windows.showsWindow
+      displayID: stage.id, menuBarHeight: stage.menuBarHeight, display: stage.viewport, areaSize: stage.areaSize,
+      highDynamicRange: stage.highDynamicRange, controller: controller(seenBy: id), showsWindow: windows.showsWindow,
+      closeButton: windows.closeButton
     )
   }
 
@@ -241,6 +248,7 @@ final class HostModel {
     keys.releaseModifiers()
     controller = id
     announceController()
+    tellController(.closeButton(rect: windows.closeButton))
     // The new one's keyboard follows the input focus is in.
     frontApp.followFocus()
   }
@@ -274,7 +282,7 @@ final class HostModel {
       await stage.resize(to: target)
       guard pendingResize == nil else { continue }
       await windows.stageResized()
-      relayServer?.displayResized(to: stage.geometry)
+      relayServer?.displayResized(to: stage.viewport, areaSize: stage.areaSize)
       frontApp.followFocus()
     }
   }
@@ -282,6 +290,7 @@ final class HostModel {
   /// Once the last session ends, gives the Mac back at once, then puts back the windows shown, and keeps the stage
   /// `spareTime` for the phone to come back to.
   func endSession(id: UUID) async {
+    await surfaces.endSession(id)
     guard viewers.removeValue(forKey: id) != nil else {
       startingSessions.remove(id)
       return
@@ -344,7 +353,8 @@ final class HostModel {
       dock = nil
       return
     }
-    privacyScreen.cover(keeping: Set([stage?.id, spareDisplay?.id].compactMap { $0 }))
+    let keeping = Set([stage?.id, spareDisplay?.id].compactMap { $0 })
+    privacyScreen.cover(keeping: keeping)
     if keyboardLayout == nil { keyboardLayout = KeyboardLayoutHold() }
     if dock == nil { dock = DockHold() }
   }
@@ -356,6 +366,9 @@ final class HostModel {
     case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .setTouchBarValue,
       .unlock, .fetchDockMenu, .pressDockMenuItem:
       guard id == controller else { return }
+    case .performSurfaceAction:
+      // Headless admitted connections act directly; in a display session only the operating phone acts.
+      if viewers[id] != nil { guard id == controller else { return } }
     case .takeControl:
       return takeControl(for: id)
     default:
@@ -380,11 +393,14 @@ final class HostModel {
       await frontApp.leaveTextInput()
     case .openApp(let path):
       await windows.open(appAt: path, reply: reply.control)
-    case .showWindow(let windowID, let processIdentifier):
-      await windows.show(window: windowID, of: processIdentifier, reply: reply.control)
-    case .closeWindow(let windowID, let processIdentifier):
+    case .showWindow(let windowID):
+      await windows.show(window: windowID, reply: reply.control)
+    case .closeWindow(let windowID):
       do throws(LaunchError) {
-        guard try await launcher.close(window: windowID, of: processIdentifier) else {
+        guard let windowID else {
+          return try await windows.closeActiveWindow()
+        }
+        guard try await launcher.close(window: windowID) else {
           return reply(.closeFailed(message: "App 没有关闭这个窗口，可能在等你确认是否存储"))
         }
         reply(.launcher(contents: await launcher.contents()))
@@ -416,6 +432,33 @@ final class HostModel {
       await frontApp.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
     case .setTouchBarValue(let processIdentifier, let path, let value):
       await frontApp.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
+    case .fetchSurfaceThreads(let provider):
+      let threads = await surfaces.threads(provider: provider)
+      reply(.surfaceThreads(threads: threads))
+      let iconPaths = Array(Set(threads.compactMap(\.appPath)))
+      if !iconPaths.isEmpty {
+        await launcher.icons(iconPaths) { reply.blob(.appIcon(path: $0, png: $1)) }
+      }
+    case .watchSurfaceThread(let provider, let threadID, let cursor):
+      await surfaces.watch(
+        sessionID: id, provider: provider, id: threadID, cursor: cursor,
+        send: reply.control,
+        broadcastThreads: { [weak self] threads in
+          Task { @MainActor [weak self] in self?.relayServer?.broadcastAdmitted(.surfaceThreads(threads: threads)) }
+        }
+      )
+    case .unwatchSurfaceThread(let provider, let threadID):
+      await surfaces.unwatch(sessionID: id, provider: provider, id: threadID)
+    case .performSurfaceAction(let provider, let threadID, let action):
+      guard !ScreenLock.isLocked else {
+        return reply(.surfaceActionFailed(message: "Mac 屏幕当前已锁定，请解锁后再发送操作"))
+      }
+      do {
+        try await surfaces.perform(action, provider: provider, id: threadID)
+        reply(.surfaceThreads(threads: await surfaces.threads()))
+      } catch {
+        reply(.surfaceActionFailed(message: "\(error)"))
+      }
     default:
       guard let response = await frontApp.menuResponse(to: request) else { return }
       reply(response)
@@ -449,11 +492,13 @@ final class HostModel {
       capabilities: { [weak self] key in
         // A device coming back, as after a dropped connection, takes over from itself without being asked.
         let operating = self?.controller.flatMap { self?.viewers[$0] }
+        let installed = await self?.surfaces.installedProviders() ?? []
         return HostInfo(
           computerName: LocalMac.name, platform: .macos,
-          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera],
+          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera, .surfaces],
           controller: operating?.key == key ? nil : operating?.name,
-          locked: ScreenLock.isLocked ? await LocalMac.user() : nil
+          locked: ScreenLock.isLocked ? await LocalMac.user() : nil,
+          surfaceProviders: installed.isEmpty ? nil : installed
         )
       },
       onBeginSession: { [weak self] id, options, role, key in
