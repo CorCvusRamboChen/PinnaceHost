@@ -1,3 +1,4 @@
+import Compression
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -24,15 +25,14 @@ private let vectorsFile = URL(filePath: #filePath)
 @Test func vectorsDecodeAndEncodeAgainInSwift() throws {
   let stored = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: vectorsFile))
   #expect(stored.version == 1)
-  #expect(hex(Relay.preamble) == stored.preamble)
+  #expect(hex(preamble) == stored.preamble)
 
+  // The core frames, deflates and checks them; here only the header is read back, to check each payload.
   for frame in stored.frames {
     let raw = try bytes(frame.frame)
-    var parser = RelayFrameParser(from: ["input", "report"].contains(frame.channel) ? .client : .host)
-    parser.append(Relay.preamble + raw)
-    let decoded = try #require(try parser.next())
-    #expect(String(describing: decoded.channel) == frame.channel)
-    #expect(RelayFrame(channel: decoded.channel, payload: decoded.payload).encode() == raw)
+    let channel = try #require(RelayChannel(rawValue: raw[0]))
+    #expect(String(describing: channel) == frame.channel)
+    #expect(framed(channel, raw.dropFirst(5)) == raw)
   }
 
   for message in stored.messages {
@@ -47,15 +47,10 @@ private let vectorsFile = URL(filePath: #filePath)
     }
   }
 
-  // Deflate output differs between implementations, so a deflated frame is checked by what it inflates to.
+  // Deflate output differs between implementations, so the core checks a deflated frame by what it inflates to.
   for deflated in stored.deflated {
-    let raw = try bytes(deflated.frame)
-    let payload = try bytes(deflated.payload)
-    #expect(raw[0] == RelayChannel.control.rawValue | Relay.deflateFlag)
-    var parser = RelayFrameParser(from: .host)
-    parser.append(Relay.preamble + raw)
-    #expect(try parser.next() == RelayFrame(channel: .control, payload: payload))
-    _ = try ControlResponse.decode(payload)
+    #expect(try bytes(deflated.frame)[0] == RelayChannel.control.rawValue | 0x80)
+    _ = try ControlResponse.decode(try bytes(deflated.payload))
   }
 
   for input in stored.inputs {
@@ -163,22 +158,22 @@ private struct Vectors: Codable, Equatable {
     )
     let delta = VideoPacket(keyframe: false, sequence: 0x0A0B_0C0E, sentAt: 42, nalUnits: nalUnit(Data([0x02, 0x01, 0xD0])))
 
-    let frames: [RelayFrame] = [
-      RelayFrame(channel: .control, payload: try CBOREncoder().encode(ControlResponse.hello(host: HostInfo(
+    let frames: [(RelayChannel, Data)] = [
+      (.control, try CBOREncoder().encode(ControlResponse.hello(host: HostInfo(
         computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil,
         locked: MacUser(name: "Ann", picture: nil, computerName: "Studio")
       )))),
-      RelayFrame(channel: .video, payload: keyframe.encode()),
-      RelayFrame(channel: .audio, payload: Data(repeating: 0x7A, count: 12)),
-      RelayFrame(channel: .input, payload: InputEvent.key(keysym: Keysym.commandLeft, down: true).encode()),
-      RelayFrame(channel: .blob, payload: Blob.preview(jpeg: Data([0xFF, 0xD8, 0xFF])).encode()),
-      RelayFrame(channel: .ping, payload: Data([0, 0, 0, 0, 0, 0, 0, 1])),
-      RelayFrame(channel: .pong, payload: Data([0, 0, 0, 0, 0, 0, 0, 1])),
-      RelayFrame(channel: .report, payload: ReceiverReport(
+      (.video, keyframe.encode()),
+      (.audio, Data(repeating: 0x7A, count: 12)),
+      (.input, InputEvent.key(keysym: Keysym.commandLeft, down: true).encode()),
+      (.blob, Blob.preview(jpeg: Data([0xFF, 0xD8, 0xFF])).encode()),
+      (.ping, Data([0, 0, 0, 0, 0, 0, 0, 1])),
+      (.pong, Data([0, 0, 0, 0, 0, 0, 0, 1])),
+      (.report, ReceiverReport(
         bytes: 120_000, milliseconds: 250, queueDelay: 4, capacity: 180_000_000
       ).encode()),
-      RelayFrame(channel: .videoPart, payload: Data(repeating: 0x5A, count: 6)),
-      RelayFrame(channel: .bottle, payload: Data(Relay.bottleText.utf8)),
+      (.videoPart, Data(repeating: 0x5A, count: 6)),
+      (.bottle, Data("BN · fair winds — Bitnil".utf8)),
     ]
 
     let requests: [ControlRequest] = [
@@ -301,10 +296,10 @@ private struct Vectors: Codable, Equatable {
 
     return Vectors(
       version: 1,
-      preamble: hex(Relay.preamble),
-      frames: frames.map { Frame(channel: String(describing: $0.channel), frame: hex($0.encode())) },
+      preamble: hex(preamble),
+      frames: frames.map { Frame(channel: String(describing: $0.0), frame: hex(framed($0.0, $0.1))) },
       messages: messages,
-      deflated: [Deflated(frame: hex(RelayFrame(channel: .control, payload: launcher).encode()), payload: hex(launcher))],
+      deflated: [Deflated(frame: hex(deflatedControl(launcher)), payload: hex(launcher))],
       inputs: inputs.map { Payload(payload: hex($0.encode())) },
       blobs: blobs.map { Payload(payload: hex($0.encode())) },
       videoPackets: [keyframe, delta].map { Payload(payload: hex($0.encode())) },
@@ -316,6 +311,28 @@ private struct Vectors: Codable, Equatable {
       )
     )
   }
+}
+
+private let preamble = Data([0x42, 0x4E, 1, 0])
+
+/// `[channel][length: u32 BE][payload]`, as the core frames it.
+private func framed(_ channel: RelayChannel, _ payload: Data) -> Data {
+  frame(channel.rawValue, payload)
+}
+
+private func frame(_ channel: UInt8, _ payload: Data) -> Data {
+  var data = Data([channel])
+  withUnsafeBytes(of: UInt32(payload.count).bigEndian) { data.append(contentsOf: $0) }
+  return data + payload
+}
+
+/// A control frame whose payload is raw deflate, flagged by the channel byte's top bit.
+private func deflatedControl(_ payload: Data) -> Data {
+  let source = Array(payload)
+  let output = [UInt8](unsafeUninitializedCapacity: source.count) { buffer, count in
+    count = compression_encode_buffer(buffer.baseAddress!, buffer.count, source, source.count, nil, COMPRESSION_ZLIB)
+  }
+  return frame(RelayChannel.control.rawValue | 0x80, Data(output))
 }
 
 private func nalUnit(_ unit: Data) -> Data {
