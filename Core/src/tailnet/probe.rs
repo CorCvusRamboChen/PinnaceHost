@@ -158,92 +158,111 @@ pub fn open(our_key: &PrivateKey, peer_pub: &[u8; 32], pkt: &[u8]) -> Result<Pro
 }
 
 fn encode_inner(msg: &ProbeMessage) -> Vec<u8> {
+    let msg_type = match msg {
+        ProbeMessage::Ping { .. } => TYPE_PING,
+        ProbeMessage::Pong { .. } => TYPE_PONG,
+        ProbeMessage::Call { .. } => TYPE_CALL,
+        ProbeMessage::BindRelay(_) => TYPE_BIND_RELAY,
+        ProbeMessage::BindRelayChallenge(_) => TYPE_BIND_RELAY_CHALLENGE,
+        ProbeMessage::BindRelayAnswer(_) => TYPE_BIND_RELAY_ANSWER,
+        ProbeMessage::CallVia(_) => TYPE_CALL_VIA,
+        ProbeMessage::AllocRelayReq { .. } => TYPE_ALLOC_RELAY_REQ,
+        ProbeMessage::AllocRelayResp { .. } => TYPE_ALLOC_RELAY_RESP,
+    };
+    let mut out = vec![msg_type, VERSION_0];
     match msg {
         ProbeMessage::Ping { tx_id, node_key } => {
-            let mut out = Vec::with_capacity(2 + 12 + 32);
-            out.push(TYPE_PING);
-            out.push(VERSION_0);
             out.extend_from_slice(tx_id);
             if node_key != &[0u8; 32] {
                 out.extend_from_slice(node_key);
             }
-            out
         }
         ProbeMessage::Pong { tx_id, src } => {
-            let mut out = Vec::with_capacity(2 + 12 + 18);
-            out.push(TYPE_PONG);
-            out.push(VERSION_0);
             out.extend_from_slice(tx_id);
-            let (ip16, port) = encode_addr_port(*src);
-            out.extend_from_slice(&ip16);
-            out.extend_from_slice(&port.to_be_bytes());
-            out
+            put_addr_port(&mut out, *src);
         }
-        ProbeMessage::Call { endpoints } => {
-            let mut out = Vec::with_capacity(2 + 18 * endpoints.len());
-            out.push(TYPE_CALL);
-            out.push(VERSION_0);
-            for addr in endpoints {
-                let (ip16, port) = encode_addr_port(*addr);
-                out.extend_from_slice(&ip16);
-                out.extend_from_slice(&port.to_be_bytes());
-            }
-            out
+        ProbeMessage::Call { endpoints } => endpoints.iter().for_each(|addr| put_addr_port(&mut out, *addr)),
+        ProbeMessage::BindRelay(c) | ProbeMessage::BindRelayChallenge(c) | ProbeMessage::BindRelayAnswer(c) => {
+            out.extend_from_slice(&c.vni.to_be_bytes());
+            out.extend_from_slice(&c.generation.to_be_bytes());
+            out.extend_from_slice(&c.remote_key);
+            out.extend_from_slice(&c.challenge);
         }
-        ProbeMessage::BindRelay(c) => encode_bind_common(TYPE_BIND_RELAY, c),
-        ProbeMessage::BindRelayChallenge(c) => encode_bind_common(TYPE_BIND_RELAY_CHALLENGE, c),
-        ProbeMessage::BindRelayAnswer(c) => encode_bind_common(TYPE_BIND_RELAY_ANSWER, c),
-        ProbeMessage::CallVia(ep) => {
-            let mut out = Vec::with_capacity(2 + RELAY_EP_FIXED_LEN + 18 * ep.addr_ports.len());
-            out.push(TYPE_CALL_VIA);
-            out.push(VERSION_0);
-            encode_relay_endpoint(&mut out, ep);
-            out
-        }
+        ProbeMessage::CallVia(ep) => put_relay_endpoint(&mut out, ep),
         ProbeMessage::AllocRelayReq { client_disco, generation } => {
-            let mut out = Vec::with_capacity(2 + ALLOC_REQ_LEN);
-            out.push(TYPE_ALLOC_RELAY_REQ);
-            out.push(VERSION_0);
             out.extend_from_slice(&client_disco[0]);
             out.extend_from_slice(&client_disco[1]);
             out.extend_from_slice(&generation.to_be_bytes());
-            out
         }
         ProbeMessage::AllocRelayResp { generation, endpoint } => {
-            let mut out = Vec::with_capacity(2 + 4 + RELAY_EP_FIXED_LEN + 18 * endpoint.addr_ports.len());
-            out.push(TYPE_ALLOC_RELAY_RESP);
-            out.push(VERSION_0);
             out.extend_from_slice(&generation.to_be_bytes());
-            encode_relay_endpoint(&mut out, endpoint);
-            out
+            put_relay_endpoint(&mut out, endpoint);
         }
     }
-}
-
-fn encode_bind_common(msg_type: u8, c: &RelayBindCommon) -> Vec<u8> {
-    let mut out = Vec::with_capacity(2 + BIND_COMMON_LEN);
-    out.push(msg_type);
-    out.push(VERSION_0);
-    out.extend_from_slice(&c.vni.to_be_bytes());
-    out.extend_from_slice(&c.generation.to_be_bytes());
-    out.extend_from_slice(&c.remote_key);
-    out.extend_from_slice(&c.challenge);
     out
 }
 
-fn decode_bind_common(ver: u8, body: &[u8]) -> Result<RelayBindCommon, Error> {
-    if ver != VERSION_0 || body.len() < BIND_COMMON_LEN {
-        return Err(Error::Protocol("short or unsupported relay bind message".into()));
+fn decode_inner(plain: &[u8]) -> Result<ProbeMessage, Error> {
+    let [msg_type, ver, body @ ..] = plain else {
+        return Err(Error::Protocol("short probe payload".into()));
+    };
+    let short = |what: &str| Err(Error::Protocol(format!("short {what}")));
+    match *msg_type {
+        TYPE_PING => {
+            if body.len() < 12 {
+                return short("probe Ping");
+            }
+            let node_key = if body.len() >= 44 { take(&body[12..]) } else { [0u8; 32] };
+            Ok(ProbeMessage::Ping { tx_id: take(body), node_key })
+        }
+        TYPE_PONG => {
+            if body.len() < 30 {
+                return short("probe Pong");
+            }
+            Ok(ProbeMessage::Pong { tx_id: take(body), src: get_addr_port(&body[12..]) })
+        }
+        TYPE_CALL if *ver == VERSION_0 && body.len().is_multiple_of(18) => {
+            Ok(ProbeMessage::Call { endpoints: body.chunks_exact(18).map(get_addr_port).collect() })
+        }
+        TYPE_CALL => Ok(ProbeMessage::Call { endpoints: Vec::new() }),
+        TYPE_BIND_RELAY | TYPE_BIND_RELAY_CHALLENGE | TYPE_BIND_RELAY_ANSWER => {
+            if *ver != VERSION_0 || body.len() < BIND_COMMON_LEN {
+                return short("or unsupported relay bind message");
+            }
+            let common = RelayBindCommon {
+                vni: u32::from_be_bytes(take(body)),
+                generation: u32::from_be_bytes(take(&body[4..])),
+                remote_key: take(&body[8..]),
+                challenge: take(&body[40..]),
+            };
+            Ok(match *msg_type {
+                TYPE_BIND_RELAY => ProbeMessage::BindRelay(common),
+                TYPE_BIND_RELAY_CHALLENGE => ProbeMessage::BindRelayChallenge(common),
+                _ => ProbeMessage::BindRelayAnswer(common),
+            })
+        }
+        TYPE_CALL_VIA => get_relay_endpoint(*ver, body).map(ProbeMessage::CallVia),
+        TYPE_ALLOC_RELAY_REQ => {
+            if *ver != VERSION_0 || body.len() < ALLOC_REQ_LEN {
+                return short("relay alloc request");
+            }
+            Ok(ProbeMessage::AllocRelayReq {
+                client_disco: [take(body), take(&body[32..])],
+                generation: u32::from_be_bytes(take(&body[64..])),
+            })
+        }
+        TYPE_ALLOC_RELAY_RESP => {
+            if *ver != VERSION_0 || body.len() < 4 + RELAY_EP_FIXED_LEN {
+                return short("relay alloc response");
+            }
+            let endpoint = get_relay_endpoint(*ver, &body[4..])?;
+            Ok(ProbeMessage::AllocRelayResp { generation: u32::from_be_bytes(take(body)), endpoint })
+        }
+        other => Err(Error::Protocol(format!("unsupported probe message type 0x{other:02x}"))),
     }
-    Ok(RelayBindCommon {
-        vni: u32::from_be_bytes(body[0..4].try_into().expect("4B")),
-        generation: u32::from_be_bytes(body[4..8].try_into().expect("4B")),
-        remote_key: body[8..40].try_into().expect("32B"),
-        challenge: body[40..72].try_into().expect("32B"),
-    })
 }
 
-fn encode_relay_endpoint(out: &mut Vec<u8>, ep: &RelayEndpoint) {
+fn put_relay_endpoint(out: &mut Vec<u8>, ep: &RelayEndpoint) {
     out.extend_from_slice(&ep.server_disco);
     out.extend_from_slice(&ep.client_disco[0]);
     out.extend_from_slice(&ep.client_disco[1]);
@@ -251,115 +270,41 @@ fn encode_relay_endpoint(out: &mut Vec<u8>, ep: &RelayEndpoint) {
     out.extend_from_slice(&ep.vni.to_be_bytes());
     out.extend_from_slice(&ep.bind_lifetime_ns.to_be_bytes());
     out.extend_from_slice(&ep.steady_lifetime_ns.to_be_bytes());
-    for addr in &ep.addr_ports {
-        let (ip16, port) = encode_addr_port(*addr);
-        out.extend_from_slice(&ip16);
-        out.extend_from_slice(&port.to_be_bytes());
-    }
+    ep.addr_ports.iter().for_each(|addr| put_addr_port(out, *addr));
 }
 
-fn decode_relay_endpoint(ver: u8, body: &[u8]) -> Result<RelayEndpoint, Error> {
+fn get_relay_endpoint(ver: u8, body: &[u8]) -> Result<RelayEndpoint, Error> {
     if ver != VERSION_0 || body.len() < RELAY_EP_FIXED_LEN {
         return Err(Error::Protocol("short or unsupported relay endpoint".into()));
     }
-    let rest = &body[RELAY_EP_FIXED_LEN..];
-    let mut addr_ports = Vec::with_capacity(rest.len() / 18);
-    for chunk in rest.as_chunks::<18>().0 {
-        let ip16: [u8; 16] = chunk[0..16].try_into().expect("16B");
-        let port = u16::from_be_bytes([chunk[16], chunk[17]]);
-        addr_ports.push(decode_addr_port(ip16, port));
-    }
     Ok(RelayEndpoint {
-        server_disco: body[0..32].try_into().expect("32B"),
-        client_disco: [
-            body[32..64].try_into().expect("32B"),
-            body[64..96].try_into().expect("32B"),
-        ],
-        lamport_id: u64::from_be_bytes(body[96..104].try_into().expect("8B")),
-        vni: u32::from_be_bytes(body[104..108].try_into().expect("4B")),
-        bind_lifetime_ns: u64::from_be_bytes(body[108..116].try_into().expect("8B")),
-        steady_lifetime_ns: u64::from_be_bytes(body[116..124].try_into().expect("8B")),
-        addr_ports,
+        server_disco: take(body),
+        client_disco: [take(&body[32..]), take(&body[64..])],
+        lamport_id: u64::from_be_bytes(take(&body[96..])),
+        vni: u32::from_be_bytes(take(&body[104..])),
+        bind_lifetime_ns: u64::from_be_bytes(take(&body[108..])),
+        steady_lifetime_ns: u64::from_be_bytes(take(&body[116..])),
+        addr_ports: body[RELAY_EP_FIXED_LEN..].chunks_exact(18).map(get_addr_port).collect(),
     })
 }
 
-fn decode_inner(plain: &[u8]) -> Result<ProbeMessage, Error> {
-    if plain.len() < 2 {
-        return Err(Error::Protocol("short probe payload".into()));
-    }
-    let msg_type = plain[0];
-    let ver = plain[1];
-    let body = &plain[2..];
-    match msg_type {
-        TYPE_PING => {
-            if body.len() < 12 {
-                return Err(Error::Protocol("short probe Ping".into()));
-            }
-            let tx_id: [u8; 12] = body[0..12].try_into().expect("12-byte tx_id");
-            let mut node_key = [0u8; 32];
-            if body.len() >= 44 {
-                node_key.copy_from_slice(&body[12..44]);
-            }
-            Ok(ProbeMessage::Ping { tx_id, node_key })
-        }
-        TYPE_PONG => {
-            if body.len() < 30 {
-                return Err(Error::Protocol("short probe Pong".into()));
-            }
-            let tx_id: [u8; 12] = body[0..12].try_into().expect("12-byte tx_id");
-            let ip16: [u8; 16] = body[12..28].try_into().expect("16-byte ip");
-            let port = u16::from_be_bytes([body[28], body[29]]);
-            Ok(ProbeMessage::Pong { tx_id, src: decode_addr_port(ip16, port) })
-        }
-        TYPE_CALL => {
-            if ver != VERSION_0 || !body.len().is_multiple_of(18) {
-                return Ok(ProbeMessage::Call { endpoints: Vec::new() });
-            }
-            let mut endpoints = Vec::with_capacity(body.len() / 18);
-            for chunk in body.as_chunks::<18>().0 {
-                let ip16: [u8; 16] = chunk[0..16].try_into().expect("16-byte ip");
-                let port = u16::from_be_bytes([chunk[16], chunk[17]]);
-                endpoints.push(decode_addr_port(ip16, port));
-            }
-            Ok(ProbeMessage::Call { endpoints })
-        }
-        TYPE_BIND_RELAY => decode_bind_common(ver, body).map(ProbeMessage::BindRelay),
-        TYPE_BIND_RELAY_CHALLENGE => decode_bind_common(ver, body).map(ProbeMessage::BindRelayChallenge),
-        TYPE_BIND_RELAY_ANSWER => decode_bind_common(ver, body).map(ProbeMessage::BindRelayAnswer),
-        TYPE_CALL_VIA => decode_relay_endpoint(ver, body).map(ProbeMessage::CallVia),
-        TYPE_ALLOC_RELAY_REQ => {
-            if ver != VERSION_0 || body.len() < ALLOC_REQ_LEN {
-                return Err(Error::Protocol("short relay alloc request".into()));
-            }
-            Ok(ProbeMessage::AllocRelayReq {
-                client_disco: [
-                    body[0..32].try_into().expect("32B"),
-                    body[32..64].try_into().expect("32B"),
-                ],
-                generation: u32::from_be_bytes(body[64..68].try_into().expect("4B")),
-            })
-        }
-        TYPE_ALLOC_RELAY_RESP => {
-            if ver != VERSION_0 || body.len() < 4 + RELAY_EP_FIXED_LEN {
-                return Err(Error::Protocol("short relay alloc response".into()));
-            }
-            let generation = u32::from_be_bytes(body[0..4].try_into().expect("4B"));
-            let endpoint = decode_relay_endpoint(ver, &body[4..])?;
-            Ok(ProbeMessage::AllocRelayResp { generation, endpoint })
-        }
-        other => Err(Error::Protocol(format!("unsupported probe message type 0x{other:02x}"))),
-    }
+/// An address as 16 bytes of IPv6, IPv4 mapped, then the port.
+fn put_addr_port(out: &mut Vec<u8>, addr: SocketAddr) {
+    let ip16 = match addr.ip() {
+        IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
+        IpAddr::V6(v6) => v6.octets(),
+    };
+    out.extend_from_slice(&ip16);
+    out.extend_from_slice(&addr.port().to_be_bytes());
 }
 
-fn encode_addr_port(addr: SocketAddr) -> ([u8; 16], u16) {
-    match addr {
-        SocketAddr::V4(v4) => (v4.ip().to_ipv6_mapped().octets(), v4.port()),
-        SocketAddr::V6(v6) => (v6.ip().octets(), v6.port()),
-    }
+fn get_addr_port(bytes: &[u8]) -> SocketAddr {
+    SocketAddr::new(Ipv6Addr::from(take::<16>(bytes)).to_canonical(), u16::from_be_bytes(take(&bytes[16..])))
 }
 
-fn decode_addr_port(ip16: [u8; 16], port: u16) -> SocketAddr {
-    SocketAddr::new(Ipv6Addr::from(ip16).to_canonical(), port)
+/// The first `N` bytes of `bytes`, whose length the caller has checked.
+fn take<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    bytes[..N].try_into().expect("a length checked before")
 }
 
 /// Discovers primary local LAN UDP addresses without `unsafe` FFI by querying the OS routing table.
