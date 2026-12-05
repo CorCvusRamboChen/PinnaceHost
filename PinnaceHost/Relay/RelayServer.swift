@@ -37,8 +37,6 @@ final class RelayServer {
   private let onStateChange: (UInt16?, String?) -> Void
   private var listener: Listener?
   private var tailnet: Tailnet?
-  /// Takes connections in until the listener is closed.
-  private var serving: Task<Void, Never>?
   private var service: NetService?
   private var sessions: [UUID: RelaySession] = [:]
   /// The connections not let in yet, oldest first, and where each came from: see `accept(_:)`.
@@ -69,18 +67,7 @@ final class RelayServer {
       self?.advertise(pairing: isOpen)
       if !isOpen { self?.sessions.values.forEach { $0.pairingWindowClosed() } }
     }
-    serving = Task { await listen() }
-  }
-
-  func stop() {
-    trust.onPairingWindowChanged = nil
-    serving?.cancel()
-    serving = nil
-    listener?.close()
-    listener = nil
-    advertise(pairing: false)
-    sessions.values.forEach { $0.cancel() }
-    sessions.removeAll()
+    Task { await listen() }
   }
 
   /// Attaches or detaches the embedded Tailscale node so overlay connections on UDP 5988 enter `accept()`.
