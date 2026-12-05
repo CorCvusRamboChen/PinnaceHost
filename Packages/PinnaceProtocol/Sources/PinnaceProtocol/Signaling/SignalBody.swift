@@ -21,6 +21,29 @@ public enum StunServers {
   public static let entry = IceServerEntry(urls: defaults)
 }
 
+extension [IceServerEntry] {
+  /// One entry per kind: every STUN URL once, in one entry, then each TURN entry, so two lists merged for one
+  /// attempt (say the public STUN servers and a host's D1 listing, which repeats them) map the NAT once per server.
+  public func merged() -> [IceServerEntry] {
+    var stun: [String] = []
+    var turn: [IceServerEntry] = []
+    for entry in self {
+      for url in entry.urls where url.hasPrefix("stun:") && !stun.contains(url) { stun.append(url) }
+      let relays = entry.urls.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") }
+      if !relays.isEmpty, entry.username != nil, entry.credential != nil {
+        let relay = IceServerEntry(urls: relays, username: entry.username, credential: entry.credential)
+        if !turn.contains(relay) { turn.append(relay) }
+      }
+    }
+    return (stun.isEmpty ? [] : [IceServerEntry(urls: stun)]) + turn
+  }
+
+  /// Whether the list has a TURN server with a sign-in, which is all a relay candidate needs.
+  public var hasRelay: Bool {
+    contains { $0.username != nil && $0.credential != nil && $0.urls.contains { $0.hasPrefix("turn:") } }
+  }
+}
+
 /// A signal's body (v1.md section 11), one JSON object whose `type` says which, traded through any signaling channel
 /// (CloudKit, a Cloudflare D1 mailbox, or a hosted service). Both cases carry the same fields.
 public enum SignalBody: Sendable, Equatable {
@@ -47,6 +70,12 @@ public enum SignalBody: Sendable, Equatable {
       self.pwd = pwd
       self.candidates = candidates
       self.nat = nat
+    }
+
+    /// Whether the end gathered relay candidates. Relaying is relay to relay, so only then is it worth the other end
+    /// asking its TURN server for one of its own.
+    public var hasRelayCandidates: Bool {
+      candidates.contains { $0.contains(" typ relay") }
     }
   }
 

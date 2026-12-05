@@ -4,7 +4,7 @@ import Synchronization
 
 /// Trades ICE offers and answers between devices on the same iCloud account, in a zone of the account's private
 /// CloudKit database. Silent push notifications (`CKRecordZoneSubscription`) wake the recipient as soon as a signal is
-/// saved, so neither end polls while idle.
+/// saved; a recipient that still polls, in case a push is lost, reads only the zone's changes since its last read.
 public actor CloudKitMailbox {
   private static let subscriptionPrefix = "pinnace.signals"
   public nonisolated static var subscriptionID: String {
@@ -17,6 +17,12 @@ public actor CloudKitMailbox {
   private let database: CKDatabase
   private var zoneReady = false
   private var subscribed = false
+  /// Where the last read of the zone ended, so the next reads only what changed since: a poll that finds nothing new
+  /// costs one small request. Nil before the first read and every `fullReadInterval`, when the whole zone is read so
+  /// signals nobody took are cleared away.
+  private var changeToken: CKServerChangeToken?
+  private var lastFullRead: ContinuousClock.Instant?
+  private static let fullReadInterval = Duration.seconds(600)
 
   public init(containerIdentifier: String) {
     database = CKContainer(identifier: containerIdentifier).privateCloudDatabase
@@ -73,7 +79,8 @@ public actor CloudKitMailbox {
 
   /// Reads and removes signals waiting for `recipient`, oldest first, and clears away any signal older than
   /// `SignalBody.lifetime` that nobody came for. Because consumed and expired signals are deleted at once, the zone
-  /// holds at most a handful of live records and needs no CloudKit query index.
+  /// holds at most a handful of live records and needs no CloudKit query index. Reads only the changes since the last
+  /// call, but the whole zone every `fullReadInterval`.
   public func takeSignals(for recipient: String) async throws -> [SignalEnvelope] {
     try await withSignalingQoS { db in
       try await self.takeSignalsConfigured(for: recipient, in: db)
@@ -84,7 +91,11 @@ public actor CloudKitMailbox {
     let cutoff = Date.now.addingTimeInterval(-TimeInterval(SignalBody.lifetime))
     var matched: [(created: Date, id: String, envelope: SignalEnvelope)] = []
     var obsolete: [CKRecord.ID] = []
-    var token: CKServerChangeToken?
+    if lastFullRead.map({ ContinuousClock.now - $0 >= Self.fullReadInterval }) ?? true {
+      changeToken = nil
+    }
+    if changeToken == nil { lastFullRead = .now }
+    var token = changeToken
     var moreComing = true
     do {
       while moreComing {
@@ -107,9 +118,14 @@ public actor CloudKitMailbox {
         token = changes.changeToken
         moreComing = changes.moreComing
       }
+      changeToken = token
     } catch let error as CKError where error.code == .zoneNotFound {
       zoneReady = false
+      changeToken = nil
       return []
+    } catch let error as CKError where error.code == .changeTokenExpired {
+      changeToken = nil
+      return try await takeSignalsConfigured(for: recipient, in: db)
     }
     if !obsolete.isEmpty {
       _ = try? await db.modifyRecords(saving: [], deleting: obsolete)
@@ -134,7 +150,12 @@ public actor CloudKitMailbox {
 
   // MARK: Push notifications
 
-  private static let waiters = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
+  private struct Pushes {
+    var count: UInt64 = 0
+    var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+  }
+
+  private static let pushes = Mutex(Pushes())
 
   /// Whether a remote notification dictionary came from the signals zone subscription.
   public nonisolated static func isSignalNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
@@ -146,20 +167,46 @@ public actor CloudKitMailbox {
     return false
   }
 
-  /// Wakes listeners waiting on `pushes()` after APNs delivered a CloudKit signal notification.
-  public nonisolated static func postPush() {
-    let continuations = waiters.withLock { Array($0.values) }
-    continuations.forEach { $0.yield(()) }
+  /// How many signal pushes arrived so far. Read it before taking signals and pass it to `waitForPush(after:upTo:)`:
+  /// a push that lands while the signals are being read then ends the wait at once instead of being missed.
+  public nonisolated static var pushCount: UInt64 {
+    pushes.withLock { $0.count }
   }
 
-  /// Yields each time APNs delivers a silent notification for the signals zone.
-  public nonisolated static func pushes() -> AsyncStream<Void> {
+  /// Counts a silent notification APNs delivered for the signals zone, and wakes every `waitForPush`.
+  public nonisolated static func postPush() {
+    let waiters = pushes.withLock { state in
+      state.count &+= 1
+      defer { state.waiters = [:] }
+      return Array(state.waiters.values)
+    }
+    waiters.forEach { $0.resume() }
+  }
+
+  /// Returns once more than `count` pushes have arrived (see `pushCount`), `timeout` has passed, or the task is
+  /// cancelled, whichever is first.
+  public nonisolated static func waitForPush(after count: UInt64, upTo timeout: Duration) async {
+    await withTaskGroup(of: Void.self) { group in
+      group.addTask { await waitForPush(after: count) }
+      group.addTask { try? await Task.sleep(for: timeout) }
+      await group.next()
+      group.cancelAll()
+    }
+  }
+
+  private nonisolated static func waitForPush(after count: UInt64) async {
     let id = UUID()
-    return AsyncStream { continuation in
-      waiters.withLock { $0[id] = continuation }
-      continuation.onTermination = { _ in
-        _ = waiters.withLock { $0.removeValue(forKey: id) }
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let resumeNow = pushes.withLock { state in
+          guard state.count == count, !Task.isCancelled else { return true }
+          state.waiters[id] = continuation
+          return false
+        }
+        if resumeNow { continuation.resume() }
       }
+    } onCancel: {
+      pushes.withLock { $0.waiters.removeValue(forKey: id) }?.resume()
     }
   }
 }

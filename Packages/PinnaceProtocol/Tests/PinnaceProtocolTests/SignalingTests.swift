@@ -9,13 +9,36 @@ struct SignalingTests {
     #expect(StunServers.entry.credential == nil)
   }
 
-  @Test func cloudKitMailboxPushStreamWakesWaiter() async {
+  @Test func cloudKitMailboxPushWakesWaiter() async {
+    let seen = CloudKitMailbox.pushCount
     let waiter = Task {
-      for await _ in CloudKitMailbox.pushes() { return true }
-      return false
+      let started = ContinuousClock.now
+      await CloudKitMailbox.waitForPush(after: seen, upTo: .seconds(10))
+      return ContinuousClock.now - started
     }
     try? await Task.sleep(for: .milliseconds(20))
     CloudKitMailbox.postPush()
-    #expect(await waiter.value)
+    #expect(await waiter.value < .seconds(5))
+  }
+
+  @Test func cloudKitMailboxPushBeforeWaitIsNotMissed() async {
+    let seen = CloudKitMailbox.pushCount
+    CloudKitMailbox.postPush()
+    let started = ContinuousClock.now
+    await CloudKitMailbox.waitForPush(after: seen, upTo: .seconds(10))
+    #expect(ContinuousClock.now - started < .seconds(5))
+  }
+
+  @Test func offerWithRelayCandidates() {
+    let relayed = SignalBody.Ice(
+      attempt: "a", ufrag: "u", pwd: "p",
+      candidates: ["candidate:1 1 udp 16777215 203.0.113.9 50000 typ relay raddr 0.0.0.0 rport 0"], nat: .unknown
+    )
+    let direct = SignalBody.Ice(
+      attempt: "a", ufrag: "u", pwd: "p",
+      candidates: ["candidate:1 1 udp 2130706431 192.168.1.20 61234 typ host"], nat: .independent
+    )
+    #expect(relayed.hasRelayCandidates)
+    #expect(!direct.hasRelayCandidates)
   }
 }
