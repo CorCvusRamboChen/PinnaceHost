@@ -10,7 +10,7 @@ private let log = Logger.host("DeviceTrust")
 
 /// Which phones may connect: each phone that gave this Mac's login password once. A phone on this Mac's iCloud account
 /// is asked for it the first time it connects. Any other phone is turned away before anything is asked, unless the
-/// person at the Mac opened the pairing window with 添加新设备, and even then it has to show it can see the Mac's
+/// person at the Mac opened the pairing window with Add New Device, and even then it has to show it can see the Mac's
 /// screen, by typing the code the Mac shows, before it is asked: see `Pairing` and `openPairingWindow()`.
 @Observable
 final class DeviceTrust {
@@ -59,7 +59,7 @@ final class DeviceTrust {
   /// The devices on this Mac's iCloud account, this Mac among them.
   private(set) var accountDevices: [DeviceDirectory.Entry] = []
   /// Why the iCloud account's devices can't be read; nil once they have been.
-  private(set) var accountFailure: String?
+  private(set) var accountFailure: LocalizedStringResource?
   /// This Mac's own key.
   let identity: DeviceIdentity
   /// The signed CloudKit container identifier, or nil in an open-source build without iCloud entitlements.
@@ -91,7 +91,7 @@ final class DeviceTrust {
     } as? [String]
     containerIdentifier = containers?.first
     directory = containerIdentifier.map(DeviceDirectory.init(containerIdentifier:))
-    accountFailure = directory == nil ? "此版本未启用 iCloud" : nil
+    accountFailure = directory == nil ? LocalizedStringResource.Devices.noICloudInBuild : nil
     Task { await syncAccount() }
   }
 
@@ -376,7 +376,7 @@ final class DeviceTrust {
         } catch where error.isCloudKitCancellation {
           break
         } catch {
-          accountFailure = "无法读取 iCloud：\(error.localizedDescription)"
+          accountFailure = .Devices.iCloudFailed(detail: error.localizedDescription)
           log.error("iCloud sync failed: \(String(describing: error), privacy: .public)")
         }
       } while needsResync && !Task.isCancelled

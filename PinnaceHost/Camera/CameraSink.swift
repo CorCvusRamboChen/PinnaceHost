@@ -7,7 +7,7 @@ import VideoToolbox
 
 nonisolated private let log = Logger.host("Camera")
 
-/// Writes pictures into the camera extension's sink, which its source passes on to the apps using "Pinnace 摄像头".
+/// Writes pictures into the camera extension's sink, which its source passes on to the apps using “Pinnace Camera”.
 /// Each picture is scaled into the camera's 1280×720 4:2:0, letterboxed when its shape differs, as a phone held upright
 /// sends a tall one. Confined to the queue it is made with; stops writing when released.
 nonisolated final class CameraSink {

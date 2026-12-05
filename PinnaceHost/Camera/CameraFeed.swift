@@ -13,7 +13,7 @@ nonisolated private let log = Logger.host("Camera")
 /// called from any.
 nonisolated final class CameraFeed: @unchecked Sendable {
   static let shared = CameraFeed()
-  /// What the host asks of a phone's camera: the size apps see "Pinnace 摄像头" at.
+  /// What the host asks of a phone's camera: the size apps see “Pinnace Camera” at.
   static let want = CameraWant(
     size: DisplaySize(width: CameraSink.width, height: CameraSink.height), fps: 30, codecs: [.hevc])
 

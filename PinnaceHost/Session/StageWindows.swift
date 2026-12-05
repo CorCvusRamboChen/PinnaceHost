@@ -97,7 +97,7 @@ final class StageWindows {
     do throws(MenuBarError) {
       try await DockMenuReader().press(item, ofAppAt: path)
     } catch {
-      return reply(.menuFailed(message: error.description))
+      return reply(.menuFailed(failure: Failure(error)))
     }
     let start = ContinuousClock.now
     while ContinuousClock.now - start < .seconds(10) {
@@ -199,7 +199,7 @@ final class StageWindows {
       // An input focused before the window came over is now on the phone's display, though focus never moved.
       onPlaced()
     } catch {
-      reply(.launchFailed(message: error.description))
+      reply(.launchFailed(failure: Failure(error)))
       step("failed: \(error.description)")
     }
   }

@@ -1,5 +1,6 @@
 @preconcurrency import CoreMediaIO
 import CoreVideo
+import Foundation
 import IOKit.audio
 import OSLog
 
@@ -100,16 +101,17 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource, @unchecked Sendab
     self.pool = pool!
     super.init()
     device = CMIOExtensionDevice(
-      localizedName: "Pinnace 摄像头", deviceID: Camera.deviceID, legacyDeviceID: nil, source: self)
+      localizedName: String(localized: .VirtualCamera.cameraName), deviceID: Camera.deviceID, legacyDeviceID: nil,
+      source: self)
     let frameDuration = CMTime(value: 1, timescale: Camera.fps)
     let streamFormat = CMIOExtensionStreamFormat(
       formatDescription: self.format, maxFrameDuration: frameDuration, minFrameDuration: frameDuration,
       validFrameDurations: nil)
     source = CameraStream(
-      name: "Pinnace 摄像头", id: Camera.sourceID, direction: .source, format: streamFormat,
+      name: "Pinnace Camera", id: Camera.sourceID, direction: .source, format: streamFormat,
       onStart: { [weak self] _ in self?.startSource() }, onStop: { [weak self] in self?.stopSource() })
     sink = CameraStream(
-      name: "Pinnace 摄像头输入", id: Camera.sinkID, direction: .sink, format: streamFormat,
+      name: "Pinnace Camera Input", id: Camera.sinkID, direction: .sink, format: streamFormat,
       onStart: { [weak self] client in self?.startSink(client) }, onStop: { [weak self] in self?.writer = nil })
     do {
       try device.addStream(source.stream)

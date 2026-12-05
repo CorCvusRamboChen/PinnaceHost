@@ -6,6 +6,6 @@
 	<key>PinnaceCloudflareClientID</key>
 	<string>$(PINNACE_CLOUDFLARE_CLIENT_ID)</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Pinnace 需要录制 Mac 的声音，以便把它传到手机上。</string>
+	<string>Pinnace records the Mac’s sound to play it on your phone.</string>
 </dict>
 </plist>

@@ -8,6 +8,21 @@ import PinnaceProtocol
 
 private nonisolated let log = Logger.host("RelayServer")
 
+/// Why the relay isn't listening, for the panel and the setup window to show.
+enum RelayFailure: Equatable {
+  /// This Mac's key can't be read or made in the Keychain.
+  case keyUnavailable
+  /// Binding the port failed; `detail` is the system's error.
+  case listener(detail: String)
+
+  var message: LocalizedStringResource {
+    switch self {
+    case .keyUnavailable: .Session.keyUnavailable
+    case .listener(let detail): .Session.listenFailed(detail: detail)
+    }
+  }
+}
+
 /// Listens on UDP and TCP 5988 through the Rust core, behind TLS with this Mac's key and the phone's, advertised over
 /// Bonjour, and runs one session per connected phone: control messages both ways, and the session display's video and
 /// the Mac's sound out. A phone `trust` doesn't know has to pair first: see `Pairing` and `DeviceTrust`.
@@ -34,7 +49,7 @@ final class RelayServer {
   private let onEndSession: @MainActor (UUID) async -> Void
   private let onInput: @MainActor (UUID, RelayInput) async -> Void
   private let onControl: @MainActor (UUID, ControlRequest, Reply) async -> Void
-  private let onStateChange: (UInt16?, String?) -> Void
+  private let onStateChange: (UInt16?, RelayFailure?) -> Void
   private var listener: Listener?
   private var tailnet: Tailnet?
   private var service: NetService?
@@ -50,7 +65,7 @@ final class RelayServer {
     onEndSession: @escaping @MainActor (UUID) async -> Void,
     onInput: @escaping @MainActor (UUID, RelayInput) async -> Void,
     onControl: @escaping @MainActor (UUID, ControlRequest, Reply) async -> Void,
-    onStateChange: @escaping (UInt16?, String?) -> Void
+    onStateChange: @escaping (UInt16?, RelayFailure?) -> Void
   ) {
     self.trust = trust
     self.capabilities = capabilities
@@ -82,7 +97,7 @@ final class RelayServer {
   /// so a phone never finds a Mac that isn't listening.
   private func listen() async {
     guard let der = trust.identity.transportDER else {
-      return onStateChange(nil, "This Mac's device key can't be read from the Keychain.")
+      return onStateChange(nil, .keyUnavailable)
     }
     do {
       let identity = try Identity.fromDer(certificate: der.certificate, privateKey: der.privateKey)
@@ -101,7 +116,7 @@ final class RelayServer {
       onStateChange(nil, nil)
     } catch {
       log.error("Relay listener: \(error.localizedDescription, privacy: .public)")
-      onStateChange(nil, error.localizedDescription)
+      onStateChange(nil, .listener(detail: error.localizedDescription))
     }
   }
 

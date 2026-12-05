@@ -28,6 +28,6 @@ struct CopyableText: View {
     }
     .buttonStyle(.plain)
     .onHover { hovered = $0 }
-    .help("拷贝")
+    .help(Text(.Common.copy))
   }
 }

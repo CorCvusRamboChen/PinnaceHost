@@ -1,0 +1,2484 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "accessibilityDetail" : {
+      "comment" : "What the Accessibility permission is for, on the setup page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lets you click, scroll, and type on this Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于在这台设备上点击、滚动与打字。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用於在這台裝置上點按、捲動與打字。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このMacでクリック、スクロール、入力するために使用します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Позволяет нажимать, прокручивать и печатать на этом Mac."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu Mac’te tıklamak, kaydırmak ve yazmak için kullanılır."
+          }
+        }
+      }
+    },
+    "accountNoteBoth" : {
+      "comment" : "Shown while no device is listed yet, with remote access through Cloudflare on.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices signed in to the same iCloud or Cloudflare account as this Mac will show up here shortly."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "与这台设备登录了相同 iCloud 或 Cloudflare 账户的客户端很快就会出现在这里。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "與這台裝置登入了相同 iCloud 或 Cloudflare 帳號的用戶端很快就會出現在這裡。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このMacと同じiCloudまたはCloudflareアカウントにサインインしているデバイスが、まもなくここに表示されます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Устройства, на которых выполнен вход в ту же учетную запись iCloud или Cloudflare, что и на этом Mac, скоро появятся здесь."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu Mac ile aynı iCloud veya Cloudflare hesabına giriş yapmış cihazlar kısa süre içinde burada görünecek."
+          }
+        }
+      }
+    },
+    "accountNoteICloud" : {
+      "comment" : "Shown while no device is listed yet, in builds with iCloud only.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices signed in to the same iCloud account as this Mac will show up here shortly."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "与这台设备登录了相同 iCloud 账户的客户端很快就会出现在这里。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "與這台裝置登入了相同 iCloud 帳號的用戶端很快就會出現在這裡。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このMacと同じiCloudアカウントにサインインしているデバイスが、まもなくここに表示されます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Устройства, на которых выполнен вход в ту же учетную запись iCloud, что и на этом Mac, скоро появятся здесь."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu Mac ile aynı iCloud hesabına giriş yapmış cihazlar kısa süre içinde burada görünecek."
+          }
+        }
+      }
+    },
+    "allow" : {
+      "comment" : "Button that asks macOS for a permission.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授权"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "授權"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "許可"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Разрешить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "İzin Ver"
+          }
+        }
+      }
+    },
+    "allowed" : {
+      "comment" : "State of a permission that is given, or of a device that may connect.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allowed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已允许"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已允許"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "許可済み"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Разрешено"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "İzin Verildi"
+          }
+        }
+      }
+    },
+    "camera" : {
+      "comment" : "Row title of the optional camera extension on the setup page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Camera"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "摄像头"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "相機"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "カメラ"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Камера"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Kamera"
+          }
+        }
+      }
+    },
+    "cameraAwaitingApproval" : {
+      "comment" : "Camera extension row: where to allow it. Use the macOS names of the System Settings panes; the quoted name is the camera extension's name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow “Pinnace Camera” in System Settings › General › Login Items & Extensions."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在「系统设置」›「通用」›「登录项与扩展」中允许「Pinnace 摄像头」。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "請在「系統設定」›「一般」›「登入項目與延伸功能」中允許「Pinnace 相機」。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「システム設定」>「一般」>「ログイン項目と機能拡張」で「Pinnace カメラ」を許可してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Разрешите «Камера Pinnace» в разделе «Системные настройки» › «Основные» › «Объекты входа и расширения»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Sistem Ayarları › Genel › Giriş Öğeleri ve Uzantılar’da “Pinnace Kamera” için izin verin."
+          }
+        }
+      }
+    },
+    "cameraChecking" : {
+      "comment" : "Camera extension row: its state is being read.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking whether it’s installed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在检查安装状态。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在檢查安裝狀態。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "インストール状況を確認しています。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Проверка установки."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yükleme durumu denetleniyor."
+          }
+        }
+      }
+    },
+    "cameraFailed" : {
+      "comment" : "Camera extension row: installing it failed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It didn’t install. You can try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有装上，可以再试一次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "沒有裝上，可以再試一次。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "インストールできませんでした。もう一度お試しください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Не удалось установить. Попробуйте еще раз."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yüklenemedi. Tekrar deneyebilirsiniz."
+          }
+        }
+      }
+    },
+    "cameraFooter" : {
+      "comment" : "Note under the camera extension on the setup page. The quoted name is the camera's name as Mac apps list it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Once it’s installed, apps on the Mac can use your iPhone as “Pinnace Camera”; the iPhone turns its camera on only while they use it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装后，Mac 上的应用可以把 iPhone 当作「Pinnace 摄像头」使用；只有它们在使用时，iPhone 才会开启摄像头。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "安裝後，Mac 上的 App 可以把 iPhone 當作「Pinnace 相機」使用；只有它們在使用時，iPhone 才會開啟相機。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "インストールすると、Mac上のアプリがiPhoneを「Pinnace カメラ」として使用できます。iPhoneのカメラは、アプリが使用しているときだけオンになります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "После установки приложения на Mac смогут использовать iPhone как «Камера Pinnace»; камера iPhone включается, только пока они ее используют."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yüklendikten sonra Mac’teki uygulamalar iPhone’unuzu “Pinnace Kamera” olarak kullanabilir; iPhone kamerayı yalnızca onlar kullanırken açar."
+          }
+        }
+      }
+    },
+    "cameraInstalled" : {
+      "comment" : "Camera extension row: it is installed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps on the Mac can use your iPhone’s camera."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上的应用可以使用 iPhone 的摄像头。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac 上的 App 可以使用 iPhone 的相機。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac上のアプリでiPhoneのカメラを使用できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Приложения на Mac могут использовать камеру iPhone."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mac’teki uygulamalar iPhone’unuzun kamerasını kullanabilir."
+          }
+        }
+      }
+    },
+    "cameraNotInstalled" : {
+      "comment" : "Camera extension row: what installing it involves.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs a system extension, allowed once in System Settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要安装一个系统扩展，并在系统设置中允许一次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "需要安裝一個系統延伸功能，並在系統設定中允許一次。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "システム機能拡張をインストールし、システム設定で一度許可する必要があります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Нужно установить системное расширение и один раз разрешить его в Системных настройках."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bir sistem uzantısı yüklenmeli ve Sistem Ayarları’nda bir kez izin verilmelidir."
+          }
+        }
+      }
+    },
+    "clientsDetail" : {
+      "comment" : "Description under the last setup page's title.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install Pinnace on your phone to connect to this Mac anytime."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在手机上安装 Pinnace 客户端，即可随时连接这台设备。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在手機上安裝 Pinnace 用戶端，即可隨時連線這台裝置。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "スマートフォンにPinnaceをインストールすると、いつでもこのMacに接続できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Установите Pinnace на телефон, чтобы подключаться к этому Mac в любое время."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu Mac’e istediğiniz zaman bağlanmak için telefonunuza Pinnace’i yükleyin."
+          }
+        }
+      }
+    },
+    "clientsSection" : {
+      "comment" : "Section header on the setup page listing the devices that may connect.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "客户端"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用戶端"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "デバイス"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Устройства"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cihazlar"
+          }
+        }
+      }
+    },
+    "clientsTitle" : {
+      "comment" : "Large title of the last setup page, for adding the first phone.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add a Device"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加客户端"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "加入用戶端"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "デバイスを追加"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Добавьте устройство"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cihaz Ekleyin"
+          }
+        }
+      }
+    },
+    "cloudflareIntro" : {
+      "comment" : "Description of Cloudflare on the setup page, in builds without iCloud.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use Cloudflare’s services to connect your devices to this Mac over the internet more easily."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "借助 Cloudflare 提供的服务，让这台设备更便捷地在互联网上与客户端建立远程连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "借助 Cloudflare 提供的服務，讓這台裝置更便捷地在網際網路上與用戶端建立遠端連線。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cloudflareのサービスを利用して、インターネット経由でデバイスからこのMacに簡単に接続できるようにします。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Сервисы Cloudflare помогают устройствам проще подключаться к этому Mac через интернет."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cloudflare hizmetleriyle cihazlarınız bu Mac’e internet üzerinden daha kolay bağlanır."
+          }
+        }
+      }
+    },
+    "cloudflareIntroWithICloud" : {
+      "comment" : "Description of Cloudflare on the setup page, in builds with iCloud.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices on the same iCloud account connect directly from afar through CloudKit. Signing in to Cloudflare also connects devices on other accounts, and relays over TURN when a direct connection is blocked."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一 iCloud 账号下的设备会自动通过 CloudKit 建立异地直连；登录 Cloudflare 还能支持跨账号连接，并在直连受阻时提供 TURN 中转。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同一 iCloud 帳號下的裝置會自動透過 CloudKit 建立異地直連；登入 Cloudflare 還能支援跨帳號連線，並在直連受阻時提供 TURN 中繼。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同じiCloudアカウントのデバイスは、CloudKitを通じて離れた場所からでも自動的に直接接続します。Cloudflareにサインインすると別のアカウントのデバイスとも接続でき、直接接続できない場合はTURNで中継します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Устройства с той же учетной записью iCloud подключаются напрямую издалека через CloudKit. Вход в Cloudflare позволяет подключаться и с других учетных записей, а если прямое подключение невозможно, данные передаются через TURN."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Aynı iCloud hesabındaki cihazlar CloudKit üzerinden uzaktan otomatik olarak doğrudan bağlanır. Cloudflare’e giriş yapmak başka hesaplardaki cihazların da bağlanmasını sağlar ve doğrudan bağlantı engellendiğinde TURN üzerinden aktarır."
+          }
+        }
+      }
+    },
+    "cloudflareTitle" : {
+      "comment" : "Section header on the setup page for Cloudflare.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect Better with Cloudflare"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 Cloudflare 增强连接体验"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "透過 Cloudflare 強化連線體驗"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cloudflareで接続を強化"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Улучшенное подключение через Cloudflare"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cloudflare ile Daha İyi Bağlan"
+          }
+        }
+      }
+    },
+    "downloadDetail" : {
+      "comment" : "Next to the QR code. Keep the ** around pinnace.app: they make it bold.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan the QR code with your phone, or visit **pinnace.app** in a browser."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用手机扫描二维码，或在浏览器中访问 **pinnace.app**。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用手機掃描 QR 碼，或在瀏覽器中前往 **pinnace.app**。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "スマートフォンでQRコードをスキャンするか、ブラウザで **pinnace.app** にアクセスしてください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Отсканируйте QR-код телефоном или откройте **pinnace.app** в браузере."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "QR kodunu telefonunuzla tarayın veya tarayıcıda **pinnace.app** adresini ziyaret edin."
+          }
+        }
+      }
+    },
+    "downloadTitle" : {
+      "comment" : "Heading next to the QR code for downloading the phone app.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get the App"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载客户端"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "下載用戶端"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "アプリを入手"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Загрузите приложение"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Uygulamayı Edinin"
+          }
+        }
+      }
+    },
+    "featureConnectionDetail" : {
+      "comment" : "Description of a feature on the welcome page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A custom protocol and efficient networking let you connect easily from wherever you are."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定制的协议与高效的组网方案，让你无论身处何地都能轻松连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "客製化的協定與高效的組網方案，讓你無論身在何處都能輕鬆連線。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "独自のプロトコルと効率的なネットワーク構成で、どこからでも簡単に接続できます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Собственный протокол и эффективная сеть позволяют легко подключаться, где бы вы ни были."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Özel protokol ve verimli ağ yapısı sayesinde nerede olursanız olun kolayca bağlanın."
+          }
+        }
+      }
+    },
+    "featureConnectionTitle" : {
+      "comment" : "Title of a feature on the welcome page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reliable Connections"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "稳健的连接体验"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "穩健的連線體驗"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "安定した接続"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Надежное подключение"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Güvenilir Bağlantı"
+          }
+        }
+      }
+    },
+    "featureMobileDetail" : {
+      "comment" : "Description of a feature on the welcome page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace is carefully crafted for an elegant, efficient remote desktop."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 经过精心打磨，为你带来优雅高效的远程桌面体验。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace 經過精心打磨，為你帶來優雅高效的遠端桌面體驗。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "細部まで磨き上げられたPinnaceが、エレガントで効率的なリモートデスクトップ体験をお届けします。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace тщательно продуман, чтобы удаленный рабочий стол был удобным и быстрым."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace, zarif ve verimli bir uzak masaüstü deneyimi için özenle geliştirildi."
+          }
+        }
+      }
+    },
+    "featureMobileTitle" : {
+      "comment" : "Title of a feature on the welcome page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Designed for Mobile"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "专为移动设备设计"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "專為行動裝置設計"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "モバイルのためのデザイン"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Создано для мобильных устройств"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mobil İçin Tasarlandı"
+          }
+        }
+      }
+    },
+    "featurePrivacyDetail" : {
+      "comment" : "Description of a feature on the welcome page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace’s server is fully open source; remote data is encrypted all the way and never shared with anyone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 服务端完全开源，远程数据全程加密，也绝不与他人分享。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace 伺服器端完全開源，遠端資料全程加密，也絕不與他人分享。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnaceのサーバ側は完全にオープンソースで、リモートのデータは常に暗号化され、他者と共有されることはありません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Серверная часть Pinnace полностью открыта, удаленные данные всегда зашифрованы и никому не передаются."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace’in sunucu tarafı tamamen açık kaynaktır; uzak veriler baştan sona şifrelenir ve kimseyle paylaşılmaz."
+          }
+        }
+      }
+    },
+    "featurePrivacyTitle" : {
+      "comment" : "Title of a feature on the welcome page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy Throughout"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全面的隐私保护"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "全面的隱私保護"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "徹底したプライバシー保護"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Полная конфиденциальность"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Kapsamlı Gizlilik"
+          }
+        }
+      }
+    },
+    "install" : {
+      "comment" : "Button that installs the camera extension.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "安裝"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "インストール"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Установить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yükle"
+          }
+        }
+      }
+    },
+    "installed" : {
+      "comment" : "State of the camera extension once installed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安装"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已安裝"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "インストール済み"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Установлено"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yüklendi"
+          }
+        }
+      }
+    },
+    "ipAddress" : {
+      "comment" : "Label next to each of the Mac's IP addresses.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "IP Address"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "IP 地址"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "IP 位址"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "IPアドレス"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "IP-адрес"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "IP Adresi"
+          }
+        }
+      }
+    },
+    "keyUnavailable" : {
+      "comment" : "Error on the setup page when this Mac's device key can't be read or made.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can’t read or create this Mac’s key in the Keychain, so devices can’t connect for now."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法在钥匙串中读取或创建这台设备的密钥，客户端暂时无法连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無法在鑰匙圈中讀取或建立這台裝置的密鑰，用戶端暫時無法連線。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "キーチェーンでこのMacの鍵を読み込むことも作成することもできないため、現在デバイスから接続できません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Не удается прочитать или создать ключ этого Mac в связке ключей, поэтому устройства пока не могут подключиться."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu Mac’in anahtarı Anahtar Zinciri’nde okunamadığı veya oluşturulamadığı için cihazlar şimdilik bağlanamıyor."
+          }
+        }
+      }
+    },
+    "later" : {
+      "comment" : "Button in the setup window that skips the permissions not given yet.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not Now"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "稍后再说"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "稍後再說"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "後で"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Не сейчас"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Şimdi Değil"
+          }
+        }
+      }
+    },
+    "localName" : {
+      "comment" : "Row label for the Mac's local network name, such as MacBook.local.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local Network Name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地网络名称"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "本地網路名稱"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ローカルネットワーク名"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Локальное сетевое имя"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yerel Ağ Adı"
+          }
+        }
+      }
+    },
+    "localNetwork" : {
+      "comment" : "Section header on the setup page for the local network.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local Network"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地网络"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "本地網路"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ローカルネットワーク"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Локальная сеть"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yerel Ağ"
+          }
+        }
+      }
+    },
+    "localNetworkFooter" : {
+      "comment" : "Note under the local network section of the setup page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Devices on the same network connect to this Mac by its local network name or the checked IP addresses."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "客户端在同一网络中时，会通过本地网络名称或勾选的 IP 地址连接这台设备。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用戶端在同一網路中時，會透過本地網路名稱或勾選的 IP 位址連線這台裝置。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同じネットワーク上のデバイスは、ローカルネットワーク名またはチェックしたIPアドレスでこのMacに接続します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Устройства в той же сети подключаются к этому Mac по его локальному сетевому имени или по отмеченным IP-адресам."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Aynı ağdaki cihazlar bu Mac’e yerel ağ adı veya işaretlenen IP adresleriyle bağlanır."
+          }
+        }
+      }
+    },
+    "manualGuide" : {
+      "comment" : "How to add a device by hand, under the devices on the setup page. “Add Device” and “Enter Details Manually” are buttons in the phone app; “Add New Device” is the button above on this page. The placeholder is the address to type.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other devices: in Pinnace on the device, tap “Add Device”, then click “Add New Device” above and enter the digits and this Mac’s login password when asked. If the device doesn’t find this Mac, choose “Enter Details Manually”, enter %1$(address)@ as the address, and leave the port empty."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他客户端：在客户端上轻点「添加设备」，再点击上方的「添加新设备」，按提示输入数字和这台设备的登录密码。若客户端没有找到这台设备，请选择「手动输入详细信息」，地址填写 %1$(address)@，端口留空。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "其他用戶端：在用戶端上點一下「加入裝置」，再按一下上方的「加入新裝置」，依照提示輸入數字和這台裝置的登入密碼。若用戶端沒有找到這台裝置，請選擇「手動輸入詳細資訊」，位址填寫 %1$(address)@，埠留空。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "その他のデバイス：デバイスのPinnaceで「デバイスを追加」をタップし、上の「新しいデバイスを追加」をクリックして、表示に従って数字とこのMacのログインパスワードを入力します。デバイスがこのMacを見つけられない場合は、「詳細を手動で入力」を選び、アドレスに %1$(address)@ を入力し、ポートは空欄のままにします。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Другие устройства: в Pinnace на устройстве коснитесь «Добавить устройство», затем нажмите «Добавить новое устройство» выше и введите цифры и пароль входа этого Mac, когда появится запрос. Если устройство не находит этот Mac, выберите «Ввести данные вручную», укажите адрес %1$(address)@, а порт оставьте пустым."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Diğer cihazlar: Cihazdaki Pinnace’te “Cihaz Ekle”ye dokunun, ardından yukarıdaki “Yeni Cihaz Ekle”yi tıklayın ve istendiğinde rakamları ve bu Mac’in giriş parolasını girin. Cihaz bu Mac’i bulamazsa “Bilgileri Elle Gir”i seçin, adres olarak %1$(address)@ girin ve bağlantı noktasını boş bırakın."
+          }
+        }
+      }
+    },
+    "needsRelaunch" : {
+      "comment" : "Under a permission on the setup page: it was given but takes effect only after the app reopens.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allowed in System Settings. Reopen Pinnace Host to apply."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在系统设置中允许，重新打开 Pinnace Host 后生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已在系統設定中允許，重新打開 Pinnace Host 後生效。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "システム設定で許可されました。Pinnace Hostを開き直すと有効になります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Разрешено в Системных настройках. Откройте Pinnace Host снова, чтобы применить."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Sistem Ayarları’nda izin verildi. Uygulamak için Pinnace Host’u yeniden açın."
+          }
+        }
+      }
+    },
+    "networkDetail" : {
+      "comment" : "Description under the connections page's title.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tell Pinnace how your devices can find this Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "告诉 Pinnace 如何帮助客户端找到这台设备。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "告訴 Pinnace 如何幫助用戶端找到這台裝置。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "デバイスがこのMacを見つける方法をPinnaceに指定します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Укажите, как устройства смогут найти этот Mac."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cihazlarınızın bu Mac’i nasıl bulacağını Pinnace’e söyleyin."
+          }
+        }
+      }
+    },
+    "networkTitle" : {
+      "comment" : "Large title of the setup page for how devices find this Mac.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set Up Connections"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配置连接方式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "設定連線方式"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "接続方法を設定"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Настройка подключений"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bağlantıları Ayarla"
+          }
+        }
+      }
+    },
+    "noNetwork" : {
+      "comment" : "Shown when the Mac has no network address.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to Wi‑Fi or Ethernet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有连接到 Wi‑Fi 或以太网"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "沒有連線到 Wi‑Fi 或乙太網路"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Wi‑FiまたはEthernetに接続されていません"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Нет подключения к Wi‑Fi или Ethernet"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Wi‑Fi’a veya Ethernet’e bağlı değil"
+          }
+        }
+      }
+    },
+    "notSet" : {
+      "comment" : "Shown when the Mac has no local network name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not Set"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未設定"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未設定"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Не задано"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ayarlanmadı"
+          }
+        }
+      }
+    },
+    "openAtLogin" : {
+      "comment" : "Checkbox on the setup page: open the app when the user logs in.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Pinnace Host at Login"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录时自动打开 Pinnace Host"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "登入時自動打開 Pinnace Host"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ログイン時にPinnace Hostを開く"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Открывать Pinnace Host при входе"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Girişte Pinnace Host’u Aç"
+          }
+        }
+      }
+    },
+    "optional" : {
+      "comment" : "Section header on the setup page for the optional camera extension.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可选"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "可選"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "オプション"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Дополнительно"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "İsteğe Bağlı"
+          }
+        }
+      }
+    },
+    "permissionsDetail" : {
+      "comment" : "Description under the permissions page's title.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace needs these permissions to work."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 需要以下权限才能正常运行。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace 需要以下權限才能正常運作。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnaceが正しく動作するには、次の権限が必要です。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Для работы Pinnace нужны следующие разрешения."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace’in çalışması için şu izinler gerekir."
+          }
+        }
+      }
+    },
+    "permissionsManualHint" : {
+      "comment" : "Note under the permissions on the setup page. Use the macOS names of the System Settings panes.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If no prompt appears, open System Settings › Privacy & Security and add Pinnace Host under each of these yourself."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若未弹出授权窗口，请打开「系统设置」›「隐私与安全性」，在以上各项中手动添加 Pinnace Host。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "若未跳出授權視窗，請打開「系統設定」›「隱私權與安全性」，在以上各項中手動加入 Pinnace Host。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "許可のダイアログが表示されない場合は、「システム設定」>「プライバシーとセキュリティ」を開き、上記の各項目にPinnace Hostを手動で追加してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Если запрос не появился, откройте «Системные настройки» › «Конфиденциальность и безопасность» и добавьте Pinnace Host в каждый из этих разделов вручную."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "İzin penceresi açılmazsa Sistem Ayarları › Gizlilik ve Güvenlik’i açın ve Pinnace Host’u yukarıdaki her bölüme elle ekleyin."
+          }
+        }
+      }
+    },
+    "permissionsTitle" : {
+      "comment" : "Large title of the setup page for permissions.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grant Permissions"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授予权限"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "授予權限"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "権限を許可"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Предоставьте разрешения"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "İzinleri Verin"
+          }
+        }
+      }
+    },
+    "previous" : {
+      "comment" : "Button in the setup window that goes to the previous page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一步"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "上一步"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "戻る"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Назад"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Geri"
+          }
+        }
+      }
+    },
+    "recordAudio" : {
+      "comment" : "Name of the permission to record the Mac's sound, as a row title on the setup page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Record Audio"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录制音频"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "錄製音訊"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "オーディオ録音"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Запись звука"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ses Kaydı"
+          }
+        }
+      }
+    },
+    "recordAudioDetail" : {
+      "comment" : "What the audio recording permission is for, on the setup page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plays this Mac’s sound on your device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于将这台设备的声音传到客户端上。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用於將這台裝置的聲音傳到用戶端上。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このMacのサウンドをデバイスで再生するために使用します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Передает звук этого Mac на ваше устройство."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu Mac’in sesini cihazınızda çalmak için kullanılır."
+          }
+        }
+      }
+    },
+    "reopenApp" : {
+      "comment" : "Button that quits and reopens the app, for a permission to take effect.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reopen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "重新打開"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "開き直す"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Открыть снова"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yeniden Aç"
+          }
+        }
+      }
+    },
+    "sameICloud" : {
+      "comment" : "State of a device that may connect because it is on the same iCloud account.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Same iCloud Account"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一 iCloud 账户"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同一 iCloud 帳號"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同じiCloudアカウント"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Та же учетная запись iCloud"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Aynı iCloud Hesabı"
+          }
+        }
+      }
+    },
+    "screenRecordingDetail" : {
+      "comment" : "What the Screen Recording permission is for, on the setup page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows you this Mac’s screen live."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于向你实时展示这台设备的屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用於向你即時顯示這台裝置的螢幕。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このMacの画面をリアルタイムで表示するために使用します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Показывает экран этого Mac в реальном времени."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Bu Mac’in ekranını size canlı göstermek için kullanılır."
+          }
+        }
+      }
+    },
+    "signInCloudflare" : {
+      "comment" : "Button on the setup page that starts signing in to Cloudflare.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign In to Cloudflare"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录 Cloudflare"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "登入 Cloudflare"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cloudflareにサインイン"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Войти в Cloudflare"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Cloudflare’e Giriş Yap"
+          }
+        }
+      }
+    },
+    "signInTailscale" : {
+      "comment" : "Button on the setup page that signs in to Tailscale.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign In to Tailscale"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录 Tailscale"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "登入 Tailscale"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscaleにサインイン"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Войти в Tailscale"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale’e Giriş Yap"
+          }
+        }
+      }
+    },
+    "tailscaleIntro" : {
+      "comment" : "Description of the built-in Tailscale node on the setup page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A lightweight built-in Tailscale node: no client to install and no system VPN taken. Supports direct connections, custom DERP, and self-hosted servers."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内置轻量 Tailscale 节点，无需安装客户端或占用系统 VPN；支持打洞直连、自定义 DERP 与自建服务器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "內建輕量 Tailscale 節點，無需安裝用戶端或佔用系統 VPN；支援打洞直連、自訂 DERP 與自建伺服器。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "軽量なTailscaleノードを内蔵。クライアントのインストールやシステムVPNの占有は不要で、NATを越えた直接接続、カスタムDERP、セルフホストサーバに対応します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Встроенный легкий узел Tailscale: не нужно устанавливать клиент и занимать системный VPN. Поддерживает прямые подключения, свой DERP и собственные серверы."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yerleşik hafif Tailscale düğümü: istemci yüklemeniz veya sistem VPN’ini kullanmanız gerekmez. Doğrudan bağlantıları, özel DERP’yi ve kendi sunucunuzu destekler."
+          }
+        }
+      }
+    },
+    "tailscaleTitle" : {
+      "comment" : "Section header on the setup page for Tailscale.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect Directly over Tailscale"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 Tailscale 组网直连"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "透過 Tailscale 組網直連"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscaleで直接接続"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Прямое подключение через Tailscale"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tailscale Üzerinden Doğrudan Bağlan"
+          }
+        }
+      }
+    },
+    "thisMacIP" : {
+      "comment" : "Stands in for the address in the manual pairing guide when the Mac has none.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "this Mac’s IP address"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台设备的 IP 地址"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "這台裝置的 IP 位址"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このMacのIPアドレス"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "IP-адрес этого Mac"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "bu Mac’in IP adresi"
+          }
+        }
+      }
+    },
+    "welcomeSubtitle" : {
+      "comment" : "Subtitle under the welcome title: what Pinnace is.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote desktop, reimagined for touch."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "专为掌上触控重塑的远程桌面"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "專為掌上觸控重塑的遠端桌面"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "手のひらのタッチ操作のために再設計されたリモートデスクトップ"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Удаленный рабочий стол, переосмысленный для касаний"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dokunmatik kullanım için yeniden tasarlanan uzak masaüstü"
+          }
+        }
+      }
+    },
+    "welcomeTitle" : {
+      "comment" : "Large title of the setup window's first page.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Welcome to Pinnace"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "欢迎使用 Pinnace"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "歡迎使用 Pinnace"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnaceへようこそ"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Добро пожаловать в Pinnace"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace’e Hoş Geldiniz"
+          }
+        }
+      }
+    },
+    "windowTitle" : {
+      "comment" : "Title of the setup window.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set Up Pinnace Host"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置 Pinnace Host"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "設定 Pinnace Host"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Hostを設定"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Настройка Pinnace Host"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace Host’u Ayarla"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

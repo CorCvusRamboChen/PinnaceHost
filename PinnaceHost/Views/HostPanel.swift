@@ -3,17 +3,18 @@ import PinnaceCore
 import PinnaceProtocol
 import SwiftUI
 
-/// Compact 3-tab status bar popover: `连接` (vertical extensible channels), `设备` (iCloud & manual devices with inline
-/// renaming and animated 6-digit pairing), and `设置` (permissions, virtual camera extension, launch-at-login, and updates).
+/// Compact 3-tab status bar popover: Connections (vertical extensible channels), Devices (iCloud & manual devices with
+/// inline renaming and animated 6-digit pairing), and Settings (permissions, virtual camera extension, launch-at-login,
+/// and updates).
 struct HostPanel: View {
   enum Tab: Hashable, CaseIterable {
     case connections, devices, settings
 
-    var title: String {
+    var title: LocalizedStringResource {
       switch self {
-      case .connections: "连接"
-      case .devices: "设备"
-      case .settings: "设置"
+      case .connections: .Panel.tabConnections
+      case .devices: .Panel.tabDevices
+      case .settings: .Panel.tabSettings
       }
     }
   }
@@ -113,31 +114,32 @@ struct HostPanel: View {
         Circle()
           .fill(serviceIndicator.color)
           .frame(width: 7, height: 7)
-        Text(serviceIndicator.label)
+        serviceIndicator.label
           .font(serviceIndicator.monospaced ? .system(size: 11, design: .monospaced) : .system(size: 11))
           .foregroundStyle(.secondary)
       }
-      .help(serviceIndicator.tooltip)
+      .help(Text(serviceIndicator.tooltip))
     }
     .padding(.horizontal, 14)
     .padding(.top, 12)
     .padding(.bottom, 10)
   }
 
-  private var serviceIndicator: (color: Color, label: String, monospaced: Bool, tooltip: String) {
+  private var serviceIndicator: (color: Color, label: Text, monospaced: Bool, tooltip: LocalizedStringResource) {
     if model.trust == nil {
-      return (.red, "异常", false, "无法读取本机密钥")
+      return (.red, Text(.Panel.statusError), false, .Panel.keyUnreadable)
     }
     if let failure = model.relayFailure {
-      return (.red, "异常", false, failure)
+      return (.red, Text(.Panel.statusError), false, failure.message)
     }
     guard let port = model.relayPort else {
-      return (.orange, "启动中", false, "正在启动监听服务…")
+      return (.orange, Text(.Panel.statusStarting), false, .Panel.relayStarting)
     }
     if !permissions.allGranted {
-      return (.orange, ":\(port)", true, "正在监听端口 \(port)，还差 \(permissions.missingCount) 项系统权限")
+      let missing = String(localized: .Panel.permissionsMissing(count: permissions.missingCount))
+      return (.orange, Text(verbatim: ":\(port)"), true, .Panel.listeningWithMissing(port: String(port), missing: missing))
     }
-    return (.green, ":\(port)", true, "运行正常 · 监听端口 \(port)")
+    return (.green, Text(verbatim: ":\(port)"), true, .Panel.runningOnPort(port: String(port)))
   }
 
   @ViewBuilder private var alertBanner: some View {
@@ -164,12 +166,12 @@ struct HostPanel: View {
         Circle()
           .fill(.orange)
           .frame(width: 6, height: 6)
-        Text("还差 \(permissions.missingCount) 项权限")
+        Text(.Panel.permissionsMissing(count: permissions.missingCount))
           .font(.system(size: 12, weight: .medium))
           .foregroundStyle(.orange)
         Spacer()
         if tab != .settings {
-          Button("去设置") { tab = .settings }
+          Button(String(localized: .Panel.goToSettings)) { tab = .settings }
             .controlSize(.small)
         }
       }
@@ -185,12 +187,12 @@ struct HostPanel: View {
     }
   }
 
-  private var fatalIssue: String? {
-    if model.trust == nil { return "无法读取本机密钥" }
-    return model.relayFailure
+  private var fatalIssue: LocalizedStringResource? {
+    if model.trust == nil { return .Panel.keyUnreadable }
+    return model.relayFailure?.message
   }
 
-  // MARK: - Tab 1: 连接
+  // MARK: - Tab 1: Connections
 
   private var connectionsTab: some View {
     SectionBox {
@@ -213,10 +215,10 @@ struct HostPanel: View {
   private var lanRow: some View {
     let activeIPs = lanIPs.filter { !hiddenIPs.contains($0) }
     let primary = activeIPs.first ?? localName
-    let summary: String = switch activeIPs.count {
-    case 0: localName ?? "未连接"
-    case 1: activeIPs[0]
-    default: "\(activeIPs[0]) +\(activeIPs.count - 1)"
+    let summary: Text = switch activeIPs.count {
+    case 0: localName.map { Text(verbatim: $0) } ?? Text(.Panel.notConnected)
+    case 1: Text(verbatim: activeIPs[0])
+    default: Text(verbatim: "\(activeIPs[0]) +\(activeIPs.count - 1)")
     }
     let isExpanded = expanded == .lan
 
@@ -225,7 +227,7 @@ struct HostPanel: View {
       onToggle: { toggle(.lan) }
     ) {
       LinkIcon(kind: .lan, active: primary != nil && model.relayFailure == nil)
-      ChannelTitle(title: "局域网", subtitle: summary, monospacedSubtitle: primary != nil)
+      ChannelTitle(title: Text(.Panel.localNetwork), subtitle: summary, monospacedSubtitle: primary != nil)
       Spacer(minLength: 4)
       if let primary {
         CopyIconButton(text: primary)
@@ -233,7 +235,7 @@ struct HostPanel: View {
     } detail: {
       VStack(alignment: .leading, spacing: 5) {
         if lanIPs.isEmpty {
-          Text("未连接到局域网")
+          Text(.Panel.noLocalNetwork)
             .font(.caption)
             .foregroundStyle(.secondary)
         } else {
@@ -288,15 +290,15 @@ struct HostPanel: View {
     ) {
       LinkIcon(kind: .icloud, active: issue == nil)
       ChannelTitle(
-        title: "iCloud",
-        subtitle: issue == nil ? "已连接" : "异常",
+        title: Text(verbatim: "iCloud"),
+        subtitle: Text(issue == nil ? LocalizedStringResource.Panel.connected : .Panel.statusError),
         monospacedSubtitle: false,
         warns: issue != nil
       )
       Spacer(minLength: 4)
     } detail: {
       VStack(alignment: .leading, spacing: 5) {
-        Text("登录了相同 iCloud 账号的设备可自动发现")
+        Text(.Panel.icloudHint)
           .font(.caption)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -321,10 +323,11 @@ struct HostPanel: View {
     case .signingIn, .configuring: false
     case .off: tailscale.failure != nil
     }
-    let summary: String = switch tailscale.phase {
-    case .on(let s): !s.ipv4.isEmpty ? s.ipv4 : (s.connected ? "已连接" : "正在重连…")
-    case .signingIn: "正在登录…"
-    case .configuring, .off: "未连接"
+    let summary: Text = switch tailscale.phase {
+    case .on(let s) where !s.ipv4.isEmpty: Text(verbatim: s.ipv4)
+    case .on(let s): Text(s.connected ? LocalizedStringResource.Panel.connected : .Remote.reconnecting)
+    case .signingIn: Text(.Remote.signingIn)
+    case .configuring, .off: Text(.Panel.notConnected)
     }
 
     return DisclosureChannelRow(
@@ -332,7 +335,7 @@ struct HostPanel: View {
       onToggle: { toggle(.tailscale) }
     ) {
       LinkIcon(kind: .tailscale, active: isActive || isBusy)
-      ChannelTitle(title: "Tailscale", subtitle: summary, monospacedSubtitle: ip != nil, warns: warns)
+      ChannelTitle(title: Text(verbatim: "Tailscale"), subtitle: summary, monospacedSubtitle: ip != nil, warns: warns)
       Spacer(minLength: 4)
       if let ip {
         CopyIconButton(text: ip)
@@ -354,11 +357,11 @@ struct HostPanel: View {
     case .off, .confirming: remote.failure != nil
     case .signingIn, .settingUp, .turningOff, .on: false
     }
-    let summary: String = switch remote.phase {
-    case .on: "已开启"
-    case .signingIn, .settingUp: "正在配置…"
-    case .turningOff: "正在关闭…"
-    case .confirming, .off: "未开启"
+    let summary: LocalizedStringResource = switch remote.phase {
+    case .on: .Panel.remoteOn
+    case .signingIn, .settingUp: .Panel.remoteSettingUp
+    case .turningOff: .Remote.turningOff
+    case .confirming, .off: .Panel.remoteOff
     }
 
     return DisclosureChannelRow(
@@ -366,7 +369,7 @@ struct HostPanel: View {
       onToggle: { toggle(.cloudflare) }
     ) {
       LinkIcon(kind: .cloudflare, active: isActive)
-      ChannelTitle(title: "Cloudflare", subtitle: summary, monospacedSubtitle: false, warns: warns)
+      ChannelTitle(title: Text(verbatim: "Cloudflare"), subtitle: Text(summary), monospacedSubtitle: false, warns: warns)
       Spacer(minLength: 4)
     } detail: {
       RemoteSection(remote: remote)
@@ -377,7 +380,7 @@ struct HostPanel: View {
     expanded = expanded == channel ? nil : channel
   }
 
-  // MARK: - Tab 2: 设备
+  // MARK: - Tab 2: Devices
 
   @ViewBuilder private var devicesTab: some View {
     if let trust = model.trust {
@@ -388,10 +391,10 @@ struct HostPanel: View {
       VStack(alignment: .leading, spacing: 10) {
         if trust.containerIdentifier != nil {
           VStack(alignment: .leading, spacing: 4) {
-            SectionCaption(title: "iCloud 账户下的设备")
+            SectionCaption(title: .Devices.onICloudAccount)
             SectionBox {
               if accountClients.isEmpty {
-                EmptyGroupRow(text: trust.accountFailure ?? "暂无设备")
+                EmptyGroupRow(text: trust.accountFailure ?? .Devices.noDevices)
               } else {
                 ForEach(Array(accountClients.enumerated()), id: \.element.key) { index, entry in
                   let displayName = trust.displayName(for: entry.key, fallback: entry.name)
@@ -412,9 +415,11 @@ struct HostPanel: View {
 
         VStack(alignment: .leading, spacing: 4) {
           HStack {
-            SectionCaption(title: "手动配对的设备")
+            SectionCaption(title: .Devices.pairedManually)
             Spacer()
-            Button(trust.isPairingOpen ? "取消" : "+ 添加新设备") {
+            Button(
+              trust.isPairingOpen ? String(localized: .Common.cancel) : String(localized: .Devices.addNewDeviceButton)
+            ) {
               if trust.isPairingOpen {
                 trust.closePairingWindow()
               } else {
@@ -444,7 +449,7 @@ struct HostPanel: View {
 
             if manualClients.isEmpty {
               CollapsibleSection(isExpanded: !trust.isPairingOpen) {
-                EmptyGroupRow(text: "暂无设备")
+                EmptyGroupRow(text: .Devices.noDevices)
               }
             } else {
               ForEach(Array(manualClients.enumerated()), id: \.element.id) { index, device in
@@ -470,31 +475,31 @@ struct HostPanel: View {
         await trust.syncAccount()
       }
     } else {
-      EmptyGroupRow(text: "无法读取本机密钥")
+      EmptyGroupRow(text: .Panel.keyUnreadable)
     }
   }
 
-  // MARK: - Tab 3: 设置
+  // MARK: - Tab 3: Settings
 
   private var settingsTab: some View {
     VStack(alignment: .leading, spacing: 10) {
       VStack(alignment: .leading, spacing: 4) {
-        SectionCaption(title: "权限与扩展")
+        SectionCaption(title: .Panel.permissionsAndExtensions)
         SectionBox {
           settingPermissionRow(
-            title: "辅助功能",
+            title: .Panel.accessibility,
             status: permissions.accessibility,
             request: permissions.requestAccessibility
           )
           Divider()
           settingPermissionRow(
-            title: "屏幕录制",
+            title: .Panel.screenRecording,
             status: permissions.screenRecording,
             request: permissions.requestScreenRecording
           )
           Divider()
           settingPermissionRow(
-            title: "系统音频",
+            title: .Panel.systemAudio,
             status: permissions.audioCapture,
             request: permissions.requestAudioCapture
           )
@@ -504,10 +509,10 @@ struct HostPanel: View {
       }
 
       VStack(alignment: .leading, spacing: 4) {
-        SectionCaption(title: "通用")
+        SectionCaption(title: .Panel.general)
         SectionBox {
           HStack {
-            Text("登录时打开")
+            Text(.Panel.openAtLogin)
               .font(.system(size: 12.5))
             Spacer()
             Toggle(
@@ -531,7 +536,7 @@ struct HostPanel: View {
       }
 
       if model.disconnectedDisplays > 0 {
-        Text("检测到 \(model.disconnectedDisplays) 个残留显示器配置，可在仓库目录运行 sudo swift scripts/forget-displays.swift 清理。")
+        Text(.Panel.leftoverDisplays(count: model.disconnectedDisplays))
           .font(.caption)
           .foregroundStyle(.orange)
           .fixedSize(horizontal: false, vertical: true)
@@ -542,7 +547,7 @@ struct HostPanel: View {
   }
 
   private func settingPermissionRow(
-    title: String,
+    title: LocalizedStringResource,
     status: HostPermissions.Status,
     request: @escaping () -> Void
   ) -> some View {
@@ -551,7 +556,7 @@ struct HostPanel: View {
         Text(title)
           .font(.system(size: 12.5))
         if status == .needsRelaunch {
-          Text("需重开生效")
+          Text(.Panel.needsReopen)
             .font(.system(size: 10.5))
             .foregroundStyle(.orange)
         }
@@ -563,10 +568,10 @@ struct HostPanel: View {
           .font(.system(size: 11.5, weight: .bold))
           .foregroundStyle(.green)
       case .needsRelaunch:
-        Button("重开", action: permissions.relaunch)
+        Button(String(localized: .Panel.reopen), action: permissions.relaunch)
           .controlSize(.small)
       case .missing:
-        Button("授权", action: request)
+        Button(String(localized: .Setup.allow), action: request)
           .buttonStyle(.borderedProminent)
           .controlSize(.small)
       }
@@ -580,14 +585,14 @@ struct HostPanel: View {
     let status = model.camera.status
     return HStack(spacing: 8) {
       VStack(alignment: .leading, spacing: 1.5) {
-        Text("虚拟摄像头")
+        Text(.Panel.virtualCamera)
           .font(.system(size: 12.5))
         if status == .awaitingApproval {
-          Text("未在系统中启用")
+          Text(.Panel.cameraNotEnabled)
             .font(.system(size: 10.5))
             .foregroundStyle(.orange)
         } else if status == .failed {
-          Text("启用未完成")
+          Text(.Panel.cameraIncomplete)
             .font(.system(size: 10.5))
             .foregroundStyle(.orange)
         }
@@ -601,10 +606,13 @@ struct HostPanel: View {
       case .unknown, .installing:
         ProgressView().controlSize(.small)
       case .awaitingApproval:
-        Button("打开设置", action: model.camera.openSettings)
+        Button(String(localized: .Panel.openSettings), action: model.camera.openSettings)
           .controlSize(.small)
       case .notInstalled, .failed:
-        Button(status == .failed ? "重试" : "启用", action: model.camera.install)
+        Button(
+          status == .failed ? String(localized: .Common.retry) : String(localized: .Panel.enable),
+          action: model.camera.install
+        )
           .controlSize(.small)
       }
     }
@@ -616,15 +624,15 @@ struct HostPanel: View {
   private var updateSettingRow: some View {
     HStack(spacing: 8) {
       VStack(alignment: .leading, spacing: 1.5) {
-        Text("软件更新")
+        Text(.Panel.softwareUpdate)
           .font(.system(size: 12.5))
-        if case .failed(let message) = updater.phase {
-          Text(message)
+        if case .failed(let failure) = updater.phase {
+          Text(failure.message)
             .font(.system(size: 10.5))
             .foregroundStyle(.orange)
             .lineLimit(1)
         } else if case .updating(let version) = updater.phase {
-          Text("正在更新至 \(version)…")
+          Text(.Updates.updatingTo(version: version))
             .font(.system(size: 10.5))
             .foregroundStyle(.secondary)
         }
@@ -632,16 +640,16 @@ struct HostPanel: View {
       Spacer()
       switch updater.phase {
       case .idle, .failed:
-        Button("检查更新", action: updater.checkNow)
+        Button(String(localized: .Updates.checkForUpdates), action: updater.checkNow)
           .controlSize(.small)
       case .checking, .updating:
         ProgressView().controlSize(.small)
       case .upToDate:
-        Text("已是最新")
+        Text(.Updates.upToDate)
           .font(.caption)
           .foregroundStyle(.secondary)
       case .available(let release):
-        Button("更新 \(release.version)") { updater.install(release) }
+        Button(String(localized: .Updates.updateTo(version: release.version))) { updater.install(release) }
           .buttonStyle(.borderedProminent)
           .controlSize(.small)
       }
@@ -655,11 +663,11 @@ struct HostPanel: View {
 
   private var footer: some View {
     HStack {
-      Text("v\(updater.currentVersion)")
+      Text(verbatim: "v\(updater.currentVersion)")
         .font(.system(size: 11, design: .monospaced))
         .foregroundStyle(.secondary)
       Spacer()
-      Button("退出") { NSApp.terminate(nil) }
+      Button(String(localized: .Panel.quit)) { NSApp.terminate(nil) }
         .buttonStyle(.plain)
         .font(.system(size: 11.5))
         .foregroundStyle(.secondary)
@@ -810,17 +818,17 @@ private struct DisclosureChannelRow<Header: View, Detail: View>: View {
 }
 
 private struct ChannelTitle: View {
-  let title: String
-  let subtitle: String
+  let title: Text
+  let subtitle: Text
   let monospacedSubtitle: Bool
   var warns = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 1.5) {
-      Text(title)
+      title
         .font(.system(size: 12.5, weight: .medium))
         .lineLimit(1)
-      Text(subtitle)
+      subtitle
         .font(monospacedSubtitle ? .system(size: 10.5, design: .monospaced) : .system(size: 11))
         .foregroundStyle(warns ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         .lineLimit(1)
@@ -856,13 +864,14 @@ private struct CopyIconButton: View {
     }
     .buttonStyle(.plain)
     .onHover { hovered = $0 }
-    .help("拷贝 \(text)")
+    .help(Text(.Panel.copyValue(value: text)))
+    .accessibilityLabel(Text(.Panel.copyValue(value: text)))
   }
 }
 
 private struct RowActionButton: View {
   let symbol: String
-  let tooltip: String
+  let tooltip: LocalizedStringResource
   var destructive = false
   let action: () -> Void
   @State private var hovered = false
@@ -882,12 +891,13 @@ private struct RowActionButton: View {
     }
     .buttonStyle(.plain)
     .onHover { hovered = $0 }
-    .help(tooltip)
+    .help(Text(tooltip))
+    .accessibilityLabel(Text(tooltip))
   }
 }
 
 private struct SectionCaption: View {
-  let title: String
+  let title: LocalizedStringResource
 
   var body: some View {
     Text(title)
@@ -898,7 +908,7 @@ private struct SectionCaption: View {
 }
 
 private struct EmptyGroupRow: View {
-  let text: String
+  let text: LocalizedStringResource
 
   var body: some View {
     Text(text)
@@ -938,7 +948,7 @@ private struct DeviceItemRow: View {
             if !focused, isEditing { commit() }
           }
 
-        RowActionButton(symbol: "checkmark", tooltip: "保存名称", action: commit)
+        RowActionButton(symbol: "checkmark", tooltip: .Devices.saveName, action: commit)
       } else {
         Text(name)
           .font(.system(size: 12.5))
@@ -947,10 +957,10 @@ private struct DeviceItemRow: View {
 
         Spacer(minLength: 6)
 
-        RowActionButton(symbol: "pencil", tooltip: "重命名", action: beginEditing)
+        RowActionButton(symbol: "pencil", tooltip: .Devices.rename, action: beginEditing)
 
         if let onRemove {
-          RowActionButton(symbol: "xmark", tooltip: "移除", destructive: true, action: onRemove)
+          RowActionButton(symbol: "xmark", tooltip: .Common.remove, destructive: true, action: onRemove)
         }
       }
     }

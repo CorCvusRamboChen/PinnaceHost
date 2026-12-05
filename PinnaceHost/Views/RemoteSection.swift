@@ -1,3 +1,4 @@
+import Foundation
 import PinnaceCloudflare
 import SwiftUI
 
@@ -11,7 +12,7 @@ struct RemoteSection: View {
       case .off:
         HStack {
           Spacer()
-          Button("登录") {
+          Button(String(localized: .Common.signIn)) {
             withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
               remote.confirm()
             }
@@ -22,21 +23,21 @@ struct RemoteSection: View {
       case .confirming:
         disclosure
       case .signingIn:
-        progress("等待浏览器授权…", cancellable: true)
+        progress(.Remote.waitingForBrowser, cancellable: true)
       case .settingUp:
-        progress("正在初始化资源…", cancellable: false)
+        progress(.Remote.settingUpResources, cancellable: false)
       case .on(let account):
         usage
           .task { remote.refreshUsage() }
         HStack {
-          Toggle("账户已开通 Workers 付费版", isOn: $remote.paysForWorkers)
+          Toggle(String(localized: .Remote.paysForWorkers), isOn: $remote.paysForWorkers)
             .toggleStyle(.checkbox)
             .controlSize(.small)
             .font(.caption)
           Spacer()
-          Menu("关闭…") {
-            Button("关闭") { remote.turnOff(deletingDatabase: false) }
-            Button("关闭，并清空相关数据", role: .destructive) {
+          Menu(String(localized: .Remote.turnOffMenu)) {
+            Button(String(localized: .Remote.turnOff)) { remote.turnOff(deletingDatabase: false) }
+            Button(String(localized: .Remote.turnOffAndDelete), role: .destructive) {
               remote.turnOff(deletingDatabase: true)
             }
           }
@@ -45,7 +46,7 @@ struct RemoteSection: View {
         }
         .help(account.account.name)
       case .turningOff:
-        progress("正在关闭…", cancellable: false)
+        progress(.Remote.turningOff, cancellable: false)
       }
       if let failure = remote.failure {
         Text(failure)
@@ -59,12 +60,12 @@ struct RemoteSection: View {
 
   private var disclosure: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Pinnace 将获取以下权限")
+      Text(.Remote.permissionsIntro)
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(.secondary)
 
       VStack(alignment: .leading, spacing: 6) {
-        ForEach(CloudflareOAuth.permissions, id: \.title) { item in
+        ForEach(CloudflareOAuth.permissions, id: \.symbol) { item in
           HStack(alignment: .top, spacing: 7) {
             Image(systemName: item.symbol)
               .font(.system(size: 11.5, weight: .medium))
@@ -99,14 +100,14 @@ struct RemoteSection: View {
       }
 
       HStack {
-        Button("取消") {
+        Button(String(localized: .Common.cancel)) {
           withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
             remote.cancel()
           }
         }
         .controlSize(.small)
         Spacer()
-        Button("继续登录") { remote.turnOn() }
+        Button(String(localized: .Remote.continueSignIn)) { remote.turnOn() }
           .buttonStyle(.borderedProminent)
           .controlSize(.small)
           .keyboardShortcut(.defaultAction)
@@ -119,17 +120,17 @@ struct RemoteSection: View {
   @ViewBuilder private var usage: some View {
     switch remote.usage {
     case nil:
-      Text("正在读取用量…")
+      Text(.Remote.readingUsage)
         .font(.caption)
         .foregroundStyle(.secondary)
     case .failure(let error):
-      Text("读取用量失败：\(error.localizedDescription)")
+      Text(.Remote.usageFailed(detail: error.localizedDescription))
         .font(.caption)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
     case .success(let usage):
       VStack(alignment: .leading, spacing: 6) {
-        ForEach(usage.meters(paysForWorkers: remote.paysForWorkers), id: \.title) { item in
+        ForEach(Array(usage.meters(paysForWorkers: remote.paysForWorkers).enumerated()), id: \.offset) { _, item in
           VStack(alignment: .leading, spacing: 3) {
             HStack {
               Text(item.title).foregroundStyle(.secondary)
@@ -149,7 +150,7 @@ struct RemoteSection: View {
     }
   }
 
-  private func progress(_ text: String, cancellable: Bool) -> some View {
+  private func progress(_ text: LocalizedStringResource, cancellable: Bool) -> some View {
     HStack(spacing: 8) {
       ProgressView().controlSize(.small)
       Text(text)
@@ -158,7 +159,7 @@ struct RemoteSection: View {
         .fixedSize(horizontal: false, vertical: true)
       Spacer()
       if cancellable {
-        Button("取消") { remote.cancel() }
+        Button(String(localized: .Common.cancel)) { remote.cancel() }
           .controlSize(.small)
       }
     }

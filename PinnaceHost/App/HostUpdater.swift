@@ -18,7 +18,29 @@ final class HostUpdater {
     case upToDate
     case available(Release)
     case updating(String)
-    case failed(String)
+    case failed(UpdateError)
+  }
+
+  /// Why checking for or installing an update failed.
+  nonisolated enum UpdateError: Error, Equatable {
+    case unreachable
+    case signatureUnreadable
+    case downloadFailed
+    case mountFailed
+    case signatureInvalid
+    /// Anything else, in the system's words.
+    case other(detail: String)
+
+    @MainActor var message: LocalizedStringResource {
+      switch self {
+      case .unreachable: .Updates.unreachable
+      case .signatureUnreadable: .Updates.signatureUnreadable
+      case .downloadFailed: .Updates.downloadFailed
+      case .mountFailed: .Updates.mountFailed
+      case .signatureInvalid: .Updates.signatureInvalid
+      case .other(let detail): .Updates.failed(detail: detail)
+      }
+    }
   }
 
   nonisolated private static let releasesURL = URL(string: "https://github.com/hiouttime/PinnaceHost/releases")!
@@ -51,7 +73,7 @@ final class HostUpdater {
         phase = .idle
       }
     } catch {
-      if manual { phase = .failed("无法连接 GitHub Releases") }
+      if manual { phase = .failed(.unreachable) }
     }
   }
 
@@ -64,16 +86,12 @@ final class HostUpdater {
         try await Self.replaceApp(at: appURL, from: release.dmgURL)
         HostPermissions.reopenAfterQuit()
         NSApp.terminate(nil)
-      } catch let failure as Failure {
-        phase = .failed(failure.message)
+      } catch let failure as UpdateError {
+        phase = .failed(failure)
       } catch {
-        phase = .failed(error.localizedDescription)
+        phase = .failed(.other(detail: error.localizedDescription))
       }
     }
-  }
-
-  nonisolated private struct Failure: Error {
-    let message: String
   }
 
   /// Reads the newest published tag from GitHub's Atom feed and builds the DMG URL `scripts/package.sh` publishes.
@@ -98,9 +116,9 @@ final class HostUpdater {
     var requirement: SecRequirement?
     guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &me) == errSecSuccess, let me,
           SecCodeCopyDesignatedRequirement(me, [], &requirement) == errSecSuccess, let requirement
-    else { throw Failure(message: "无法读取应用签名") }
+    else { throw UpdateError.signatureUnreadable }
     let (downloaded, response) = try await URLSession.shared.download(from: dmgURL)
-    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure(message: "下载更新包失败") }
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateError.downloadFailed }
     let fm = FileManager.default
     let work = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: appURL, create: true)
     defer { try? fm.removeItem(at: work) }
@@ -110,7 +128,7 @@ final class HostUpdater {
     try fm.createDirectory(at: mount, withIntermediateDirectories: true)
     try fm.moveItem(at: downloaded, to: dmg)
     guard hdiutil("attach", dmg.path, "-nobrowse", "-readonly", "-mountpoint", mount.path) == 0 else {
-      throw Failure(message: "无法挂载更新镜像")
+      throw UpdateError.mountFailed
     }
     defer { _ = hdiutil("detach", mount.path, "-force") }
     try fm.copyItem(at: mount.appending(path: "PinnaceHost.app"), to: staged)
@@ -119,7 +137,7 @@ final class HostUpdater {
           SecStaticCodeCheckValidity(
             code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode), requirement
           ) == errSecSuccess
-    else { throw Failure(message: "更新包签名校验未通过") }
+    else { throw UpdateError.signatureInvalid }
     _ = try fm.replaceItemAt(appURL, withItemAt: staged)
   }
 

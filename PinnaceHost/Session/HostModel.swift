@@ -20,7 +20,7 @@ final class HostModel {
   /// Which phones may connect; nil when this Mac's key can't be read or made.
   let trust: DeviceTrust?
   private(set) var relayPort: UInt16?
-  private(set) var relayFailure: String?
+  private(set) var relayFailure: RelayFailure?
   private(set) var activeSessionCount = 0
   /// Displays ColorSync keeps that aren't connected, once there are enough to make apps hang coming forward; else 0.
   private(set) var disconnectedDisplays = 0
@@ -99,7 +99,7 @@ final class HostModel {
     )
     // Accessibility and Screen Recording are asked for in the setup window, not here.
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
-    relayFailure = trust == nil ? "无法在钥匙串中读取或创建这台 Mac 的密钥" : nil
+    relayFailure = trust == nil ? .keyUnavailable : nil
     if let trust {
       startRelay(trust: trust)
       tailscale = TailscaleAccess { [weak self] node in
@@ -228,7 +228,8 @@ final class HostModel {
       pointerHome = CGEvent(source: nil)?.location
       relocks = ScreenLock.isLocked
     }
-    viewers[id] = (key, trust?.displayName(for: key, fallback: "另一台设备") ?? "另一台设备")
+    let unnamed = String(localized: .Session.anotherDevice)
+    viewers[id] = (key, trust?.displayName(for: key, fallback: unnamed) ?? unnamed)
     activeSessionCount = viewers.count
     // Told to the others now, and to this one with `sessionReady`.
     if role == .control { takeControl(for: id) }
@@ -261,7 +262,7 @@ final class HostModel {
 
   private func controller(seenBy id: UUID) -> Controller {
     guard let controller else { return .nobody }
-    return controller == id ? .you : .other(name: viewers[controller]?.name ?? "另一台设备")
+    return controller == id ? .you : .other(name: viewers[controller]?.name ?? String(localized: .Session.anotherDevice))
   }
 
   /// Sends what only the operating session acts on: its window closing, a window coming in its place, the input focus.
@@ -401,11 +402,11 @@ final class HostModel {
           return try await windows.closeActiveWindow()
         }
         guard try await launcher.close(window: windowID) else {
-          return reply(.closeFailed(message: "App 没有关闭这个窗口，可能在等你确认是否存储"))
+          return reply(.closeFailed(failure: .stillOpen))
         }
         reply(.launcher(contents: await launcher.contents()))
       } catch {
-        reply(.closeFailed(message: error.description))
+        reply(.closeFailed(failure: Failure(error)))
       }
     case .unlock(let password):
       // Checked first, so a wrong password is never typed and the lock screen doesn't shake at the Mac, and only as
@@ -422,7 +423,7 @@ final class HostModel {
       do throws(MenuBarError) {
         reply(.dockMenu(path: path, items: try await DockMenuReader().items(ofAppAt: path)))
       } catch {
-        reply(.menuFailed(message: error.description))
+        reply(.menuFailed(failure: Failure(error)))
       }
     case .pressDockMenuItem(let path, let item):
       await windows.pressDockMenuItem(item, ofAppAt: path, reply: reply.control)
@@ -451,13 +452,13 @@ final class HostModel {
       await surfaces.unwatch(sessionID: id, provider: provider, id: threadID)
     case .performSurfaceAction(let provider, let threadID, let action):
       guard !ScreenLock.isLocked else {
-        return reply(.surfaceActionFailed(message: "Mac 屏幕当前已锁定，请解锁后再发送操作"))
+        return reply(.surfaceActionFailed(failure: .screenLocked))
       }
       do {
         try await surfaces.perform(action, provider: provider, id: threadID)
         reply(.surfaceThreads(threads: await surfaces.threads()))
       } catch {
-        reply(.surfaceActionFailed(message: "\(error)"))
+        reply(.surfaceActionFailed(failure: Failure(error)))
       }
     default:
       guard let response = await frontApp.menuResponse(to: request) else { return }
@@ -519,14 +520,24 @@ final class HostModel {
   }
 }
 
-enum HostFailure: Error, CustomStringConvertible {
+/// Why a session couldn't begin, sent to the phone as a `Failure` case.
+nonisolated enum HostFailure: Error, CustomStringConvertible {
   case screenRecording
   case virtualDisplay
 
+  var failure: Failure {
+    switch self {
+    case .screenRecording: .screenRecording
+    case .virtualDisplay: .virtualDisplay
+    }
+  }
+
+  var message: LocalizedStringResource { failure.message }
+
   var description: String {
     switch self {
-    case .screenRecording: "需要录屏权限：在 Mac 的「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Pinnace Host"
-    case .virtualDisplay: "无法为 iPhone 创建虚拟显示器"
+    case .screenRecording: "Pinnace Host lacks the Screen & System Audio Recording permission"
+    case .virtualDisplay: "Couldn't make the session's virtual display"
     }
   }
 }

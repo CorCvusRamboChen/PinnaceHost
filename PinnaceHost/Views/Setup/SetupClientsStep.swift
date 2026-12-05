@@ -1,4 +1,5 @@
 import CoreImage.CIFilterBuiltins
+import Foundation
 import PinnaceProtocol
 import SwiftUI
 
@@ -11,16 +12,19 @@ struct SetupClientsStep: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
-      SetupHeader(title: "添加客户端", detail: "在手机上安装 Pinnace 客户端，即可随时连接这台设备。")
+      SetupHeader(title: .Setup.clientsTitle, detail: .Setup.clientsDetail)
       download
       if let trust {
         clients(trust)
       } else {
-        Label("无法在钥匙串中读取或创建这台设备的密钥，客户端暂时无法连接。", systemImage: "xmark.octagon.fill")
+        Label { Text(.Setup.keyUnavailable) } icon: { Image(systemName: "xmark.octagon.fill") }
           .foregroundStyle(.red)
       }
       Spacer(minLength: 0)
-      Toggle("登录时自动打开 Pinnace Host", isOn: Binding(get: { permissions.launchesAtLogin }, set: permissions.setLaunchesAtLogin))
+      Toggle(
+        String(localized: .Setup.openAtLogin),
+        isOn: Binding(get: { permissions.launchesAtLogin }, set: permissions.setLaunchesAtLogin)
+      )
     }
   }
 
@@ -35,8 +39,9 @@ struct SetupClientsStep: View {
           .background(.white, in: .rect(cornerRadius: 8))
       }
       VStack(alignment: .leading, spacing: 4) {
-        Text("下载客户端").font(.headline)
-        Text("用手机扫描二维码，或在浏览器中访问 **pinnace.app**。")
+        Text(.Setup.downloadTitle).font(.headline)
+        // The localized sentence marks the address bold in Markdown.
+        Text(AttributedString(localized: .Setup.downloadDetail))
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
@@ -50,13 +55,13 @@ struct SetupClientsStep: View {
     let onAccount = trust.accountDevices.filter { entry in
       entry.role == .client && !trust.approved.contains { $0.key == entry.key }
     }
-    return SetupSection(title: "客户端", footer: manualGuide) {
+    return SetupSection(title: .Setup.clientsSection, footer: manualGuide) {
       ForEach(trust.approved) { device in
-        client(trust.displayName(for: device.key, fallback: device.name), kind: device.kind, state: "已允许")
+        client(trust.displayName(for: device.key, fallback: device.name), kind: device.kind, state: .Setup.allowed)
         Divider()
       }
       ForEach(onAccount, id: \.key) { entry in
-        client(trust.displayName(for: entry.key, fallback: entry.name), kind: entry.kind, state: "同一 iCloud 账户")
+        client(trust.displayName(for: entry.key, fallback: entry.name), kind: entry.kind, state: .Setup.sameICloud)
         Divider()
       }
       if trust.approved.isEmpty, onAccount.isEmpty {
@@ -73,7 +78,7 @@ struct SetupClientsStep: View {
         PairingView(trust: trust, window: window)
           .padding(14)
       } else {
-        Button("添加新设备", systemImage: "plus") { trust.openPairingWindow() }
+        Button(String(localized: .Devices.addNewDevice), systemImage: "plus") { trust.openPairingWindow() }
           .buttonStyle(.borderless)
           .frame(maxWidth: .infinity, minHeight: 40)
       }
@@ -88,29 +93,29 @@ struct SetupClientsStep: View {
     }
   }
 
-  private func client(_ name: String, kind: DeviceKind, state: String) -> some View {
+  private func client(_ name: String, kind: DeviceKind, state: LocalizedStringResource) -> some View {
     SetupRow {
       DeviceIcon(kind: kind)
         .foregroundStyle(.secondary)
         .frame(width: 18, height: 18)
       Text(name)
       Spacer()
-      Label(state, systemImage: "checkmark.circle.fill")
+      Label { Text(state) } icon: { Image(systemName: "checkmark.circle.fill") }
         .foregroundStyle(.green)
     }
   }
 
-  private func accountNote(_ trust: DeviceTrust) -> String {
+  private func accountNote(_ trust: DeviceTrust) -> LocalizedStringResource {
     if let failure = trust.accountFailure { return failure }
-    if case .on = remote?.phase { return "与这台设备登录了相同 iCloud 或 Cloudflare 账户的客户端很快就会出现在这里。" }
-    return "与这台设备登录了相同 iCloud 账户的客户端很快就会出现在这里。"
+    if case .on = remote?.phase { return .Setup.accountNoteBoth }
+    return .Setup.accountNoteICloud
   }
 
   /// What to type on a phone that finds this Mac neither on its account nor on the network.
-  private var manualGuide: String {
-    let ip = LocalMac.addresses.first { !$0.hasSuffix(".local") } ?? LocalMac.localName ?? "这台设备的 IP 地址"
-    return "其他客户端：在客户端上轻点「添加设备」，再点击上方的「添加新设备」，按提示输入数字和这台设备的登录密码。"
-      + "若客户端没有找到这台设备，请选择「手动输入详细信息」，地址填写 \(ip)，端口留空。"
+  private var manualGuide: LocalizedStringResource {
+    let address = LocalMac.addresses.first { !$0.hasSuffix(".local") } ?? LocalMac.localName
+      ?? String(localized: .Setup.thisMacIP)
+    return .Setup.manualGuide(address: address)
   }
 
   /// The download page as a QR code, drawn once.

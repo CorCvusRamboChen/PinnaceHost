@@ -1,3 +1,4 @@
+import Foundation
 import PinnaceProtocol
 import SwiftUI
 
@@ -11,38 +12,39 @@ struct PairingView: View {
     VStack(spacing: 8) {
       if showsHeader {
         HStack {
-          Text("添加新设备").font(.subheadline.weight(.semibold))
+          Text(.Devices.addNewDevice).font(.subheadline.weight(.semibold))
           Spacer()
           Text(timerInterval: Date.now...max(window.end, .now), countsDown: true)
             .font(.caption)
             .monospacedDigit()
             .foregroundStyle(.secondary)
-          Button("取消", systemImage: "xmark.circle.fill") { trust.closePairingWindow() }
+          Button(String(localized: .Common.cancel), systemImage: "xmark.circle.fill") { trust.closePairingWindow() }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
         }
       }
-      let device = window.typingClient.map { "「\($0.name)」" }
+      let device = window.typingClient?.name
       if let checking = trust.awaitingPassword.last {
         HStack(spacing: 8) {
           ProgressView().controlSize(.small)
-          Text("正在验证「\(checking.name)」…")
+          Text(.Devices.verifying(name: checking.name))
             .font(.caption)
             .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 52)
       } else if window.codePassed {
-        Label(
-          device.map { "在\($0)上输入本机登录密码" } ?? "在客户端输入本机登录密码",
-          systemImage: "lock.iphone"
-        )
+        Label {
+          Text(device.map { LocalizedStringResource.Devices.enterPasswordOn(name: $0) } ?? .Devices.enterPassword)
+        } icon: {
+          Image(systemName: "lock.iphone")
+        }
         .font(.caption)
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, minHeight: 52)
       } else {
         CodeView(codes: window.codes)
-        Text(device.map { "\($0) 正在输入…" } ?? "在客户端输入配对码")
+        Text(device.map { LocalizedStringResource.Devices.typing(name: $0) } ?? .Devices.enterCode)
           .font(.caption)
           .foregroundStyle(.secondary)
       }

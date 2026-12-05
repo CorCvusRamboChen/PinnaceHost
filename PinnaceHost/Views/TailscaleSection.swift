@@ -1,3 +1,4 @@
+import Foundation
 import PinnaceCore
 import SwiftUI
 
@@ -11,7 +12,7 @@ struct TailscaleSection: View {
       switch tailscale.phase {
       case .off:
         HStack(spacing: 8) {
-          Button("自定义服务器…") {
+          Button(String(localized: .Remote.customServer)) {
             withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
               tailscale.configure()
             }
@@ -20,7 +21,7 @@ struct TailscaleSection: View {
 
           Spacer()
 
-          Button("登录") { tailscale.signIn(custom: false) }
+          Button(String(localized: .Common.signIn)) { tailscale.signIn(custom: false) }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
         }
@@ -29,37 +30,37 @@ struct TailscaleSection: View {
       case .signingIn:
         HStack(spacing: 8) {
           ProgressView().controlSize(.small)
-          Text(tailscale.hasAuthURL ? "等待浏览器授权…" : "正在连接…")
+          Text(tailscale.hasAuthURL ? LocalizedStringResource.Remote.waitingForBrowser : .Remote.connecting)
             .font(.caption)
             .foregroundStyle(.secondary)
           Spacer()
           if tailscale.hasAuthURL {
-            Button("重开网页") { tailscale.reopenAuthURL() }
+            Button(String(localized: .Remote.reopenPage)) { tailscale.reopenAuthURL() }
               .controlSize(.small)
           }
-          Button("取消") { tailscale.cancel() }
+          Button(String(localized: .Common.cancel)) { tailscale.cancel() }
             .controlSize(.small)
         }
       case .on(let status):
         if showsIPAddress, !status.ipv4.isEmpty {
           HStack(spacing: 6) {
-            Text("节点 IP").font(.caption).foregroundStyle(.secondary)
+            Text(.Remote.nodeIP).font(.caption).foregroundStyle(.secondary)
             CopyableText(text: status.ipv4)
           }
         }
         HStack(spacing: 8) {
-          Text(statusSummary(status))
+          statusSummary(status)
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .truncationMode(.middle)
           Spacer()
-          Button("退出") { tailscale.signOut() }
+          Button(String(localized: .Common.signOut)) { tailscale.signOut() }
             .controlSize(.small)
         }
       }
       if let failure = tailscale.failure {
-        Text(failure)
+        Text(failure.message)
           .font(.caption)
           .foregroundStyle(.orange)
           .fixedSize(horizontal: false, vertical: true)
@@ -68,30 +69,32 @@ struct TailscaleSection: View {
     }
   }
 
-  private func statusSummary(_ status: TailnetStatus) -> String {
-    if !status.connected { return "正在重连…" }
-    if !status.account.isEmpty { return status.account }
-    return "在线 · \(status.peerCount) 台对端设备"
+  private func statusSummary(_ status: TailnetStatus) -> Text {
+    if !status.connected { return Text(.Remote.reconnecting) }
+    if !status.account.isEmpty { return Text(verbatim: status.account) }
+    return Text(.Remote.onlinePeers(count: Int(status.peerCount)))
   }
 
   private var configuration: some View {
     let usesAuthKey = !tailscale.authKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     return VStack(alignment: .leading, spacing: 6) {
-      TextField("控制服务器 URL（留空使用官方）", text: $tailscale.customControlURL)
+      TextField(String(localized: .Remote.controlServerPrompt), text: $tailscale.customControlURL)
         .textFieldStyle(.roundedBorder)
         .controlSize(.small)
-      SecureField("Auth Key（可选）", text: $tailscale.authKey)
+      SecureField(String(localized: .Remote.authKeyPrompt), text: $tailscale.authKey)
         .textFieldStyle(.roundedBorder)
         .controlSize(.small)
       HStack {
-        Button("返回") {
+        Button(String(localized: .Common.back)) {
           withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
             tailscale.cancel()
           }
         }
         .controlSize(.small)
         Spacer()
-        Button(usesAuthKey ? "密钥登录" : "登录") { tailscale.signIn(custom: true) }
+        Button(usesAuthKey ? String(localized: .Remote.signInWithKey) : String(localized: .Common.signIn)) {
+          tailscale.signIn(custom: true)
+        }
           .buttonStyle(.borderedProminent)
           .controlSize(.small)
           .keyboardShortcut(.defaultAction)

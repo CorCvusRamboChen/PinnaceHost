@@ -6,7 +6,7 @@ import PinnaceProtocol
 private let log = Logger.host("Push")
 
 /// Keeps setup going across a quit for a permission: macOS gives Screen Recording only to a new process, so System
-/// Settings offers 退出并重新打开 once it is allowed, and the setup window comes back where it was. Before the app goes,
+/// Settings offers Quit & Reopen once it is allowed, and the setup window comes back where it was. Before the app goes,
 /// `beforeQuit` puts the Mac back as a session's end does. Also hosts the status bar `NSPopover` and registers for
 /// silent CloudKit remote notifications so incoming ICE offers on the iCloud account wake `CloudKitSignalChannel`.
 final class HostAppDelegate: NSObject, NSApplicationDelegate {

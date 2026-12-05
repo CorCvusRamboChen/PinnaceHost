@@ -22,7 +22,7 @@ final class RemoteAccess {
     case turningOff
   }
   private(set) var phase = Phase.off
-  private(set) var failure: String?
+  private(set) var failure: LocalizedStringResource?
   private let oauth: CloudflareOAuth
   private let deviceKey: String
   private let hasSessions: () -> Bool
@@ -95,8 +95,8 @@ final class RemoteAccess {
       } catch is CancellationError {
         phase = .off
       } catch {
-        log.error("Turning remote access on failed: \(error.localizedDescription)")
-        failure = error.localizedDescription
+        log.error("Turning remote access on failed: \(String(describing: error))")
+        failure = (error as? CloudflareError)?.message ?? .Remote.turnOnFailed(detail: error.localizedDescription)
         phase = .off
       }
     }
@@ -111,7 +111,7 @@ final class RemoteAccess {
       do {
         try await account.tearDown(api: session.api(), deviceKey: deviceKey, deletingDatabase: deletingDatabase)
       } catch {
-        failure = "没能删除 Cloudflare 账号中的资源（\(error.localizedDescription)），可在 Cloudflare 控制台中手动删除"
+        failure = .Remote.teardownFailed(detail: error.localizedDescription)
       }
       await session.revoke()
       signOut()
@@ -191,11 +191,11 @@ final class RemoteAccess {
       } catch CloudflareError.signInExpired(let reason) {
         log.error("Cloudflare sign-in expired: \(reason)")
         signOut()
-        failure = CloudflareError.signInExpired(reason).localizedDescription
+        failure = CloudflareError.signInExpired(reason).message
         return
       } catch {
         log.error("Polling the mailbox failed: \(error.localizedDescription)")
-        failure = "检查连接请求失败：\(error.localizedDescription)"
+        failure = .Remote.checkFailed(detail: error.localizedDescription)
       }
       // The tolerance lets macOS fold this wake-up into others nearby.
       try? await Task.sleep(for: hasSessions() ? .seconds(30) : .seconds(5), tolerance: .seconds(1))

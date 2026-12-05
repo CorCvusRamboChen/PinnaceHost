@@ -1,0 +1,47 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSAudioCaptureUsageDescription" : {
+      "comment" : "Why the app asks to record the Mac's sound, shown by macOS when asking for the permission.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace records the Mac’s sound to play it on your phone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinnace 需要录制 Mac 的声音，以便把它传到手机上。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace 需要錄製 Mac 的聲音，以便把它傳到手機上。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "PinnaceはMacのサウンドを録音して、スマートフォンで再生します。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace записывает звук Mac, чтобы воспроизводить его на телефоне."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pinnace, Mac’in sesini telefonunuzda çalmak için kaydeder."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

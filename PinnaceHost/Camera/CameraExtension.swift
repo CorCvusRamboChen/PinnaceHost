@@ -6,7 +6,7 @@ import SystemExtensions
 
 nonisolated private let log = Logger.host("Camera")
 
-/// The camera extension, which puts "Pinnace 摄像头" among the Mac's cameras for its apps to take the phone's camera.
+/// The camera extension, which puts “Pinnace Camera” among the Mac's cameras for its apps to take the phone's camera.
 /// It is optional: installed only once someone asks in the setup window, and macOS then asks them to allow it in
 /// System Settings. Once installed, every launch activates it again, for a build with a new version to replace the
 /// running one. Activation needs the app in /Applications and the system extension install entitlement.

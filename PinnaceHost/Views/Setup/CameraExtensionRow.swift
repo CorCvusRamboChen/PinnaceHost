@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// The optional camera extension: installed on asking here, then allowed once in System Settings.
@@ -12,7 +13,7 @@ struct CameraExtensionRow: View {
         .frame(width: 36, height: 36)
         .background(.tint, in: .rect(cornerRadius: 8))
       VStack(alignment: .leading, spacing: 2) {
-        Text("摄像头").font(.headline)
+        Text(.Setup.camera).font(.headline)
         Text(detail)
           .font(.callout)
           .foregroundStyle(.secondary)
@@ -24,13 +25,13 @@ struct CameraExtensionRow: View {
     .padding(14)
   }
 
-  private var detail: String {
+  private var detail: LocalizedStringResource {
     switch camera.status {
-    case .unknown, .installing: "正在检查安装状态。"
-    case .notInstalled: "需要安装一个系统扩展，并在系统设置中允许一次。"
-    case .awaitingApproval: "请在「系统设置」›「通用」›「登录项与扩展」中允许「Pinnace 摄像头」。"
-    case .installed: "Mac 上的应用可以使用 iPhone 的摄像头。"
-    case .failed: "没有装上，可以再试一次。"
+    case .unknown, .installing: .Setup.cameraChecking
+    case .notInstalled: .Setup.cameraNotInstalled
+    case .awaitingApproval: .Setup.cameraAwaitingApproval
+    case .installed: .Setup.cameraInstalled
+    case .failed: .Setup.cameraFailed
     }
   }
 
@@ -39,13 +40,16 @@ struct CameraExtensionRow: View {
     case .unknown, .installing:
       ProgressView().controlSize(.small)
     case .notInstalled, .failed:
-      Button(camera.status == .failed ? "重试" : "安装", action: camera.install)
+      Button(
+        camera.status == .failed ? String(localized: .Common.retry) : String(localized: .Setup.install),
+        action: camera.install
+      )
         .buttonStyle(.borderedProminent)
     case .awaitingApproval:
-      Button("打开系统设置", action: camera.openSettings)
+      Button(String(localized: .Common.openSystemSettings), action: camera.openSettings)
         .buttonStyle(.borderedProminent)
     case .installed:
-      Label("已安装", systemImage: "checkmark.circle.fill")
+      Label { Text(.Setup.installed) } icon: { Image(systemName: "checkmark.circle.fill") }
         .foregroundStyle(.green)
         .fontWeight(.medium)
     }

@@ -20,8 +20,36 @@ final class TailscaleAccess {
     case on(TailnetStatus)
   }
 
+  /// Why the node isn't on the tailnet, as the panel and the setup window show it.
+  enum Issue: Equatable {
+    /// Tailscale's own reason, worded by `TailnetProblem.message`.
+    case problem(TailnetProblem)
+    /// The control server didn't answer.
+    case unreachable
+    /// Anything else, with its English detail.
+    case other(detail: String)
+
+    init(_ error: any Error) {
+      self = switch error as? PinnaceError {
+      case .Tailnet(let problem): .problem(problem)
+      case .Unreachable: .unreachable
+      case .Protocol(let detail), .Dead(let detail), .Network(let detail), .Identity(let detail): .other(detail: detail)
+      case .Closed: .other(detail: "closed")
+      case nil: .other(detail: error.localizedDescription)
+      }
+    }
+
+    var message: LocalizedStringResource {
+      switch self {
+      case .problem(let problem): problem.message
+      case .unreachable: .Remote.tailscaleUnreachable
+      case .other(let detail): .Remote.tailscaleFailed(detail: detail)
+      }
+    }
+  }
+
   private(set) var phase = Phase.off
-  private(set) var failure: String?
+  private(set) var failure: Issue?
   var customControlURL = ""
   var authKey = ""
 
@@ -98,10 +126,9 @@ final class TailscaleAccess {
         clearPendingLogin()
         phase = .off
       } catch {
-        let message = Self.message(of: error)
-        log.error("Tailscale sign-in failed: \(message, privacy: .public)")
+        log.error("Tailscale sign-in failed: \(String(describing: error), privacy: .public)")
         clearPendingLogin()
-        failure = message
+        failure = Issue(error)
         phase = .off
       }
     }
@@ -142,16 +169,17 @@ final class TailscaleAccess {
     } catch is CancellationError {
       return
     } catch {
-      if case .Identity(let msg)? = error as? PinnaceError {
+      log.error("Resuming Tailscale node failed: \(String(describing: error), privacy: .public)")
+      // Tailscale won't have the saved node, or it can't be read: it is signed out, and unreadable state says nothing
+      // the person can act on.
+      if case .Tailnet(let problem)? = error as? PinnaceError {
         stateItem.delete()
-        if msg.hasPrefix("Tailscale state error:") {
+        if case .badState = problem {
           phase = .off
           return
         }
       }
-      let message = Self.message(of: error)
-      log.error("Resuming Tailscale node failed: \(message, privacy: .public)")
-      failure = message
+      failure = Issue(error)
       phase = .off
     }
   }
@@ -172,23 +200,14 @@ final class TailscaleAccess {
       phase = .on(current)
       if current.connected {
         failure = nil
-      } else if !current.error.isEmpty {
-        failure = current.error
+      } else if let problem = current.problem {
+        failure = .problem(problem)
       }
       let snapshot = watched.stateJson()
       if snapshot != savedState, !snapshot.isEmpty {
         savedState = snapshot
         stateItem.save(snapshot)
       }
-    }
-  }
-
-  private static func message(of error: any Error) -> String {
-    switch error as? PinnaceError {
-    case .Protocol(let msg), .Dead(let msg), .Closed(let msg), .Network(let msg), .Identity(let msg):
-      return msg
-    case nil:
-      return error.localizedDescription
     }
   }
 }

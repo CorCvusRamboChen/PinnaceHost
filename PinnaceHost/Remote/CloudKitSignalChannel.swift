@@ -12,7 +12,7 @@ private let log = Logger.host("CloudKitSignal")
 /// was lost (see `fallbackDelay`).
 @Observable
 final class CloudKitSignalChannel {
-  private(set) var failure: String?
+  private(set) var failure: LocalizedStringResource?
 
   private let mailbox: CloudKitMailbox
   private let deviceKey: String
@@ -57,7 +57,7 @@ final class CloudKitSignalChannel {
       return
     } catch {
       log.error("CloudKit signal subscription failed: \(String(describing: error), privacy: .public)")
-      failure = "无法订阅 iCloud 连接通知：\(error.localizedDescription)"
+      failure = .Remote.iCloudSubscribeFailed(detail: error.localizedDescription)
     }
     let pushesAtLaunch = CloudKitMailbox.pushCount
     while !Task.isCancelled {

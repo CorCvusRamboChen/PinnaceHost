@@ -66,15 +66,15 @@ struct SetupView: View {
         .resizable()
         .frame(width: 128, height: 128)
       Group {
-        Text("欢迎使用 Pinnace")
+        Text(.Setup.welcomeTitle)
           .font(.largeTitle.bold())
-        Text("专为掌上触控重塑的远程桌面")
+        Text(.Setup.welcomeSubtitle)
           .font(.title3)
           .foregroundStyle(.secondary)
         VStack(alignment: .leading, spacing: 16) {
-          feature("hand.tap", "专为移动设备设计", "Pinnace 经过精心打磨，为你带来优雅高效的远程桌面体验。")
-          feature("point.3.connected.trianglepath.dotted", "稳健的连接体验", "定制的协议与高效的组网方案，让你无论身处何地都能轻松连接。")
-          feature("lock.shield", "全面的隐私保护", "Pinnace 服务端完全开源，远程数据全程加密，也绝不与他人分享。")
+          feature("hand.tap", .Setup.featureMobileTitle, .Setup.featureMobileDetail)
+          feature("point.3.connected.trianglepath.dotted", .Setup.featureConnectionTitle, .Setup.featureConnectionDetail)
+          feature("lock.shield", .Setup.featurePrivacyTitle, .Setup.featurePrivacyDetail)
         }
         .padding(.top, 18)
       }
@@ -90,7 +90,9 @@ struct SetupView: View {
     .onAppear { withAnimation(.smooth(duration: 0.7).delay(0.15)) { welcomeShown = true } }
   }
 
-  private func feature(_ symbol: String, _ title: String, _ detail: String) -> some View {
+  private func feature(
+    _ symbol: String, _ title: LocalizedStringResource, _ detail: LocalizedStringResource
+  ) -> some View {
     HStack(alignment: .top, spacing: 14) {
       Image(systemName: symbol)
         .font(.title2)
@@ -107,35 +109,32 @@ struct SetupView: View {
 
   private var permissionList: some View {
     VStack(alignment: .leading, spacing: 18) {
-      SetupHeader(title: "授予权限", detail: "Pinnace 需要以下权限才能正常运行。")
+      SetupHeader(title: .Setup.permissionsTitle, detail: .Setup.permissionsDetail)
       VStack(spacing: 0) {
         PermissionRow(
-          symbol: "accessibility", title: "辅助功能",
-          detail: "用于在这台设备上点击、滚动与打字。",
+          symbol: "accessibility", title: .Panel.accessibility,
+          detail: .Setup.accessibilityDetail,
           status: permissions.accessibility, request: permissions.requestAccessibility, relaunch: permissions.relaunch
         )
         Divider().padding(.leading, 64)
         PermissionRow(
-          symbol: "rectangle.dashed.badge.record", title: "屏幕录制",
-          detail: "用于向你实时展示这台设备的屏幕。",
+          symbol: "rectangle.dashed.badge.record", title: .Panel.screenRecording,
+          detail: .Setup.screenRecordingDetail,
           status: permissions.screenRecording, request: permissions.requestScreenRecording, relaunch: permissions.relaunch
         )
         Divider().padding(.leading, 64)
         PermissionRow(
-          symbol: "waveform", title: "录制音频",
-          detail: "用于将这台设备的声音传到客户端上。",
+          symbol: "waveform", title: .Setup.recordAudio,
+          detail: .Setup.recordAudioDetail,
           status: permissions.audioCapture, request: permissions.requestAudioCapture, relaunch: permissions.relaunch
         )
       }
       .background(.background.secondary, in: .rect(cornerRadius: 12))
-      Text("若未弹出授权窗口，请打开「系统设置」›「隐私与安全性」，在以上各项中手动添加 Pinnace Host。")
+      Text(.Setup.permissionsManualHint)
         .font(.callout)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-      SetupSection(
-        title: "可选",
-        footer: "安装后，Mac 上的应用可以把 iPhone 当作「Pinnace 摄像头」使用；只有它们在使用时，iPhone 才会开启摄像头。"
-      ) {
+      SetupSection(title: .Setup.optional, footer: .Setup.cameraFooter) {
         CameraExtensionRow(camera: model.camera)
       }
     }
@@ -152,17 +151,20 @@ struct SetupView: View {
       }
       Spacer()
       if let previous {
-        Button("上一步") { withAnimation { step = previous } }
+        Button(String(localized: .Setup.previous)) { withAnimation { step = previous } }
           .controlSize(.large)
       }
       if let next {
-        Button(step == .permissions && !permissions.allGranted ? "稍后再说" : "继续") { withAnimation { step = next } }
+        Button(
+          step == .permissions && !permissions.allGranted
+            ? String(localized: .Setup.later) : String(localized: .Common.continueAction)
+        ) { withAnimation { step = next } }
           .controlSize(.large)
           .buttonStyle(.borderedProminent)
           .tint(step == .permissions && !permissions.allGranted ? .secondary : .accentColor)
           .keyboardShortcut(.defaultAction)
       } else {
-        Button("完成") {
+        Button(String(localized: .Common.done)) {
           finished = true
           step = .welcome
           dismissWindow(id: Self.windowID)
@@ -186,8 +188,8 @@ struct SetupView: View {
 }
 
 struct SetupHeader: View {
-  let title: String
-  let detail: String
+  let title: LocalizedStringResource
+  let detail: LocalizedStringResource
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -201,8 +203,8 @@ struct SetupHeader: View {
 
 /// A titled group of rows on a rounded card, with an optional note under it.
 struct SetupSection<Content: View>: View {
-  let title: String
-  var footer: String?
+  let title: LocalizedStringResource
+  var footer: LocalizedStringResource?
   @ViewBuilder let content: Content
 
   var body: some View {

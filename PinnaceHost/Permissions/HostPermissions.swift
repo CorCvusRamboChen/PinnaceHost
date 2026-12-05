@@ -74,7 +74,7 @@ final class HostPermissions {
   }
 
   /// No public call asks for or reads this permission; TCC's own, as AudioCap uses them, do. Without them, System
-  /// Settings is opened at the pane that lists it, under 仅系统录音.
+  /// Settings is opened at the pane that lists it, under System Audio Recording Only.
   func requestAudioCapture() {
     guard asked.insert("audioCapture").inserted, let request = Self.tcc("TCCAccessRequest", as: TCCRequest.self) else {
       return settingsGuide.authorize(pane: .screenRecording, suggestedAppURLs: [Bundle.main.bundleURL])

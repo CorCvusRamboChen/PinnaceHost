@@ -1,10 +1,11 @@
+import Foundation
 import SwiftUI
 
 /// One permission with what it is for, and a button that asks for it, or that it is given.
 struct PermissionRow: View {
   let symbol: String
-  let title: String
-  let detail: String
+  let title: LocalizedStringResource
+  let detail: LocalizedStringResource
   let status: HostPermissions.Status
   let request: () -> Void
   let relaunch: () -> Void
@@ -18,7 +19,7 @@ struct PermissionRow: View {
         .background(.tint, in: .rect(cornerRadius: 8))
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.headline)
-        Text(status == .needsRelaunch ? "已在系统设置中允许，重新打开 Pinnace Host 后生效。" : detail)
+        Text(status == .needsRelaunch ? LocalizedStringResource.Setup.needsRelaunch : detail)
           .font(.callout)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -26,14 +27,14 @@ struct PermissionRow: View {
       Spacer(minLength: 12)
       switch status {
       case .granted:
-        Label("已允许", systemImage: "checkmark.circle.fill")
+        Label { Text(.Setup.allowed) } icon: { Image(systemName: "checkmark.circle.fill") }
           .foregroundStyle(.green)
           .fontWeight(.medium)
       case .needsRelaunch:
-        Button("重新打开", action: relaunch)
+        Button(String(localized: .Setup.reopenApp), action: relaunch)
           .buttonStyle(.borderedProminent)
       case .missing:
-        Button("授权", action: request)
+        Button(String(localized: .Setup.allow), action: request)
           .buttonStyle(.borderedProminent)
       }
     }

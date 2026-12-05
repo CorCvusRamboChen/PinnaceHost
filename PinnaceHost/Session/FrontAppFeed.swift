@@ -63,7 +63,7 @@ final class FrontAppFeed {
     do throws(TouchBarReadError) {
       try await touchBarReader.press(path, in: processIdentifier)
     } catch {
-      return reply(.touchBarFailed(message: touchBarFailureMessage(error, appName: app.localizedName)))
+      return reply(.touchBarFailed(failure: Failure(error)))
     }
     try? await Task.sleep(for: .milliseconds(35))
     let snapshot = await touchBar(of: app, withEveryPreview: false, capturePreview: false)
@@ -74,24 +74,13 @@ final class FrontAppFeed {
 
   /// Sets the normalized `0...1` value of a Touch Bar slider at `path`, then coalesces a state sync.
   func setTouchBarValue(_ value: Double, at path: [Int], in processIdentifier: pid_t, reply: Reply) async {
-    guard let touchBarReader, let app = NSRunningApplication(processIdentifier: processIdentifier) else { return }
+    guard let touchBarReader, NSRunningApplication(processIdentifier: processIdentifier) != nil else { return }
     do throws(TouchBarReadError) {
       try await touchBarReader.setValue(value, at: path, in: processIdentifier)
     } catch {
-      return reply(.touchBarFailed(message: touchBarFailureMessage(error, appName: app.localizedName)))
+      return reply(.touchBarFailed(failure: Failure(error)))
     }
     scheduleTouchBarSync(delay: .milliseconds(90), capturePreview: false)
-  }
-
-  private func touchBarFailureMessage(_ error: TouchBarReadError, appName: String?) -> String {
-    switch error {
-    case .notTrusted:
-      "需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能"
-    case .itemNotFound:
-      "Touch Bar 已变化，请重试"
-    case .accessibility(let code):
-      "\(appName ?? "App")没有响应这个控件（\(code.rawValue)）"
-    }
   }
 
   /// Takes keyboard focus out of the text input it is in, as the phone puts its keyboard away.
@@ -127,7 +116,7 @@ final class FrontAppFeed {
         return nil
       }
     } catch {
-      return .menuFailed(message: error.description)
+      return .menuFailed(failure: Failure(error))
     }
   }
 

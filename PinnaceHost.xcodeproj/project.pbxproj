@@ -174,11 +174,16 @@
 				};
 			};
 			buildConfigurationList = 0A0000000000000000000004 /* Build configuration list for PBXProject "PinnaceHost" */;
-			developmentRegion = "zh-Hans";
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				en,
 				Base,
 				"zh-Hans",
+				"zh-Hant",
+				ja,
+				ru,
+				tr,
 			);
 			mainGroup = 0A0000000000000000000002;
 			minimizedProjectReferenceProxies = 1;
@@ -350,7 +355,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/PinnaceCamera-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Pinnace 摄像头";
+				INFOPLIST_KEY_CFBundleDisplayName = "Pinnace Camera";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -373,7 +378,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/PinnaceCamera-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Pinnace 摄像头";
+				INFOPLIST_KEY_CFBundleDisplayName = "Pinnace Camera";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

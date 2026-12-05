@@ -550,7 +550,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     sessionStarted = true
     // What the decoders here play: HEVC video and AAC-ELD sound, the only codecs this Mac encodes.
     guard options.videoCodecs.contains(.hevc), options.audioCodecs.contains(.aacEld) else {
-      return sendControl(.sessionFailed(message: "这台设备不能解码 HEVC 视频和 AAC-ELD 声音"), closesAfter: true)
+      return sendControl(.sessionFailed(failure: .unsupportedCodecs), closesAfter: true)
     }
     log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFps ?? 60) fps, 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
     Task { [weak self, onBeginSession] in
@@ -558,7 +558,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
         let start = try await onBeginSession(options, role, key)
         self?.queue.async { [weak self] in self?.startStreaming(start, options: options) }
       } catch {
-        self?.queue.async { [weak self] in self?.sendControl(.sessionFailed(message: "\(error)"), closesAfter: true) }
+        let failure = (error as? HostFailure)?.failure ?? Failure(error)
+        self?.queue.async { [weak self] in self?.sendControl(.sessionFailed(failure: failure), closesAfter: true) }
       }
     }
   }
@@ -610,7 +611,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
         try await streamer.start()
       } catch {
         log.error("Capture failed: \(error, privacy: .public)")
-        self?.queue.async { [weak self] in self?.sendControl(.sessionFailed(message: "\(error)"), closesAfter: true) }
+        let failure = Failure(error)
+        self?.queue.async { [weak self] in self?.sendControl(.sessionFailed(failure: failure), closesAfter: true) }
       }
     }
   }
