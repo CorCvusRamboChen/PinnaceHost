@@ -201,13 +201,8 @@ fn start(
     peer: Peer,
 ) -> Connection {
     let _ = control.set_priority(CONTROL_PRIORITY);
-    let address = match connection.remote_address() {
-        SocketAddr::V6(v6) => v6
-            .ip()
-            .to_ipv4_mapped()
-            .map_or(SocketAddr::V6(v6), |v4| SocketAddr::new(v4.into(), v6.port())),
-        addr => addr,
-    };
+    let remote = connection.remote_address();
+    let address = SocketAddr::new(remote.ip().to_canonical(), remote.port());
     let link = Link::new(peer);
     let (pong, pongs) = watch::channel(None);
     let route = Route {

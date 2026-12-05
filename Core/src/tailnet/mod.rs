@@ -808,7 +808,7 @@ impl TailnetNode {
     }
 
     fn bind_connection(&self, conn: &mut Connection) {
-        let peer_ip = unmap_ip(conn.address().ip());
+        let peer_ip = conn.address().ip();
         let mut st = self.lock_overlay();
         let self_uid = st.self_user_id;
         let Some(&nk) = st.by_ip.get(&peer_ip) else {
@@ -1766,13 +1766,6 @@ fn is_private_lan_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn unmap_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        IpAddr::V4(v4) => IpAddr::V4(v4),
-    }
-}
-
 /// Userspace `quinn::AsyncUdpSocket` backed by `TailnetNode` (`CLIENT_PORT` for outgoing dials, `PORT` for listener).
 struct OverlaySocket {
     node: Arc<TailnetNode>,
@@ -1792,8 +1785,8 @@ impl AsyncUdpSocket for OverlaySocket {
     }
 
     fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
-        let dst = SocketAddr::new(unmap_ip(transmit.destination.ip()), transmit.destination.port());
-        let src_ip = match transmit.src_ip.map(unmap_ip) {
+        let dst = SocketAddr::new(transmit.destination.ip().to_canonical(), transmit.destination.port());
+        let src_ip = match transmit.src_ip.map(|ip| ip.to_canonical()) {
             Some(ip) => ip,
             None => {
                 let st = self.node.lock_overlay();

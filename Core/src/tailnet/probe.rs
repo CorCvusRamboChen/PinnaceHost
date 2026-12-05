@@ -359,12 +359,7 @@ fn encode_addr_port(addr: SocketAddr) -> ([u8; 16], u16) {
 }
 
 fn decode_addr_port(ip16: [u8; 16], port: u16) -> SocketAddr {
-    let v6 = Ipv6Addr::from(ip16);
-    if let Some(v4) = v6.to_ipv4_mapped() {
-        SocketAddr::new(IpAddr::V4(v4), port)
-    } else {
-        SocketAddr::new(IpAddr::V6(v6), port)
-    }
+    SocketAddr::new(Ipv6Addr::from(ip16).to_canonical(), port)
 }
 
 /// Discovers primary local LAN UDP addresses without `unsafe` FFI by querying the OS routing table.
