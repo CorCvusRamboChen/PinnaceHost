@@ -1,8 +1,9 @@
 # pinnace-core
 
-The shared Rust core of the Pinnace protocol, version 1. It holds the parts every host and client must agree on
-byte for byte: frames, input and blob encodings, the control messages, device keys, pairing codes, TLS pinning,
-and the two carriers (TLS over a byte stream, and QUIC).
+The shared Rust core of the Pinnace protocol, version 1. It holds the transport every host and client runs: frames,
+device keys, TLS pinning, the two carriers (TLS over a byte stream, and QUIC), ICE for connecting from afar, and the
+embedded Tailscale node. What a frame carries (control messages, input, blobs, video packets, pairing) is the apps'
+to encode, in `PinnaceProtocol`; the carriers only peek at a pointer event's buttons and a video packet's sequence.
 
 The spec is `../Protocol/v1.md`. Where this crate and the spec disagree, the spec wins.
 
@@ -10,14 +11,10 @@ The spec is `../Protocol/v1.md`. Where this crate and the spec disagree, the spe
 
 - `wire`: preamble, frame header and decoder, datagrams, timer constants. The decoder knows which end it reads
   from, holds each channel to its own length, and joins a video packet the stream carrier sent in parts.
-- `input`: pointer, scroll, magnify and key events.
-- `blob`: app icons, window thumbnails, previews and Touch Bar previews.
-- `video`: video packets with their sequence and length-prefixed NAL units.
-- `messages`: control requests and responses as CBOR, and the binary receiver report.
-- `cbor`: the CBOR profile the control messages use.
 - `identity`: P-256 device keys and self-signed certificates.
-- `pairing`: pairing codes, passkey commitments, framing, and device names.
-- `tls`: TLS 1.3 configs that accept peers by key and require `pinnace/1`.
+- `tls`: TLS 1.3 configs that accept peers by key and require `pinnace/1`, with the hybrid post-quantum key exchange
+  in `mlkem768`.
+- `tailnet`: the embedded userspace Tailscale node (control, DERP, disco, peer relay, WireGuard).
 - `transport`: the `Connection` API over either carrier, the connect race, and the host `Listener` on port 5988.
   A connection knows which end its peer is, answers pings, and keeps the session's shorter liveness times once told
   the session began.
@@ -32,8 +29,8 @@ cargo clippy --all-targets
 
 - Unit tests live beside each module.
 - `tests/loopback.rs` runs both carriers over loopback sockets with real TLS and pinned keys.
-- `tests/vectors.rs` checks the shared vectors in `../Protocol/vectors/v1.json`. The file is required: the test
-  fails if it is missing.
+- `tests/vectors.rs` checks frames and device keys against the shared vectors in `../Protocol/vectors/v1.json`; the
+  Swift tests check the rest of the file. The file is required: the test fails if it is missing.
 
 ## Bindings
 

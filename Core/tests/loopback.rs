@@ -5,12 +5,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinnace_core::identity::Identity;
-use pinnace_core::input::InputEvent;
 use pinnace_core::tls::{AcceptedKeys, client_config, server_config};
 use pinnace_core::transport::{
     Carrier, Connection, Error, Listener, PathKind, accept_stream, connect, connect_quic, connect_stream, connect_tcp,
 };
-use pinnace_core::video::{VideoPacket, keyframe_and_sequence};
 use pinnace_core::wire::{self, BOTTLE, Channel, Frame, MAX_ADMISSION_CONTROL, Peer, SESSION_PING_AFTER, VIDEO_PART};
 use tokio::net::TcpListener;
 
@@ -34,9 +32,28 @@ fn control(payload: &[u8]) -> Frame {
     Frame::new(Channel::Control, payload.to_vec()).unwrap()
 }
 
+/// A video packet (section 7): flags, sequence, send time, then one NAL unit after its length.
 fn picture(keyframe: bool, sequence: u32, length: usize) -> Frame {
-    let unit: Vec<u8> = (0..length).map(|index| (index as u32).wrapping_mul(2_654_435_761).to_be_bytes()[0]).collect();
-    Frame::new(Channel::Video, VideoPacket::new(keyframe, sequence, 42, &[unit]).unwrap().encode()).unwrap()
+    let mut payload = vec![u8::from(keyframe)];
+    payload.extend_from_slice(&sequence.to_be_bytes());
+    payload.extend_from_slice(&42u64.to_be_bytes());
+    payload.extend_from_slice(&(length as u32).to_be_bytes());
+    payload.extend((0..length).map(|index| (index as u32).wrapping_mul(2_654_435_761).to_be_bytes()[0]));
+    Frame::new(Channel::Video, payload).unwrap()
+}
+
+/// A video packet's sequence.
+fn sequence(frame: &Frame) -> u32 {
+    u32::from_be_bytes(frame.payload[1..5].try_into().unwrap())
+}
+
+/// An input event (section 8): a key, or a pointer as kind, x, y and buttons.
+fn key(keysym: u32, down: bool) -> Vec<u8> {
+    [&[0x04][..], &keysym.to_be_bytes(), &[u8::from(down)]].concat()
+}
+
+fn pointer(x: f32, y: f32, buttons: u8) -> Vec<u8> {
+    [&[0x01][..], &x.to_be_bytes(), &y.to_be_bytes(), &[buttons]].concat()
 }
 
 /// A host's connection and a client's, over a byte stream that holds `buffer` bytes each way.
@@ -191,7 +208,7 @@ async fn a_frame_on_a_channel_its_sender_never_uses_ends_the_connection() {
     assert!(matches!(refused, Error::Wire(wire::Error::UnexpectedChannel(Channel::Audio))), "{refused}");
 
     let (accepted, mut connected) = stream_pair(64 * 1024).await;
-    let key = InputEvent::Key { keysym: 0xFF0D, down: true }.encode();
+    let key = key(0xFF0D, true);
     accepted.send(Frame::new(Channel::Input, key).unwrap()).await.unwrap();
     let refused = loop {
         match connected.recv().await {
@@ -237,7 +254,7 @@ async fn quic_carrier_moves_control_video_audio_and_pointer_events() {
     assert!(connected.rtt().is_some());
     assert_eq!((accepted.peer(), connected.peer()), (Peer::Client, Peer::Host));
 
-    let pointer = Frame::new(Channel::Input, InputEvent::Pointer { x: 0.5, y: 0.25, buttons: 0 }.encode()).unwrap();
+    let pointer = Frame::new(Channel::Input, pointer(0.5, 0.25, 0)).unwrap();
     // The client's video is its camera's.
     let from_client = [control(b"quic control"), pointer.clone(), pointer.clone(), picture(true, 0, 3000)];
     for frame in &from_client {
@@ -274,7 +291,7 @@ async fn quic_carrier_hands_video_on_in_sequence_order() {
     }
     for expected in &pictures {
         let frame = after_bottle(&mut connected).await;
-        assert_eq!(keyframe_and_sequence(&frame.payload), keyframe_and_sequence(&expected.payload));
+        assert_eq!(sequence(&frame), sequence(expected));
         assert_eq!(&frame, expected);
     }
     let sender = accepted.sender();

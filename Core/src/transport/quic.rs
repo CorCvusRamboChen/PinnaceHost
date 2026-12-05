@@ -20,9 +20,7 @@ use super::{
     Carrier, Connection, Error, Link, QUEUE, READ_AHEAD, Received, Sender, Tasks, client_preamble, host_preamble, read_frames,
     take_in,
 };
-use crate::input::pointer_buttons;
 use crate::tls::{SERVER_NAME, check_alpn, is_pq_only, peer_key};
-use crate::video::keyframe_and_sequence;
 use crate::wire::{
     self, Channel, DEAD_AFTER, Datagram, Frame, FrameDecoder, HEADER_LEN, MAX_DATAGRAM, MAX_PAYLOAD, Peer, is_newer,
 };
@@ -31,6 +29,24 @@ const PROTOCOL_ERROR: u32 = 1;
 const CONTROL_PRIORITY: i32 = 1;
 const VIDEO_PRIORITY: i32 = 0;
 const NO_BUTTONS: u16 = u16::MAX;
+
+/// The buttons of a pointer event payload (section 8: kind 0x01, x and y as f32, then the buttons), without decoding
+/// the rest. The carrier routes pointer moves on them; the apps encode and decode input themselves.
+fn pointer_buttons(payload: &[u8]) -> Option<u8> {
+    match payload {
+        [0x01, .., buttons] if payload.len() == 10 => Some(*buttons),
+        _ => None,
+    }
+}
+
+/// Whether a video packet is a keyframe, and its sequence (section 7: a flags byte, then the sequence as u32), without
+/// decoding the rest; the carrier orders pictures by them. `None` for a payload shorter than a packet's 13-byte header.
+fn keyframe_and_sequence(payload: &[u8]) -> Option<(bool, u32)> {
+    if payload.len() < 13 {
+        return None;
+    }
+    Some((payload[0] & 0x01 != 0, u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]])))
+}
 
 static CLIENT_TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| build_transport(Peer::Host));
 static HOST_TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| build_transport(Peer::Client));
@@ -488,11 +504,17 @@ async fn read_datagrams(connection: quinn::Connection, frames: mpsc::Sender<Rece
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::video::VideoPacket;
+
+    /// A video payload: the 13-byte header (flags, sequence, send time), then `units` bytes.
+    fn video(keyframe: bool, sequence: u32, units: usize) -> Frame {
+        let mut payload = vec![u8::from(keyframe)];
+        payload.extend_from_slice(&sequence.to_be_bytes());
+        payload.resize(13 + units, 0);
+        Frame::new(Channel::Video, payload).unwrap()
+    }
 
     fn picture(keyframe: bool, sequence: u32) -> Frame {
-        let packet = VideoPacket::new(keyframe, sequence, 0, &[b"unit".as_slice()]).unwrap();
-        Frame::new(Channel::Video, packet.encode()).unwrap()
+        video(keyframe, sequence, 8)
     }
 
     /// The sequences `order` hands on when the picture finishes.
@@ -537,11 +559,8 @@ mod tests {
     #[test]
     fn pictures_held_for_one_that_never_comes_may_hold_a_packets_worth() {
         let mut order = VideoOrder::default();
-        let big = vec![0u8; MAX_PAYLOAD / 2 - 64];
-        let held = |sequence| {
-            let packet = VideoPacket::new(false, sequence, 0, &[big.as_slice()]).unwrap();
-            Frame::new(Channel::Video, packet.encode()).unwrap()
-        };
+        // Each picture is a little over a quarter of a packet, with its unit's length and the header.
+        let held = |sequence| video(false, sequence, MAX_PAYLOAD / 2 - 60);
         assert_eq!(order.take(held(1), Duration::ZERO), Ok(Vec::new()));
         assert_eq!(order.take(held(2), Duration::ZERO), Ok(Vec::new()));
         assert!(matches!(order.take(held(3), Duration::ZERO), Err(wire::Error::Oversize { .. })));

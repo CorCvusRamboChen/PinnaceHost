@@ -1,13 +1,9 @@
-//! Checks this crate against the shared vectors in `Protocol/vectors/v1.json`. The file is required: a missing file
-//! fails the test rather than skipping it.
+//! Checks this crate's part of the protocol, the frames and device keys, against the shared vectors in
+//! `Protocol/vectors/v1.json`. Messages, input, blobs, video packets and pairing are the apps' to encode, and their
+//! Swift tests check them against the same file. The file is required: a missing file fails the test rather than
+//! skipping it.
 
-use bytes::Bytes;
-use pinnace_core::blob::Blob;
 use pinnace_core::identity::key_for_point;
-use pinnace_core::input::InputEvent;
-use pinnace_core::messages::{ReceiverReport, Request, Response};
-use pinnace_core::pairing::{Role, code, commitment};
-use pinnace_core::video::VideoPacket;
 use pinnace_core::wire::{self, Channel, Frame, FrameDecoder, Peer};
 use serde_json::Value;
 
@@ -116,70 +112,6 @@ fn video_parts_join_the_video_frame_after_them() {
     assert_eq!(joined.payload, [&part[wire::HEADER_LEN..], &last[wire::HEADER_LEN..]].concat());
 }
 
-#[test]
-fn report_frames_decode_to_their_fields() {
-    let vectors = load();
-    let entry = entries(&vectors, "frames")
-        .iter()
-        .find(|entry| text(entry, "channel") == "report")
-        .expect("vectors: a report frame");
-    let frame = Frame::decode_exact(&hex_field(entry, "frame"), Peer::Client).expect("vectors: report frame decodes");
-    assert_eq!(
-        ReceiverReport::decode(&frame.payload),
-        Ok(ReceiverReport { bytes: 120_000, milliseconds: 250, queue_delay: 4, capacity: Some(180_000_000) })
-    );
-}
-
-#[test]
-fn inputs_round_trip() {
-    let vectors = load();
-    for entry in entries(&vectors, "inputs") {
-        let payload = hex_field(entry, "payload");
-        let event = InputEvent::decode(&payload).unwrap_or_else(|error| panic!("vectors: input does not decode: {error}"));
-        assert_eq!(event.encode(), payload, "vectors: input {event:?} re-encodes differently");
-    }
-}
-
-#[test]
-fn blobs_round_trip() {
-    let vectors = load();
-    for entry in entries(&vectors, "blobs") {
-        let payload = hex_field(entry, "payload");
-        let blob = Blob::decode(Bytes::from(payload.clone())).unwrap_or_else(|error| panic!("vectors: blob does not decode: {error}"));
-        assert_eq!(blob.encode().unwrap(), payload, "vectors: blob {:?} re-encodes differently", blob.key);
-    }
-}
-
-#[test]
-fn video_packets_round_trip() {
-    let vectors = load();
-    for entry in entries(&vectors, "videoPackets") {
-        let payload = hex_field(entry, "payload");
-        let packet = VideoPacket::decode(Bytes::from(payload.clone())).unwrap_or_else(|error| panic!("vectors: video packet does not decode: {error}"));
-        assert_eq!(packet.encode(), payload, "vectors: video packet re-encodes differently");
-        assert_eq!(
-            pinnace_core::video::keyframe_and_sequence(&payload),
-            Some((packet.keyframe, packet.sequence)),
-            "vectors: video packet's sequence"
-        );
-    }
-}
-
-#[test]
-fn messages_decode_and_encode_to_their_bytes() {
-    let vectors = load();
-    for entry in entries(&vectors, "messages") {
-        let cbor = hex_field(entry, "cbor");
-        let encoded = match text(entry, "direction") {
-            "request" => Request::decode(&cbor).and_then(|message| message.encode()),
-            "response" => Response::decode(&cbor).and_then(|message| message.encode()),
-            other => panic!("vectors: unknown direction `{other}`"),
-        }
-        .unwrap_or_else(|error| panic!("vectors: message {} does not round-trip: {error}", text(entry, "cbor")));
-        assert_eq!(hex::encode(encoded), text(entry, "cbor"), "vectors: message re-encodes differently");
-    }
-}
-
 /// Deflate output differs between implementations, so a deflated frame is checked by what it inflates to.
 #[test]
 fn deflated_frames_inflate_to_their_payloads() {
@@ -191,7 +123,6 @@ fn deflated_frames_inflate_to_their_payloads() {
         let frame = Frame::decode_exact(&wire_bytes, Peer::Host)
             .unwrap_or_else(|error| panic!("vectors: deflated frame does not decode: {error}"));
         assert_eq!(frame.payload.as_ref(), payload.as_slice(), "vectors: deflated frame inflates differently");
-        Response::decode(&payload).unwrap_or_else(|error| panic!("vectors: deflated payload is not a response: {error}"));
         assert_eq!(Frame::decode_exact(&frame.encode(), Peer::Host).unwrap(), frame, "vectors: deflated frame round-trips");
     }
 }
@@ -203,46 +134,5 @@ fn identities_derive_their_keys() {
         let point = hex_field(entry, "point");
         let key = key_for_point(&point).unwrap_or_else(|error| panic!("vectors: identity point: {error}"));
         assert_eq!(key, text(entry, "key"), "vectors: key of point");
-    }
-}
-
-fn pairing(vectors: &Value) -> &Value {
-    field(vectors, "pairing")
-}
-
-fn secret(vectors: &Value) -> Vec<u8> {
-    hex_field(pairing(vectors), "secret")
-}
-
-#[test]
-fn pairing_codes_match() {
-    let vectors = load();
-    let secret = secret(&vectors);
-    for entry in entries(pairing(&vectors), "codes") {
-        let index = number(entry, "index");
-        assert_eq!(code(&secret, index), text(entry, "code"), "vectors: code at index {index}");
-    }
-}
-
-#[test]
-fn pairing_commitments_match() {
-    let vectors = load();
-    for entry in entries(pairing(&vectors), "commitments") {
-        let role = match number(entry, "role") {
-            1 => Role::Client,
-            2 => Role::Host,
-            other => panic!("vectors: unknown role {other}"),
-        };
-        let round = u8::try_from(number(entry, "round")).expect("vectors: `round` fits a u8");
-        let bit = u8::try_from(number(entry, "bit")).expect("vectors: `bit` fits a u8");
-        let digest = commitment(
-            role,
-            text(entry, "ownKey"),
-            text(entry, "peerKey"),
-            round,
-            &hex_field(entry, "nonce"),
-            bit,
-        );
-        assert_eq!(hex::encode(digest), text(entry, "commitment"), "vectors: commitment for round {round} bit {bit}");
     }
 }
