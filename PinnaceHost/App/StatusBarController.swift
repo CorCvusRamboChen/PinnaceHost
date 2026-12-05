@@ -9,7 +9,6 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
   private let statusItem: NSStatusItem
   private let popover = NSPopover()
   private var outsideClickMonitor: Any?
-  private var permissionPollTask: Task<Void, Never>?
 
   init(model: HostModel, permissions: HostPermissions, updater: HostUpdater) {
     self.model = model
@@ -89,22 +88,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
       Task { @MainActor in self?.observeStatus() }
     }
 
+    // The panel and setup window look at the permissions every second while they show, which is when someone changes
+    // them; nothing polls in the background.
     updateIcon(hasWarning: !allGranted || hasRelayIssue)
-
-    if !allGranted {
-      if permissionPollTask == nil {
-        permissionPollTask = Task { [weak self] in
-          while !Task.isCancelled, let self, !self.permissions.allGranted {
-            try? await Task.sleep(for: .seconds(2))
-            self.permissions.refresh()
-          }
-          self?.permissionPollTask = nil
-        }
-      }
-    } else {
-      permissionPollTask?.cancel()
-      permissionPollTask = nil
-    }
   }
 
   private func updateIcon(hasWarning: Bool) {
