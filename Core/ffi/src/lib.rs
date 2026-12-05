@@ -386,6 +386,8 @@ impl AnswerOutcome {
 #[derive(uniffi::Object)]
 pub struct IceAgent {
     agent: Mutex<Option<transport::IceAgent>>,
+    /// Set by `cancel`: a `dial` under way gives up at once, and the agent closes.
+    cancelled: watch::Sender<bool>,
 }
 
 fn used_agent() -> PinnaceError {
@@ -398,7 +400,7 @@ impl IceAgent {
     #[uniffi::constructor]
     pub async fn gather(servers: Vec<IceServer>) -> Result<Arc<Self>, PinnaceError> {
         let agent = on_runtime(transport::IceAgent::gather(&servers, false)).await?;
-        Ok(Arc::new(IceAgent { agent: Mutex::new(Some(agent)) }))
+        Ok(Arc::new(IceAgent { agent: Mutex::new(Some(agent)), cancelled: watch::Sender::new(false) }))
     }
 
     /// The candidates gathered, in section 11's SDP form, once gathering finishes or its timeout passes.
@@ -446,9 +448,23 @@ impl IceAgent {
             .map_err(|error| PinnaceError::Identity(error.to_string()))?;
         on_runtime(async {
             let agent = self.agent.lock().await.take().ok_or_else(used_agent)?;
-            Ok(Connection::new(agent.dial(remote_ufrag, remote_pwd, config).await?))
+            let mut cancelled = self.cancelled.subscribe();
+            tokio::select! {
+                dialed = agent.dial(remote_ufrag, remote_pwd, config) => Ok(Connection::new(dialed?)),
+                _ = cancelled.wait_for(|cancelled| *cancelled) => Err(PinnaceError::Closed),
+            }
         })
         .await
+    }
+
+    /// Gives the attempt up: a `dial` under way ends with `Closed`, and the agent closes, its checks, probes and
+    /// sprayed sockets with it. For the app to call when the task that dials is cancelled, as when another path won.
+    pub fn cancel(&self) {
+        self.cancelled.send_replace(true);
+        let _entered = RUNTIME.enter();
+        if let Ok(mut agent) = self.agent.try_lock() {
+            drop(agent.take());
+        }
     }
 }
 
