@@ -18,6 +18,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize;
 
 use super::Error;
+use super::control::NetMapSnapshot;
 
 /// A 32-byte X25519 private key used for Machine, Node, or Disco identities.
 #[derive(Clone)]
@@ -463,6 +464,26 @@ impl TailnetState {
 
     pub fn nl_public(&self) -> Result<[u8; 32], Error> {
         decode_hex_32(&self.nl_pub_hex, "nl_pub")
+    }
+
+    /// Keeps `login_name` when the control server gave one.
+    pub fn set_login_name(&mut self, login_name: String) {
+        if !login_name.is_empty() {
+            self.login_name = login_name;
+        }
+    }
+
+    /// Takes the addresses, login and tailnet a map response gave for this node, keeping what it left out. True when
+    /// anything changed.
+    pub fn absorb(&mut self, snap: &NetMapSnapshot) -> bool {
+        let before = (self.ipv4, self.ipv6, self.login_name.clone(), self.tailnet_name.clone());
+        self.ipv4 = snap.ipv4.or(self.ipv4);
+        self.ipv6 = snap.ipv6.or(self.ipv6);
+        self.set_login_name(snap.login_name.clone());
+        if !snap.domain.is_empty() {
+            self.tailnet_name = snap.domain.clone();
+        }
+        before != (self.ipv4, self.ipv6, self.login_name.clone(), self.tailnet_name.clone())
     }
 
     pub fn account_display(&self) -> String {

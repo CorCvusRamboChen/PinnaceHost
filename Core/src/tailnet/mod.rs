@@ -35,7 +35,7 @@ use crate::transport::{
     self, Answerer, Connection, Inbound, InboundQueue, PORT, PathKind, Writable, binding_request, binding_response,
 };
 
-use control::{ControlSession, NetMapSnapshot, PeerInfo, RELAY_CAPABLE_VERSION};
+use control::{ControlSession, NetMapSnapshot, PeerInfo, RELAY_CAPABLE_VERSION, RegisterResp};
 use derp::{DerpEvent, DerpHandle, DerpMap};
 use ip_udp::{DecodedIpPacket, decode_ip_packet, udp_packet_len, write_udp_packet};
 pub use keys::generate_machine_key;
@@ -124,19 +124,8 @@ pub struct LoginSession {
 }
 
 impl LoginSession {
-    pub async fn start(
-        control_url: Option<&str>,
-        hostname: &str,
-        machine_key_hex: &str,
-    ) -> Result<Self, Error> {
-        let mut state = TailnetState::new(control_url, hostname, machine_key_hex);
-        let machine_key = state.machine_key()?;
-        let node_pub = state.node_key()?.public_bytes();
-        let control = ControlSession::connect(&state.control_url, &machine_key).await?;
-        let resp = control.register(&state, &node_pub, None, "", false).await?;
-        if !resp.login.login_name.is_empty() {
-            state.login_name = resp.login.login_name;
-        }
+    pub async fn start(control_url: Option<&str>, hostname: &str, machine_key_hex: &str) -> Result<Self, Error> {
+        let (control, state, node_pub, resp) = register(control_url, hostname, machine_key_hex, None).await?;
         let authorized_immediately = resp.machine_authorized && resp.auth_url.is_empty();
         if !authorized_immediately && resp.auth_url.is_empty() {
             return Err(Error::Auth("Tailscale 服务器未返回登录链接".into()));
@@ -170,9 +159,7 @@ impl LoginSession {
             .await
         {
             Ok(resp) if resp.machine_authorized || resp.auth_url.is_empty() => {
-                if !resp.login.login_name.is_empty() {
-                    self.state.login_name = resp.login.login_name;
-                }
+                self.state.set_login_name(resp.login.login_name);
                 return self.state.to_json();
             }
             Ok(_) => {}
@@ -197,18 +184,7 @@ impl LoginSession {
             .await
             {
                 Ok(Ok(Some(snap))) => {
-                    if let Some(v4) = snap.ipv4 {
-                        self.state.ipv4 = Some(v4);
-                    }
-                    if let Some(v6) = snap.ipv6 {
-                        self.state.ipv6 = Some(v6);
-                    }
-                    if !snap.login_name.is_empty() {
-                        self.state.login_name = snap.login_name;
-                    }
-                    if !snap.domain.is_empty() {
-                        self.state.tailnet_name = snap.domain;
-                    }
+                    self.state.absorb(&snap);
                     return self.state.to_json();
                 }
                 Ok(Ok(None)) => {}
@@ -239,17 +215,24 @@ pub async fn login_with_auth_key(
     auth_key: &str,
     machine_key_hex: &str,
 ) -> Result<String, Error> {
-    let mut state = TailnetState::new(control_url, hostname, machine_key_hex);
-    let machine_key = state.machine_key()?;
-    let node_pub = state.node_key()?.public_bytes();
-    let control = ControlSession::connect(&state.control_url, &machine_key).await?;
-    let resp = control
-        .register(&state, &node_pub, Some(auth_key.trim()), "", false)
-        .await?;
-    if !resp.login.login_name.is_empty() {
-        state.login_name = resp.login.login_name;
-    }
+    let (_, state, _, _) = register(control_url, hostname, machine_key_hex, Some(auth_key.trim())).await?;
     state.to_json()
+}
+
+/// Registers a new node key for this device's machine key with the control server, with `auth_key` if given. Gives the
+/// control session, the node's state with the login the server named, the node's public key and the server's answer.
+async fn register(
+    control_url: Option<&str>,
+    hostname: &str,
+    machine_key_hex: &str,
+    auth_key: Option<&str>,
+) -> Result<(ControlSession, TailnetState, [u8; 32], RegisterResp), Error> {
+    let mut state = TailnetState::new(control_url, hostname, machine_key_hex);
+    let node_pub = state.node_key()?.public_bytes();
+    let control = ControlSession::connect(&state.control_url, &state.machine_key()?).await?;
+    let mut resp = control.register(&state, &node_pub, auth_key, "", false).await?;
+    state.set_login_name(std::mem::take(&mut resp.login.login_name));
+    Ok((control, state, node_pub, resp))
 }
 
 #[derive(Clone, Copy)]
@@ -433,6 +416,16 @@ struct OverlayState {
     host_socket: Option<mpsc::Sender<Inbound>>,
 }
 
+impl OverlayState {
+    /// Records that the peer `node_key` speaks disco as `disco`, and gives its slot if it has one.
+    fn learn_disco(&mut self, disco: [u8; 32], node_key: [u8; 32]) -> Option<&mut PeerSlot> {
+        self.by_disco.insert(disco, node_key);
+        let slot = self.peers.get_mut(&node_key)?;
+        slot.info.disco_key = disco;
+        Some(slot)
+    }
+}
+
 /// Live embedded Tailnet node shared across Host listener and/or Client `AfarChannel` dials.
 pub struct TailnetNode {
     node_key: PrivateKey,
@@ -453,74 +446,68 @@ pub struct TailnetNode {
 impl TailnetNode {
     pub async fn resume(state_json: &str) -> Result<Arc<Self>, Error> {
         let persisted = TailnetState::from_json(state_json)?;
-        let node_key = persisted.node_key()?;
-        let _ = persisted.machine_key()?;
-        let _ = persisted.nl_public()?;
-        let disco_key = PrivateKey::generate();
-
-        let udp4 = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
-            .await
-            .ok()
-            .map(Arc::new);
-        let udp6 = UdpSocket::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0))
-            .await
-            .ok()
-            .map(Arc::new);
+        persisted.node_key()?;
+        persisted.machine_key()?;
+        persisted.nl_public()?;
+        let udp4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok().map(Arc::new);
+        let udp6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await.ok().map(Arc::new);
         let our_endpoints = udp4
             .as_ref()
             .and_then(|s| s.local_addr().ok())
             .or_else(|| udp6.as_ref().and_then(|s| s.local_addr().ok()))
             .map_or_else(Vec::new, |a| local_lan_endpoints(a.port()));
+        let node = Self::new(persisted, udp4, udp6, our_endpoints)?;
+        let control = Arc::clone(&node);
+        node.lock_tasks().push(tokio::spawn(async move { control.run_control_loop().await }));
+        Ok(node)
+    }
 
-        let initial_status = TailnetStatus {
+    /// A node of `persisted` on the given sockets, advertising `our_endpoints`, with its data plane running. Its
+    /// control loop is the caller's to start.
+    fn new(
+        persisted: TailnetState,
+        udp4: Option<Arc<UdpSocket>>,
+        udp6: Option<Arc<UdpSocket>>,
+        our_endpoints: Vec<SocketAddr>,
+    ) -> Result<Arc<Self>, Error> {
+        let status = TailnetStatus {
             connected: false,
             account: persisted.account_display(),
             ipv4: persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
             peer_count: 0,
             error: String::new(),
         };
-        let (status_tx, _) = watch::channel(initial_status);
         let (derp_ev_tx, derp_ev_rx) = mpsc::channel(256);
-        let (closed, _) = watch::channel(false);
-
-        let overlay = OverlayState {
-            persisted,
-            self_user_id: 0,
-            preferred_derp: 0,
-            derp_map: DerpMap::default(),
-            our_endpoints,
-            relay_candidates: Vec::new(),
-            peers: HashMap::new(),
-            by_disco: HashMap::new(),
-            by_ip: HashMap::new(),
-            derp_clients: HashMap::new(),
-            client_socket: None,
-            host_socket: None,
-        };
-
         let node = Arc::new(Self {
-            node_key,
-            disco_key,
+            node_key: persisted.node_key()?,
+            disco_key: PrivateKey::generate(),
             udp4,
             udp6,
-            overlay: Mutex::new(overlay),
+            overlay: Mutex::new(OverlayState {
+                persisted,
+                self_user_id: 0,
+                preferred_derp: 0,
+                derp_map: DerpMap::default(),
+                our_endpoints,
+                relay_candidates: Vec::new(),
+                peers: HashMap::new(),
+                by_disco: HashMap::new(),
+                by_ip: HashMap::new(),
+                derp_clients: HashMap::new(),
+                client_socket: None,
+                host_socket: None,
+            }),
             client_endpoint: Mutex::new(None),
             derp_ev_tx,
             map_update_notify: Notify::new(),
             netmap_ready: Notify::new(),
-            status_tx,
+            status_tx: watch::Sender::new(status),
             tasks: Mutex::new(Vec::new()),
             listener_task: Mutex::new(None),
-            closed,
+            closed: watch::Sender::new(false),
         });
-
-        let c_node = Arc::clone(&node);
-        let d_node = Arc::clone(&node);
-        let mut tasks = node.lock_tasks();
-        tasks.push(tokio::spawn(async move { c_node.run_control_loop().await }));
-        tasks.push(tokio::spawn(async move { d_node.run_dataplane_loop(derp_ev_rx).await }));
-        drop(tasks);
-
+        let dataplane = Arc::clone(&node);
+        node.lock_tasks().push(tokio::spawn(async move { dataplane.run_dataplane_loop(derp_ev_rx).await }));
         Ok(node)
     }
 
@@ -724,11 +711,7 @@ impl TailnetNode {
         let mut peers: Vec<(bool, bool, bool, IpAddr)> = st
             .peers
             .values()
-            .filter(|slot| {
-                slot.info.online != Some(false)
-                    && !slot.info.os.eq_ignore_ascii_case("ios")
-                    && !slot.info.os.eq_ignore_ascii_case("android")
-            })
+            .filter(|slot| may_host(&slot.info))
             .filter_map(|slot| {
                 let ip = slot.info.primary_ip()?;
                 if Some(ip) == skip_a || Some(ip) == skip_b {
@@ -862,13 +845,7 @@ impl TailnetNode {
         loop {
             tokio::select! {
                 _ = closed.changed() => if *closed.borrow() { return Ok(()) },
-                () = self.map_update_notify.notified(), if !first => {
-                    let (state_snap, eps, pref) = {
-                        let st = self.lock_overlay();
-                        (st.persisted.clone(), st.our_endpoints.clone(), st.preferred_derp)
-                    };
-                    let _ = control.send_map_update(&state_snap, &node_pub, &disco_pub, &eps, pref).await;
-                }
+                () = self.map_update_notify.notified(), if !first => self.advertise(&control).await,
                 next_msg = stream.next() => {
                     let msg = next_msg?;
                     if msg.node.as_ref().is_some_and(|n| n.expired) {
@@ -883,16 +860,22 @@ impl TailnetNode {
                     if first || need_update {
                         first = false;
                         self.probe_derp_stun();
-                        let (state_snap, eps, pref) = {
-                            let st = self.lock_overlay();
-                            (st.persisted.clone(), st.our_endpoints.clone(), st.preferred_derp)
-                        };
-                        let _ = control.send_map_update(&state_snap, &node_pub, &disco_pub, &eps, pref).await;
+                        self.advertise(&control).await;
                         self.netmap_ready.notify_waiters();
                     }
                 }
             }
         }
+    }
+
+    /// Tells the control server our disco key, endpoints and home DERP region.
+    async fn advertise(&self, control: &ControlSession) {
+        let (state, endpoints, home_derp) = {
+            let st = self.lock_overlay();
+            (st.persisted.clone(), st.our_endpoints.clone(), st.preferred_derp)
+        };
+        let (node_pub, disco_pub) = (self.node_key.public_bytes(), self.disco_key.public_bytes());
+        let _ = control.send_map_update(&state, &node_pub, &disco_pub, &endpoints, home_derp).await;
     }
 
     fn apply_netmap_snapshot(&self, snap: &NetMapSnapshot) -> bool {
@@ -901,31 +884,10 @@ impl TailnetNode {
         let mut st = self.lock_overlay();
         let prev_pref = st.preferred_derp;
         let prev_peers = peers_from_overlay(&st);
-        let mut state_changed = false;
-
-        if snap.self_user_id != 0 && st.self_user_id != snap.self_user_id {
+        if snap.self_user_id != 0 {
             st.self_user_id = snap.self_user_id;
         }
-        if let Some(v4) = snap.ipv4
-            && st.persisted.ipv4 != Some(v4)
-        {
-            st.persisted.ipv4 = Some(v4);
-            state_changed = true;
-        }
-        if let Some(v6) = snap.ipv6
-            && st.persisted.ipv6 != Some(v6)
-        {
-            st.persisted.ipv6 = Some(v6);
-            state_changed = true;
-        }
-        if !snap.login_name.is_empty() && st.persisted.login_name != snap.login_name {
-            st.persisted.login_name = snap.login_name.clone();
-            state_changed = true;
-        }
-        if !snap.domain.is_empty() && st.persisted.tailnet_name != snap.domain {
-            st.persisted.tailnet_name = snap.domain.clone();
-            state_changed = true;
-        }
+        let state_changed = st.persisted.absorb(snap);
         if !snap.derp_map.regions.is_empty() {
             st.derp_map = snap.derp_map.clone();
         }
@@ -1121,18 +1083,13 @@ impl TailnetNode {
             (disco_pub, endpoints, home_derp, st.our_endpoints.clone(), active_relay, alloc_round)
         };
 
-        let mut tx_id = [0u8; 12];
-        rand::rng().fill_bytes(&mut tx_id);
-        let ping_msg = ProbeMessage::Ping { tx_id, node_key: our_nk };
-        if let Ok(ping_pkt) = probe::seal(&self.disco_key, &disco_pub, &ping_msg) {
-            let ping_bytes = Bytes::from(ping_pkt);
+        if let Some(ping) = self.seal(&disco_pub, &self.ping()) {
             for ep in endpoints {
-                self.send_udp_nowait(ep, ping_bytes.clone());
+                self.send_udp_nowait(ep, ping.clone());
             }
         }
-        let call_msg = ProbeMessage::Call { endpoints: our_eps };
-        if let Ok(call_pkt) = probe::seal(&self.disco_key, &disco_pub, &call_msg) {
-            self.send_via_derp(home_derp, peer_node_key, Bytes::from(call_pkt));
+        if let Some(call) = self.seal(&disco_pub, &ProbeMessage::Call { endpoints: our_eps }) {
+            self.send_via_derp(home_derp, peer_node_key, call);
         }
         if let Some(relay) = active_relay {
             self.send_relayed_disco_ping(relay.addr, relay.vni, disco_pub);
@@ -1143,8 +1100,8 @@ impl TailnetNode {
                 generation,
             };
             for (relay_derp, relay_nk, relay_disco) in targets {
-                if let Ok(wire) = probe::seal(&self.disco_key, &relay_disco, &req) {
-                    self.send_via_derp(relay_derp, relay_nk, Bytes::from(wire));
+                if let Some(wire) = self.seal(&relay_disco, &req) {
+                    self.send_via_derp(relay_derp, relay_nk, wire);
                 }
             }
         }
@@ -1215,8 +1172,7 @@ impl TailnetNode {
             remote_key: peer_disco,
             challenge: [0u8; 32],
         });
-        if let Ok(inner) = probe::seal(&self.disco_key, &server_disco, &bind_msg) {
-            let wire = Bytes::from(wrap_geneve(true, GENEVE_PROTO_DISCO, vni, &inner));
+        if let Some(wire) = self.seal_relayed(true, vni, &server_disco, &bind_msg) {
             for addr in addr_ports {
                 self.send_udp_nowait(addr, wire.clone());
             }
@@ -1224,13 +1180,27 @@ impl TailnetNode {
     }
 
     fn send_relayed_disco_ping(&self, relay_addr: SocketAddr, vni: u32, peer_disco: [u8; 32]) {
-        let mut tx_id = [0u8; 12];
-        rand::rng().fill_bytes(&mut tx_id);
-        let ping = ProbeMessage::Ping { tx_id, node_key: self.node_key.public_bytes() };
-        if let Ok(inner) = probe::seal(&self.disco_key, &peer_disco, &ping) {
-            let wire = Bytes::from(wrap_geneve(false, GENEVE_PROTO_DISCO, vni, &inner));
+        if let Some(wire) = self.seal_relayed(false, vni, &peer_disco, &self.ping()) {
             self.send_udp_nowait(relay_addr, wire);
         }
+    }
+
+    /// A disco ping with a new transaction, carrying our node key.
+    fn ping(&self) -> ProbeMessage {
+        let mut tx_id = [0u8; 12];
+        rand::rng().fill_bytes(&mut tx_id);
+        ProbeMessage::Ping { tx_id, node_key: self.node_key.public_bytes() }
+    }
+
+    /// `msg` sealed for the peer whose disco key is `peer_disco`.
+    fn seal(&self, peer_disco: &[u8; 32], msg: &ProbeMessage) -> Option<Bytes> {
+        probe::seal(&self.disco_key, peer_disco, msg).ok().map(Bytes::from)
+    }
+
+    /// `seal`, framed in Geneve for the peer relay session `vni`: to the relay itself when `control`, else through it.
+    fn seal_relayed(&self, control: bool, vni: u32, peer_disco: &[u8; 32], msg: &ProbeMessage) -> Option<Bytes> {
+        let inner = probe::seal(&self.disco_key, peer_disco, msg).ok()?;
+        Some(Bytes::from(wrap_geneve(control, GENEVE_PROTO_DISCO, vni, &inner)))
     }
 
     fn send_udp_nowait(&self, dst: SocketAddr, bytes: Bytes) {
@@ -1401,8 +1371,7 @@ impl TailnetNode {
                         peer_nk
                     };
                     let answer = ProbeMessage::BindRelayAnswer(common.clone());
-                    if let Ok(inner) = probe::seal(&self.disco_key, &sender_disco, &answer) {
-                        let wire = Bytes::from(wrap_geneve(true, GENEVE_PROTO_DISCO, gp.vni, &inner));
+                    if let Some(wire) = self.seal_relayed(true, gp.vni, &sender_disco, &answer) {
                         self.send_udp_nowait(relay_addr, wire);
                     }
                     self.send_relayed_disco_ping(relay_addr, gp.vni, common.remote_key);
@@ -1435,17 +1404,11 @@ impl TailnetNode {
                     let Some(nk) = peer_nk else { return };
                     match msg {
                         ProbeMessage::Ping { tx_id, .. } => {
-                            {
-                                let mut st = self.lock_overlay();
-                                st.by_disco.insert(sender_disco, nk);
-                                if let Some(slot) = st.peers.get_mut(&nk) {
-                                    slot.info.disco_key = sender_disco;
-                                    slot.activate_relay(relay_addr, gp.vni);
-                                }
+                            if let Some(slot) = self.lock_overlay().learn_disco(sender_disco, nk) {
+                                slot.activate_relay(relay_addr, gp.vni);
                             }
                             let pong = ProbeMessage::Pong { tx_id, src: relay_addr };
-                            if let Ok(inner) = probe::seal(&self.disco_key, &sender_disco, &pong) {
-                                let wire = Bytes::from(wrap_geneve(false, GENEVE_PROTO_DISCO, gp.vni, &inner));
+                            if let Some(wire) = self.seal_relayed(false, gp.vni, &sender_disco, &pong) {
                                 self.send_udp_nowait(relay_addr, wire);
                             }
                         }
@@ -1489,23 +1452,16 @@ impl TailnetNode {
         match msg {
             ProbeMessage::Ping { tx_id, .. } => {
                 if let Some(remote_addr) = udp_src {
-                    {
-                        let mut st = self.lock_overlay();
-                        st.by_disco.insert(sender_disco, nk);
-                        if let Some(slot) = st.peers.get_mut(&nk) {
-                            slot.info.disco_key = sender_disco;
-                            slot.set_direct_addr(remote_addr);
-                        }
+                    if let Some(slot) = self.lock_overlay().learn_disco(sender_disco, nk) {
+                        slot.set_direct_addr(remote_addr);
                     }
-                    let pong = ProbeMessage::Pong { tx_id, src: remote_addr };
-                    if let Ok(wire) = probe::seal(&self.disco_key, &sender_disco, &pong) {
-                        self.send_udp_nowait(remote_addr, Bytes::from(wire));
+                    if let Some(wire) = self.seal(&sender_disco, &ProbeMessage::Pong { tx_id, src: remote_addr }) {
+                        self.send_udp_nowait(remote_addr, wire);
                     }
                 } else if let Some((region_id, _)) = derp_src {
-                    let zero_src = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
-                    let pong = ProbeMessage::Pong { tx_id, src: zero_src };
-                    if let Ok(wire) = probe::seal(&self.disco_key, &sender_disco, &pong) {
-                        self.send_via_derp(region_id, nk, Bytes::from(wire));
+                    let src = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+                    if let Some(wire) = self.seal(&sender_disco, &ProbeMessage::Pong { tx_id, src }) {
+                        self.send_via_derp(region_id, nk, wire);
                     }
                 }
             }
@@ -1529,21 +1485,15 @@ impl TailnetNode {
             ProbeMessage::Call { endpoints } => {
                 let targets = {
                     let mut st = self.lock_overlay();
-                    st.by_disco.insert(sender_disco, nk);
-                    let Some(slot) = st.peers.get_mut(&nk) else { return };
-                    slot.info.disco_key = sender_disco;
+                    let Some(slot) = st.learn_disco(sender_disco, nk) else { return };
                     for ep in endpoints.into_iter().rev() {
                         remember_endpoint(&mut slot.info.endpoints, ep, MAX_PEER_ENDPOINTS);
                     }
                     slot.info.endpoints.clone()
                 };
-                let mut tx_id = [0u8; 12];
-                rand::rng().fill_bytes(&mut tx_id);
-                let ping = ProbeMessage::Ping { tx_id, node_key: self.node_key.public_bytes() };
-                if let Ok(wire) = probe::seal(&self.disco_key, &sender_disco, &ping) {
-                    let wire_bytes = Bytes::from(wire);
+                if let Some(ping) = self.seal(&sender_disco, &self.ping()) {
                     for ep in targets {
-                        self.send_udp_nowait(ep, wire_bytes.clone());
+                        self.send_udp_nowait(ep, ping.clone());
                     }
                 }
             }
@@ -1560,9 +1510,8 @@ impl TailnetNode {
                     (slot.alloc_gen == generation).then_some((target_nk, slot.info.home_derp))
                 };
                 let Some((target_nk, target_derp)) = target else { return };
-                let call_via = ProbeMessage::CallVia(endpoint.clone());
-                if let Ok(wire) = probe::seal(&self.disco_key, &peer_disco, &call_via) {
-                    self.send_via_derp(target_derp, target_nk, Bytes::from(wire));
+                if let Some(wire) = self.seal(&peer_disco, &ProbeMessage::CallVia(endpoint.clone())) {
+                    self.send_via_derp(target_derp, target_nk, wire);
                 }
                 self.begin_relay_bind(target_nk, peer_disco, endpoint);
             }
@@ -1572,13 +1521,7 @@ impl TailnetNode {
                 }
                 let known = {
                     let mut st = self.lock_overlay();
-                    if let Some(slot) = st.peers.get_mut(&nk) {
-                        slot.info.disco_key = sender_disco;
-                        st.by_disco.insert(sender_disco, nk);
-                        true
-                    } else {
-                        false
-                    }
+                    st.peers.contains_key(&nk) && st.learn_disco(sender_disco, nk).is_some()
                 };
                 if known {
                     self.begin_relay_bind(nk, sender_disco, endpoint);
@@ -1705,11 +1648,7 @@ fn peers_from_overlay(st: &OverlayState) -> Vec<TailnetPeer> {
     let mut list: Vec<(bool, TailnetPeer)> = st
         .peers
         .values()
-        .filter(|slot| {
-            slot.info.online != Some(false)
-                && !slot.info.os.eq_ignore_ascii_case("ios")
-                && !slot.info.os.eq_ignore_ascii_case("android")
-        })
+        .filter(|slot| may_host(&slot.info))
         .filter_map(|slot| {
             let ip = slot.info.primary_ip()?.to_string();
             let raw = if !slot.info.hostname.is_empty() {
@@ -1726,6 +1665,11 @@ fn peers_from_overlay(st: &OverlayState) -> Vec<TailnetPeer> {
         (!pinnace, !peer.same_user, !peer.os.eq_ignore_ascii_case("macos"), peer.ip.clone())
     });
     list.into_iter().map(|(_, peer)| peer).collect()
+}
+
+/// Whether a peer could be a host: not known to be offline, and not a phone.
+fn may_host(info: &PeerInfo) -> bool {
+    info.online != Some(false) && !info.os.eq_ignore_ascii_case("ios") && !info.os.eq_ignore_ascii_case("android")
 }
 
 fn is_pinnace_peer(info: &PeerInfo) -> bool {
@@ -1822,46 +1766,11 @@ mod tests {
         assert!(list.contains(&lan), "a LAN endpoint outlives public mappings: {list:?}");
     }
 
-    fn synthetic_node(state_json: &str) -> Arc<TailnetNode> {
-        let persisted = TailnetState::from_json(state_json).unwrap();
-        let node_key = persisted.node_key().unwrap();
-        let disco_key = PrivateKey::generate();
-        let (status_tx, _) = watch::channel(TailnetStatus { connected: true, ..Default::default() });
-        let (derp_ev_tx, derp_ev_rx) = mpsc::channel(64);
-        let (closed, _) = watch::channel(false);
-
-        let overlay = OverlayState {
-            persisted,
-            self_user_id: 0,
-            preferred_derp: 900,
-            derp_map: DerpMap::default(),
-            our_endpoints: Vec::new(),
-            relay_candidates: Vec::new(),
-            peers: HashMap::new(),
-            by_disco: HashMap::new(),
-            by_ip: HashMap::new(),
-            derp_clients: HashMap::new(),
-            client_socket: None,
-            host_socket: None,
-        };
-
-        let node = Arc::new(TailnetNode {
-            node_key,
-            disco_key,
-            udp4: None,
-            udp6: None,
-            overlay: Mutex::new(overlay),
-            client_endpoint: Mutex::new(None),
-            derp_ev_tx,
-            map_update_notify: Notify::new(),
-            netmap_ready: Notify::new(),
-            status_tx,
-            tasks: Mutex::new(Vec::new()),
-            listener_task: Mutex::new(None),
-            closed,
-        });
-        let d_node = Arc::clone(&node);
-        node.lock_tasks().push(tokio::spawn(async move { d_node.run_dataplane_loop(derp_ev_rx).await }));
+    /// A node whose netmap has come, homed on DERP region 900, with its data plane and no control loop.
+    fn synthetic_node(state_json: &str, udp4: Option<Arc<UdpSocket>>) -> Arc<TailnetNode> {
+        let node = TailnetNode::new(TailnetState::from_json(state_json).unwrap(), udp4, None, Vec::new()).unwrap();
+        node.status_tx.send_modify(|status| status.connected = true);
+        node.lock_overlay().preferred_derp = 900;
         node
     }
 
@@ -1967,8 +1876,8 @@ mod tests {
         let mut phone_state = TailnetState::new(None, "iphone-client", "");
         phone_state.ipv4 = Some(Ipv4Addr::new(100, 64, 0, 20));
 
-        let mac_node = synthetic_node(&mac_state.to_json().unwrap());
-        let phone_node = synthetic_node(&phone_state.to_json().unwrap());
+        let mac_node = synthetic_node(&mac_state.to_json().unwrap(), None);
+        let phone_node = synthetic_node(&phone_state.to_json().unwrap(), None);
         attach_mock_derp_pair(&mac_node, &phone_node).await;
 
         let mut mac_snap = NetMapSnapshot {
@@ -2207,45 +2116,8 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         async fn synthetic_udp_node(state_json: &str) -> Arc<TailnetNode> {
-            let persisted = TailnetState::from_json(state_json).unwrap();
-            let node_key = persisted.node_key().unwrap();
-            let disco_key = PrivateKey::generate();
             let udp4 = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
-            let (status_tx, _) = watch::channel(TailnetStatus { connected: true, ..Default::default() });
-            let (derp_ev_tx, derp_ev_rx) = mpsc::channel(128);
-            let (closed, _) = watch::channel(false);
-            let overlay = OverlayState {
-                persisted,
-                self_user_id: 0,
-                preferred_derp: 900,
-                derp_map: DerpMap::default(),
-                our_endpoints: Vec::new(),
-                relay_candidates: Vec::new(),
-                peers: HashMap::new(),
-                by_disco: HashMap::new(),
-                by_ip: HashMap::new(),
-                derp_clients: HashMap::new(),
-                client_socket: None,
-                host_socket: None,
-            };
-            let node = Arc::new(TailnetNode {
-                node_key,
-                disco_key,
-                udp4: Some(udp4),
-                udp6: None,
-                overlay: Mutex::new(overlay),
-                client_endpoint: Mutex::new(None),
-                derp_ev_tx,
-                map_update_notify: Notify::new(),
-                netmap_ready: Notify::new(),
-                status_tx,
-                tasks: Mutex::new(Vec::new()),
-                listener_task: Mutex::new(None),
-                closed,
-            });
-            let d_node = Arc::clone(&node);
-            node.lock_tasks().push(tokio::spawn(async move { d_node.run_dataplane_loop(derp_ev_rx).await }));
-            node
+            synthetic_node(state_json, Some(udp4))
         }
 
         let mut mac_state = TailnetState::new(None, "mac-host", "");
