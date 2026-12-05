@@ -172,20 +172,15 @@ final class RemoteAccess {
         if relistRequested || listed.map({ ContinuousClock.now - $0 >= .seconds(3600) }) ?? true {
           relistRequested = false
           let relays = try await turnServers(for: account.turnKey)
-          let own = Mailbox.Host(key: deviceKey, name: LocalMac.name, addresses: LocalMac.addresses)
+          let own = AccountHost(key: deviceKey, name: LocalMac.name, addresses: LocalMac.addresses)
           try await account.mailbox.register(own, iceServers: [StunServers.entry] + relays, api: session.api())
           responder.setRelayServers(relays)
           listed = .now
         }
-        for signal in try await account.mailbox.takeSignals(for: deviceKey, api: session.api()) {
-          guard case .offer(let offer)? = signal.content else { continue }
-          let responder = self.responder
-          let deviceKey = self.deviceKey
-          let sender = signal.sender
-          Task {
-            await responder.respond(to: offer, from: sender, via: "cloudflare") { answer in
-              try await account.mailbox.send(.answer(answer), from: deviceKey, to: sender, api: session.api())
-            }
+        for envelope in try await account.mailbox.takeSignals(for: deviceKey, api: session.api()) {
+          guard case .offer(let offer) = envelope.body else { continue }
+          responder.answer(offer, from: envelope.sender, via: "cloudflare") { [deviceKey] answer in
+            try await account.mailbox.send(.answer(answer), from: deviceKey, to: envelope.sender, api: session.api())
           }
         }
         failure = nil

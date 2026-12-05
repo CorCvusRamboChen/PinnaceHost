@@ -60,16 +60,25 @@ nonisolated final class AfarResponder: Sendable {
     return ([StunServers.entry] + relays).merged()
   }
 
-  /// Gathers candidates (see `servers(for:)`), hands the agent to the QUIC listener, sends the answer over
-  /// `sendAnswer`, and waits for ICE to pick a pair. Later deliveries of the same `offer.attempt`, by any channel, are
-  /// ignored.
-  func respond(
+  /// Answers `offer` in a task of its own, so the channel goes on reading: gathers candidates (see `servers(for:)`),
+  /// hands the agent to the QUIC listener, sends the answer over `sendAnswer`, and waits for ICE to pick a pair. Later
+  /// deliveries of the same `offer.attempt`, by any channel, are ignored.
+  func answer(
+    _ offer: SignalBody.Ice,
+    from phone: String,
+    via channel: String,
+    sendAnswer: @escaping @Sendable (SignalBody.Ice) async throws -> Void
+  ) {
+    guard claimAttempt(offer.attempt) else { return }
+    Task { await respond(to: offer, from: phone, via: channel, sendAnswer: sendAnswer) }
+  }
+
+  private func respond(
     to offer: SignalBody.Ice,
     from phone: String,
     via channel: String,
     sendAnswer: (SignalBody.Ice) async throws -> Void
   ) async {
-    guard claimAttempt(offer.attempt) else { return }
     do {
       let agent = try await IceAgent.gather(servers: servers(for: offer).flatMap { server in
         server.urls.map { IceServer(url: $0, username: server.username ?? "", credential: server.credential ?? "") }

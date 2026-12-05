@@ -87,8 +87,8 @@ struct SignalBodyTests {
       {"type":"answer","attempt":"aa","ufrag":"wxyz","pwd":"0123456789abcdefghijkl","candidates":["c"],
        "nat":"independent","later":true}
       """
-    let signal = Signal(id: 1, sender: "mac", recipient: "phone", body: body)
-    #expect(signal.content == .answer(.init(attempt: "aa", ufrag: "wxyz", pwd: "0123456789abcdefghijkl", candidates: ["c"],
+    let signal = SignalRow(id: 1, sender: "mac", recipient: "phone", body: body)
+    #expect(signal.envelope?.body == .answer(.init(attempt: "aa", ufrag: "wxyz", pwd: "0123456789abcdefghijkl", candidates: ["c"],
       nat: .independent
     )))
   }
@@ -98,7 +98,7 @@ struct SignalBodyTests {
       [{"urls":["stun:stun.cloudflare.com:3478"]},
        {"urls":["turn:turn.cloudflare.com:3478?transport=udp"],"username":"u","credential":"c"}]
       """.utf8)
-    let servers = try JSONDecoder().decode([IceServers.Server].self, from: json)
+    let servers = try JSONDecoder().decode([IceServerEntry].self, from: json)
     #expect(servers.map(\.username) == [nil, "u"])
     #expect(servers.last?.credential == "c")
     let stun = try JSONSerialization.jsonObject(with: JSONEncoder().encode(servers[0])) as? [String: Any]
@@ -114,7 +114,7 @@ struct SignalBodyTests {
       #"{"type":"answer","attempt":"aa","ufrag":"wxyz","pwd":"p","candidates":[]}"#,
       #"{"type":"answer","attempt":"aa","ufrag":"wxyz","pwd":"p","candidates":[],"nat":"cone"}"#,
     ] {
-      #expect(Signal(id: 1, sender: "a", recipient: "b", body: body).content == nil)
+      #expect(SignalRow(id: 1, sender: "a", recipient: "b", body: body).envelope == nil)
     }
   }
 
@@ -169,7 +169,7 @@ struct CloudflareAPITests {
       """#.utf8)
     let results: [CloudflareAPI.QueryResult<Mailbox.HostRow>]? = try CloudflareAPI.result(of: reply)
     let hosts = (results ?? []).flatMap(\.results).compactMap(\.host)
-    #expect(hosts == [Mailbox.Host(key: "k1", name: "Studio", addresses: ["studio.local", "192.168.1.20", "10.0.0.2"])])
+    #expect(hosts == [AccountHost(key: "k1", name: "Studio", addresses: ["studio.local", "192.168.1.20", "10.0.0.2"])])
   }
 
   @Test func reportsErrors() {

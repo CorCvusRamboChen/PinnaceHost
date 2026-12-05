@@ -18,13 +18,14 @@ public struct Mailbox: Codable, Sendable {
 
   /// Takes the signals waiting for `recipient` out of the mailbox, oldest first, in one request: one statement
   /// deletes them, and with them any signal older than `SignalBody.lifetime`, which no one is coming for.
-  public func takeSignals(for recipient: String, api: CloudflareAPI) async throws -> [Signal] {
-    let rows: [Signal] = try await api.query(
+  /// A signal whose body can't be read is dropped, as the recipient ignores it (v1.md section 11).
+  public func takeSignals(for recipient: String, api: CloudflareAPI) async throws -> [SignalEnvelope] {
+    let rows: [SignalRow] = try await api.query(
       "DELETE FROM signal WHERE recipient = ?1 OR created < unixepoch() - \(SignalBody.lifetime) "
         + "RETURNING id, sender, recipient, body",
       [recipient], in: database, of: account
     )
-    return rows.filter { $0.recipient == recipient }.sorted { $0.id < $1.id }
+    return rows.filter { $0.recipient == recipient }.sorted { $0.id < $1.id }.compactMap(\.envelope)
   }
 
   /// Leaves `body` in the mailbox for `recipient`, both ends named by their device keys.
@@ -38,7 +39,7 @@ public struct Mailbox: Codable, Sendable {
   /// Lists `host` as a Mac phones can ask through the mailbox, with the STUN and TURN servers they may use to reach
   /// it, making the mailbox's tables first: a Mac does this each time it starts remote access, and every hour after,
   /// so its row follows its name and addresses and its TURN credentials stay fresh.
-  public func register(_ host: Host, iceServers: [IceServers.Server], api: CloudflareAPI) async throws {
+  public func register(_ host: AccountHost, iceServers: [IceServerEntry], api: CloudflareAPI) async throws {
     let insert = {
       let _: [NoRow] = try await api.query(
         "INSERT INTO host (key, name, addresses, iceServers) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key) DO UPDATE SET "
@@ -59,11 +60,11 @@ public struct Mailbox: Codable, Sendable {
   }
 
   /// The STUN and TURN servers the Mac known by `key` listed for reaching it; nil when it isn't listed.
-  public func iceServers(of key: String, api: CloudflareAPI) async throws -> [IceServers.Server]? {
+  public func iceServers(of key: String, api: CloudflareAPI) async throws -> [IceServerEntry]? {
     let rows: [IceServersRow] = try await api.query(
       "SELECT iceServers FROM host WHERE key = ?1", [key], in: database, of: account
     )
-    return try rows.first.map { try JSONDecoder().decode([IceServers.Server].self, from: Data($0.iceServers.utf8)) }
+    return try rows.first.map { try JSONDecoder().decode([IceServerEntry].self, from: Data($0.iceServers.utf8)) }
   }
 
   /// Takes the Mac known by `key` off the list.
@@ -72,7 +73,7 @@ public struct Mailbox: Codable, Sendable {
   }
 
   /// The Macs that can be asked through the mailbox, leaving out a row it can't read.
-  public func hosts(api: CloudflareAPI) async throws -> [Host] {
+  public func hosts(api: CloudflareAPI) async throws -> [AccountHost] {
     let rows: [HostRow] = try await api.query("SELECT key, name, addresses FROM host", in: database, of: account)
     return rows.compactMap(\.host)
   }
@@ -103,9 +104,6 @@ public struct Mailbox: Codable, Sendable {
   /// A statement's rows when it gives none that matter.
   struct NoRow: Decodable {}
 
-  /// Shared discovered-host model across CloudKit and Cloudflare D1.
-  public typealias Host = AccountHost
-
   /// A row as D1 gives it, with `addresses` still JSON text.
   struct HostRow: Decodable {
     let key: String
@@ -119,16 +117,16 @@ public struct Mailbox: Codable, Sendable {
   }
 }
 
-/// A message one device left in the mailbox for another, both named by their device keys.
-public struct Signal: Decodable, Sendable {
-  public let id: Int
-  public let sender: String
-  public let recipient: String
-  public let body: String
+/// A message one device left in the mailbox for another, as D1 gives it, both ends named by their device keys.
+struct SignalRow: Decodable {
+  let id: Int
+  let sender: String
+  let recipient: String
+  let body: String
 
-  /// What the body says, or nil when it can't be read, which the recipient ignores (v1.md section 11): not JSON, a
-  /// `type` it doesn't know, or a field missing or of the wrong kind.
-  public var content: SignalBody? {
-    try? JSONDecoder().decode(SignalBody.self, from: Data(body.utf8))
+  /// The signal, or nil when its body can't be read: not JSON, a `type` it doesn't know, or a field missing or of the
+  /// wrong kind.
+  var envelope: SignalEnvelope? {
+    (try? JSONDecoder().decode(SignalBody.self, from: Data(body.utf8))).map { SignalEnvelope(sender: sender, body: $0) }
   }
 }

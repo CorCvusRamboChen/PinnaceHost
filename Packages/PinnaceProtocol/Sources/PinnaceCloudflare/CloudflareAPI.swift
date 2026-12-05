@@ -167,9 +167,7 @@ public struct CloudflareAPI: Sendable {
 
 /// Short-lived TURN credentials, made with a TURN key's secret on Realtime's own API rather than Cloudflare's.
 public struct IceServers: Decodable, Sendable {
-  public typealias Server = IceServerEntry
-
-  public let iceServers: [Server]
+  public let iceServers: [IceServerEntry]
 
   /// Credentials lasting `ttl`, for `key`, whose secret is needed.
   public static func generate(key: String, secret: String, ttl: Duration) async throws -> IceServers {

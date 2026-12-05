@@ -82,13 +82,8 @@ final class CloudKitSignalChannel {
       failure = nil
       for envelope in signals {
         guard case .offer(let offer) = envelope.body else { continue }
-        let mailbox = self.mailbox
-        let deviceKey = self.deviceKey
-        let responder = self.responder
-        Task {
-          await responder.respond(to: offer, from: envelope.sender, via: "cloudkit") { answer in
-            try await mailbox.send(.answer(answer), from: deviceKey, to: envelope.sender)
-          }
+        responder.answer(offer, from: envelope.sender, via: "cloudkit") { [mailbox, deviceKey] answer in
+          try await mailbox.send(.answer(answer), from: deviceKey, to: envelope.sender)
         }
       }
     } catch where error.isCloudKitCancellation {
