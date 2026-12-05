@@ -391,28 +391,6 @@ pub fn local_lan_endpoints(local_port: u16) -> Vec<SocketAddr> {
     out
 }
 
-/// Builds a STUN Binding Request to discover our UDP socket's reflexive address on a DERP STUN port.
-pub fn build_stun_request() -> Option<Vec<u8>> {
-    use stun::agent::TransactionId;
-    use stun::message::{BINDING_REQUEST, Message};
-    let mut msg = Message::new();
-    msg.build(&[Box::new(BINDING_REQUEST), Box::new(TransactionId::new())]).ok()?;
-    Some(msg.raw)
-}
-
-pub fn parse_stun_reply(pkt: &[u8]) -> Option<SocketAddr> {
-    use stun::message::{Getter, Message};
-    use stun::xoraddr::XorMappedAddress;
-    if pkt.len() < 20 || pkt[4..8] != [0x21, 0x12, 0xa4, 0x42] {
-        return None;
-    }
-    let mut msg = Message::new();
-    msg.unmarshal_binary(pkt).ok()?;
-    let mut xor = XorMappedAddress::default();
-    xor.get_from(&msg).ok()?;
-    Some(SocketAddr::new(xor.ip, xor.port))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

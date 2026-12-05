@@ -17,7 +17,7 @@ use bytes::Bytes;
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, EndpointConfig, UdpPoller};
 use stun::agent::TransactionId;
-use stun::message::{BINDING_REQUEST, Getter, Message};
+use stun::message::{BINDING_REQUEST, Getter, Message, is_message};
 use stun::xoraddr::XorMappedAddress;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
@@ -392,7 +392,8 @@ async fn map_ports(addresses: &[SocketAddr]) -> Result<(Option<UdpSocket>, Vec<S
         return Ok((None, Vec::new()));
     }
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
-    let requests = addresses.iter().map(|_| binding_request()).collect::<Result<Vec<_>, _>>()?;
+    let requests =
+        addresses.iter().map(|_| binding_request()).collect::<Result<Vec<_>, _>>().map_err(webrtc_ice::Error::from)?;
     let mut mapped: Vec<Option<SocketAddr>> = vec![None; addresses.len()];
     let enough = 2.min(addresses.len());
     let start = Instant::now();
@@ -418,12 +419,9 @@ async fn map_ports(addresses: &[SocketAddr]) -> Result<(Option<UdpSocket>, Vec<S
             () = tokio::time::sleep_until(next) => continue,
         };
         let Ok((length, _)) = received else { break };
-        let mut reply = Message::new();
-        let Ok(()) = reply.unmarshal_binary(&buffer[..length]) else { continue };
-        let Some(index) = requests.iter().position(|(id, _)| *id == reply.transaction_id) else { continue };
-        let mut xor = XorMappedAddress::default();
-        let Ok(()) = xor.get_from(&reply) else { continue };
-        mapped[index] = Some(SocketAddr::new(xor.ip, xor.port));
+        let Some((id, address)) = binding_response(&buffer[..length]) else { continue };
+        let Some(index) = requests.iter().position(|(request, _)| *request == id) else { continue };
+        mapped[index] = Some(address);
         first_answer.get_or_insert_with(Instant::now);
     }
     let found: Vec<SocketAddr> = mapped.into_iter().flatten().collect();
@@ -431,10 +429,24 @@ async fn map_ports(addresses: &[SocketAddr]) -> Result<(Option<UdpSocket>, Vec<S
     Ok((socket, found))
 }
 
-fn binding_request() -> Result<(TransactionId, Vec<u8>), Error> {
+/// A STUN binding request, with its transaction.
+pub(crate) fn binding_request() -> Result<(TransactionId, Vec<u8>), stun::Error> {
     let mut message = Message::new();
-    message.build(&[Box::new(BINDING_REQUEST), Box::new(TransactionId::new())]).map_err(webrtc_ice::Error::from)?;
+    message.build(&[Box::new(BINDING_REQUEST), Box::new(TransactionId::new())])?;
     Ok((message.transaction_id, message.raw))
+}
+
+/// The transaction of a STUN response and the mapping it saw; `None` for anything else, which a packet without STUN's
+/// magic cookie is found to be without decoding it.
+pub(crate) fn binding_response(packet: &[u8]) -> Option<(TransactionId, SocketAddr)> {
+    if !is_message(packet) {
+        return None;
+    }
+    let mut reply = Message::new();
+    reply.unmarshal_binary(packet).ok()?;
+    let mut xor = XorMappedAddress::default();
+    xor.get_from(&reply).ok()?;
+    Some((reply.transaction_id, SocketAddr::new(xor.ip, xor.port)))
 }
 
 /// Independent when every answer saw the same mapping, dependent when they differ; unknown with fewer than two answers.

@@ -31,7 +31,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::identity::Identity;
 use crate::tls::{self, AcceptedKeys};
-use crate::transport::{self, Answerer, Connection, PORT, PathKind};
+use crate::transport::{self, Answerer, Connection, PORT, PathKind, binding_request, binding_response};
 
 use control::{ControlSession, NetMapSnapshot, PeerInfo, RELAY_CAPABLE_VERSION};
 use derp::{DerpEvent, DerpHandle, DerpMap};
@@ -39,9 +39,8 @@ use ip_udp::{DecodedIpPacket, decode_ip_packet, udp_packet_len, write_udp_packet
 pub use keys::generate_machine_key;
 use keys::{PrivateKey, TailnetState};
 use probe::{
-    GENEVE_PROTO_DISCO, GENEVE_PROTO_WG, GenevePacket, ProbeMessage, RelayBindCommon, RelayEndpoint,
-    build_stun_request, decode_geneve, encode_geneve_header, local_lan_endpoints, parse_stun_reply,
-    source_probe_key, wrap_geneve,
+    GENEVE_PROTO_DISCO, GENEVE_PROTO_WG, GenevePacket, ProbeMessage, RelayBindCommon, RelayEndpoint, decode_geneve,
+    encode_geneve_header, local_lan_endpoints, source_probe_key, wrap_geneve,
 };
 use wireguard::{WgInputOutcome, WgPeerSession, initiation_sender_key, receiver_index_of_packet};
 
@@ -1023,7 +1022,7 @@ impl TailnetNode {
                 })
                 .collect()
         };
-        let Some(req) = build_stun_request() else { return };
+        let Ok((_, req)) = binding_request() else { return };
         let Some(udp4) = self.udp4.as_ref().map(Arc::clone) else { return };
         tokio::spawn(async move {
             for (ipv4, host, port) in regions {
@@ -1364,7 +1363,7 @@ impl TailnetNode {
         derp_src: Option<(u16, [u8; 32])>,
     ) {
         if let Some(src_addr) = udp_src {
-            if let Some(mapped) = parse_stun_reply(pkt) {
+            if let Some((_, mapped)) = binding_response(pkt) {
                 let added = remember_endpoint(&mut self.lock_overlay().our_endpoints, mapped, MAX_OWN_ENDPOINTS);
                 if added {
                     self.map_update_notify.notify_one();

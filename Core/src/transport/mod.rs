@@ -24,6 +24,7 @@ use crate::wire::{
 };
 
 pub use ice::{IceAgent, IceServer, Mapping, connect_cached};
+pub(crate) use ice::{binding_request, binding_response};
 pub use quic::connect_quic;
 pub use stream::{accept_stream, connect_stream, connect_tcp};
 
