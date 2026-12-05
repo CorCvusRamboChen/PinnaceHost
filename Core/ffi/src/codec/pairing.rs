@@ -42,8 +42,8 @@ pub fn pairing_code(secret: Vec<u8>, index: u64) -> String {
 
 /// Bit `round` of `code`, lowest first; absent for anything but six ASCII digits, or a round past the last.
 #[uniffi::export]
-pub fn passkey_bit(round: i64, code: String) -> Option<u8> {
-    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) || !(0..i64::from(ROUNDS)).contains(&round) {
+pub fn passkey_bit(round: u8, code: String) -> Option<u8> {
+    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) || round >= ROUNDS {
         return None;
     }
     let value: u32 = code.parse().ok()?;
@@ -132,7 +132,6 @@ mod tests {
         assert_eq!(passkey_bit(2, code()), Some(1));
         assert_eq!(passkey_bit(19, "999999".into()), Some(1));
         assert_eq!(passkey_bit(20, code()), None);
-        assert_eq!(passkey_bit(-1, code()), None);
         assert_eq!(passkey_bit(0, "12345".into()), None);
         assert_eq!(passkey_bit(0, "12345a".into()), None);
         assert_eq!(passkey_bit(0, "+12345".into()), None);

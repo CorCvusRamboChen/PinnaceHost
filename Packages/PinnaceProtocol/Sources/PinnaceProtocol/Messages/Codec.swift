@@ -5,7 +5,7 @@ import Foundation
 
 extension ControlRequest {
   /// The CBOR a control frame carries. The core frames it, deflating it when big.
-  public func encoded() throws -> Data { try encodeRequest(request: self) }
+  public func encoded() -> Data { encodeRequest(request: self) }
 
   /// Decodes a client's control message, refusing a message or field `Host/Protocol/v1.md` doesn't have.
   public static func decode(_ payload: Data) throws(WireError) -> ControlRequest {
@@ -16,7 +16,7 @@ extension ControlRequest {
 
 extension ControlResponse {
   /// The CBOR a control frame carries. The core frames it, deflating it when big.
-  public func encoded() throws -> Data { try encodeResponse(response: self) }
+  public func encoded() -> Data { encodeResponse(response: self) }
 
   /// Decodes a host's control message, refusing a message or field `Host/Protocol/v1.md` doesn't have.
   public static func decode(_ payload: Data) throws(WireError) -> ControlResponse {

@@ -19,14 +19,7 @@ pub struct Integer(pub i64);
 
 uniffi::custom_type!(Integer, i64, { lower: |value| value.0, try_lift: |value| Ok(Integer(value)) });
 
-impl From<i64> for Integer {
-    fn from(value: i64) -> Self {
-        Integer(value)
-    }
-}
-
-/// A rectangle on the wire: x, y, width and height as fields 0 to 3. CGRect's own Codable writes its origin and size
-/// instead, so the models that carry rectangles encode through this.
+/// A rectangle on the wire: x, y, width and height as fields 0 to 3.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(deny_unknown_fields)]
 pub struct WireRect {
@@ -1155,6 +1148,13 @@ mod tests {
         assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA1, 0x00, 0x19, 0x04, 0x9C]).is_err());
         assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0xF9, 0x3C, 0x00, 0x01, 0x19, 0x09, 0xFC]).is_err());
         assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0xF6, 0x01, 0x19, 0x09, 0xFC]).is_err());
+        // An array doesn't stand in for a map of fields, nor a byte string for text.
+        assert!(ControlRequest::decode(&[0xA1, 0x07, 0x80]).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0x82, 0x19, 0x04, 0x9C, 0x19, 0x09, 0xFC]).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA1, 0x00, 0x41, 0x61]).is_err());
+        // A case's one unnamed field is keyed 0, and alone.
+        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA1, 0x01, 0x61, 0x61]).is_err());
+        assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA2, 0x00, 0x61, 0x61, 0x01, 0x61, 0x61]).is_err());
     }
 
 }

@@ -1,6 +1,8 @@
 //! The binary payloads: input events (section 8), attachments (section 8), video packets (section 7) and receiver
 //! reports (section 5.3). Each has one encoding, and decoding refuses anything else.
 
+use pinnace_core::wire::REPORT_LEN;
+
 /// Where a scroll falls in a trackpad-style gesture. Apps scroll smoothly and rubber-band only with phased events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 #[repr(u8)]
@@ -228,9 +230,6 @@ impl VideoPacket {
         })
     }
 }
-
-/// How long a receiver report is.
-pub const REPORT_LEN: usize = 24;
 
 /// How video arrived over one reporting interval, client to host once the session is ready:
 /// `[bytes: u64][milliseconds: u32][queue_delay: u32][capacity: u64]`, big-endian. Telemetry rather than a request, so

@@ -98,7 +98,7 @@ private let studio: [UInt8] = [0x66, 0x53, 0x74, 0x75, 0x64, 0x69, 0x6F]
   }
 
   func encoded(_ scale: Double) throws -> Data {
-    try ControlResponse.quality(StreamQuality(
+    ControlResponse.quality(StreamQuality(
       bitrate: 1, fps: 2, fullChroma: true, scale: scale, hdr: false, size: DisplaySize(width: 3, height: 4)
     )).encoded()
   }

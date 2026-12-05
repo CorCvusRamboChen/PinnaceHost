@@ -634,9 +634,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
   /// A refusal that closes the connection starts `closingSince`: the core may drop frames it hasn't written when it is
   /// closed, so the connection is left open for the phone to take the refusal, or until `Relay.closingTimeout`.
   private func sendControl(_ response: ControlResponse, closesAfter: Bool = false) {
-    guard let payload = try? response.encoded() else { return }
     if closesAfter, closingSince == nil { closingSince = .now }
-    enqueue(Frame(channel: .control, payload: payload), kind: .control)
+    enqueue(Frame(channel: .control, payload: response.encoded()), kind: .control)
   }
 
   /// Blobs ride the control lane, so a picture never waits behind the video backlog.

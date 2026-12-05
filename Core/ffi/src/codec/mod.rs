@@ -12,24 +12,11 @@ pub use messages::*;
 pub use pairing::*;
 pub use payloads::*;
 
-/// A message a sender built that the profile can't hold. The derives make none, so this would be a bug.
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)]
-pub enum CodecError {
-    #[error("unencodable: {0}")]
-    Unencodable(String),
-}
-
-impl From<cbor::Error> for CodecError {
-    fn from(error: cbor::Error) -> Self {
-        CodecError::Unencodable(error.to_string())
-    }
-}
-
-/// The CBOR of a control frame from the client. The core frames it, deflating it when big.
+/// The CBOR of a control frame from the client. The core frames it, deflating it when big. Every message the types
+/// can hold has an encoding: the profile leaves out only what they don't derive.
 #[uniffi::export]
-pub fn encode_request(request: ControlRequest) -> Result<Vec<u8>, CodecError> {
-    Ok(cbor::to_vec(&request)?)
+pub fn encode_request(request: ControlRequest) -> Vec<u8> {
+    cbor::to_vec(&request).expect("a message the profile holds")
 }
 
 /// A client's control message, or `None` for one the spec doesn't have, or with a field it doesn't.
@@ -39,8 +26,8 @@ pub fn decode_request(payload: Vec<u8>) -> Option<ControlRequest> {
 }
 
 #[uniffi::export]
-pub fn encode_response(response: ControlResponse) -> Result<Vec<u8>, CodecError> {
-    Ok(cbor::to_vec(&response)?)
+pub fn encode_response(response: ControlResponse) -> Vec<u8> {
+    cbor::to_vec(&response).expect("a message the profile holds")
 }
 
 #[uniffi::export]

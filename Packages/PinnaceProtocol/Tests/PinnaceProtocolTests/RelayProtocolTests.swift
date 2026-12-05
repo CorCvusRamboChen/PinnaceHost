@@ -100,30 +100,30 @@ import Testing
 }
 
 @Test func controlWireShapesFollowTheSpec() throws {
-  #expect(try cbor(ControlRequest.takeControl) == [0xA1, 0x07, 0xA0])
-  #expect(try cbor(ControlResponse.screenUnlocked) == [0xA1, 0x18, 0x1D, 0xA0])
-  #expect(try cbor(ControlResponse.controller(controller: .nobody, showsWindow: false))
+  #expect(cbor(ControlRequest.takeControl) == [0xA1, 0x07, 0xA0])
+  #expect(cbor(ControlResponse.screenUnlocked) == [0xA1, 0x18, 0x1D, 0xA0])
+  #expect(cbor(ControlResponse.controller(controller: .nobody, showsWindow: false))
     == [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x02, 0xA0, 0x01, 0xF4])
-  #expect(try cbor(ControlResponse.controller(controller: .other(name: "iPad"), showsWindow: true))
+  #expect(cbor(ControlResponse.controller(controller: .other(name: "iPad"), showsWindow: true))
     == [0xA1, 0x0A, 0xA2, 0x00, 0xA1, 0x01, 0xA1, 0x00, 0x64, 0x69, 0x50, 0x61, 0x64, 0x01, 0xF5])
-  #expect(try cbor(ControlResponse.textInputFocus(state: nil)) == [0xA1, 0x18, 0x1A, 0xA0])
-  #expect(try cbor(ControlResponse.captureWanted(camera: nil)) == [0xA1, 0x18, 0x1F, 0xA0])
-  #expect(try cbor(ControlResponse.requestCameraKeyframe) == [0xA1, 0x18, 0x20, 0xA0])
-  #expect(try cbor(ControlRequest.captureFailed(reason: .thermal)) == [0xA1, 0x18, 0x19, 0xA1, 0x00, 0x03])
-  #expect(try cbor(ControlRequest.pressDockMenuItem(path: "/", item: [1]))
+  #expect(cbor(ControlResponse.textInputFocus(state: nil)) == [0xA1, 0x18, 0x1A, 0xA0])
+  #expect(cbor(ControlResponse.captureWanted(camera: nil)) == [0xA1, 0x18, 0x1F, 0xA0])
+  #expect(cbor(ControlResponse.requestCameraKeyframe) == [0xA1, 0x18, 0x20, 0xA0])
+  #expect(cbor(ControlRequest.captureFailed(reason: .thermal)) == [0xA1, 0x18, 0x19, 0xA1, 0x00, 0x03])
+  #expect(cbor(ControlRequest.pressDockMenuItem(path: "/", item: [1]))
     == [0xA1, 0x18, 0x1B, 0xA2, 0x00, 0x61, 0x2F, 0x01, 0x81, 0x01])
-  #expect(try cbor(ControlResponse.dockMenu(path: "/", items: [])) == [0xA1, 0x18, 0x21, 0xA2, 0x00, 0x61, 0x2F, 0x01, 0x80])
-  #expect(try cbor(ControlRequest.resizeDisplay(DisplaySize(width: 1180, height: 2556)))
+  #expect(cbor(ControlResponse.dockMenu(path: "/", items: [])) == [0xA1, 0x18, 0x21, 0xA2, 0x00, 0x61, 0x2F, 0x01, 0x80])
+  #expect(cbor(ControlRequest.resizeDisplay(DisplaySize(width: 1180, height: 2556)))
     == [0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x00, 0x19, 0x04, 0x9C, 0x01, 0x19, 0x09, 0xFC])
-  #expect(try cbor(ControlRequest.passkeyCommit(round: 1, commitment: Data([0xFB, 0xFF])))
+  #expect(cbor(ControlRequest.passkeyCommit(round: 1, commitment: Data([0xFB, 0xFF])))
     == [0xA1, 0x01, 0xA2, 0x00, 0x01, 0x01, 0x42, 0xFB, 0xFF])
 
   let capabilities = HostInfo(computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil, locked: nil)
-  #expect(try cbor(ControlResponse.hello(host: capabilities))
+  #expect(cbor(ControlResponse.hello(host: capabilities))
     == [0xA1, 0x00, 0xA1, 0x00, 0xA3, 0x00, 0x66, 0x53, 0x74, 0x75, 0x64, 0x69, 0x6F, 0x01, 0x00, 0x02, 0x82, 0x00, 0x01])
 
   // Floats are single precision when that is exact, double otherwise.
-  #expect(try cbor(ControlResponse.textInputMoved(state: TextInputState(
+  #expect(cbor(ControlResponse.textInputMoved(state: TextInputState(
     frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.1), caret: nil
   ))) == [
     0xA1, 0x18, 0x1B, 0xA1, 0x00, 0xA1, 0x00, 0xA4,
@@ -138,7 +138,7 @@ import Testing
     display: DisplaySize(width: 1, height: 2), maxBitrate: 3, fullChroma: false,
     hdr: false, maxFps: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
   )
-  #expect(try cbor(ControlRequest.beginSession(options: options, role: .control)) == [
+  #expect(cbor(ControlRequest.beginSession(options: options, role: .control)) == [
     0xA1, 0x06, 0xA2, 0x00,
     0xA8, 0x00, 0xA2, 0x00, 0x01, 0x01, 0x02, 0x01, 0x03, 0x02, 0xF4, 0x03, 0xF4, 0x05, 0xF4,
     0x06, 0x81, 0x01, 0x07, 0x81, 0x01, 0x08, 0xF4,
@@ -146,8 +146,8 @@ import Testing
   ])
 }
 
-private func cbor(_ request: ControlRequest) throws -> [UInt8] { Array(try request.encoded()) }
-private func cbor(_ response: ControlResponse) throws -> [UInt8] { Array(try response.encoded()) }
+private func cbor(_ request: ControlRequest) -> [UInt8] { Array(request.encoded()) }
+private func cbor(_ response: ControlResponse) -> [UInt8] { Array(response.encoded()) }
 
 @Test func inputEventsRoundTripAndHaveTheirBytes() throws {
   let events: [InputEvent] = [

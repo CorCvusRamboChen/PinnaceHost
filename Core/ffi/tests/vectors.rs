@@ -46,13 +46,13 @@ fn messages_decode_and_encode_to_their_bytes() {
                 seen.0 += 1;
                 let request = decode_request(cbor.clone())
                     .unwrap_or_else(|| panic!("vectors: request {} does not decode", text(entry, "cbor")));
-                encode_request(request).unwrap()
+                encode_request(request)
             }
             "response" => {
                 seen.1 += 1;
                 let response = decode_response(cbor.clone())
                     .unwrap_or_else(|| panic!("vectors: response {} does not decode", text(entry, "cbor")));
-                encode_response(response).unwrap()
+                encode_response(response)
             }
             other => panic!("vectors: unknown direction `{other}`"),
         };

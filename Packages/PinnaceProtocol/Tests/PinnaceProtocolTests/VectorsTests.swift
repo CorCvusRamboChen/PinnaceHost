@@ -25,7 +25,7 @@ private let vectorsFile = URL(filePath: #filePath)
 @Test func vectorsDecodeAndEncodeAgainInSwift() throws {
   let stored = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: vectorsFile))
   #expect(stored.version == 1)
-  #expect(hex(preamble) == stored.preamble)
+  #expect(hex(magic) == stored.preamble)
 
   // The core frames, deflates and checks them; here only the header is read back, to check each payload.
   for frame in stored.frames {
@@ -159,7 +159,7 @@ private struct Vectors: Codable, Equatable {
     let delta = VideoPacket(keyframe: false, sequence: 0x0A0B_0C0E, sentAt: 42, nalUnits: nalUnit(Data([0x02, 0x01, 0xD0])))
 
     let frames: [(RelayChannel, Data)] = [
-      (.control, try ControlResponse.hello(host: HostInfo(
+      (.control, ControlResponse.hello(host: HostInfo(
         computerName: "Studio", platform: .macos, features: [.launcher, .menuBar], controller: nil,
         locked: MacUser(name: "Ann", picture: nil, computerName: "Studio")
       )).encoded()),
@@ -259,9 +259,9 @@ private struct Vectors: Codable, Equatable {
       ),
       .surfaceActionFailed(message: "Unavailable"),
     ]
-    let messages = try requests.map { Message(direction: "request", cbor: hex(try $0.encoded())) }
-      + responses.map { Message(direction: "response", cbor: hex(try $0.encoded())) }
-    let launcher = try ControlResponse.launcher(contents: LauncherContents(
+    let messages = requests.map { Message(direction: "request", cbor: hex($0.encoded())) }
+      + responses.map { Message(direction: "response", cbor: hex($0.encoded())) }
+    let launcher = ControlResponse.launcher(contents: LauncherContents(
       windows: [],
       dock: [],
       apps: ["Calendar", "Mail", "Maps", "Music", "Notes", "Photos", "Reminders", "Safari"].map {
@@ -296,7 +296,7 @@ private struct Vectors: Codable, Equatable {
 
     return Vectors(
       version: 1,
-      preamble: hex(preamble),
+      preamble: hex(magic),
       frames: frames.map { Frame(channel: String(describing: $0.0), frame: hex(framed($0.0, $0.1))) },
       messages: messages,
       deflated: [Deflated(frame: hex(deflatedControl(launcher)), payload: hex(launcher))],
@@ -313,7 +313,7 @@ private struct Vectors: Codable, Equatable {
   }
 }
 
-private let preamble = Data([0x42, 0x4E, 1, 0])
+private let magic = Data([0x42, 0x4E, 1, 0])
 
 /// `[channel][length: u32 BE][payload]`, as the core frames it.
 private func framed(_ channel: RelayChannel, _ payload: Data) -> Data {

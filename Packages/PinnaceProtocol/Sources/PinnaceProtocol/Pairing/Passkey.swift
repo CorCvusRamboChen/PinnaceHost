@@ -21,7 +21,7 @@ public enum Passkey {
 
   /// Bit `round` of `code`, lowest first; nil for anything but six digits.
   public static func bit(_ round: Int, of code: String) -> UInt8? {
-    passkeyBit(round: Int64(round), code: code)
+    passkeyBit(round: UInt8(round), code: code)
   }
 
   /// One end's commitment to its bit for `round`, with `ownKey` and `peerKey` as that end sees them.
@@ -36,9 +36,8 @@ public enum Passkey {
   public static func opens(
     _ commitment: Data, by role: PasskeyRole, ownKey: String, peerKey: String, round: Int, nonce: Data, bit: UInt8
   ) -> Bool {
-    guard let round = UInt8(exactly: round) else { return false }
-    return passkeyOpens(
-      commitment: commitment, by: role, ownKey: ownKey, peerKey: peerKey, round: round, nonce: nonce, bit: bit
+    passkeyOpens(
+      commitment: commitment, by: role, ownKey: ownKey, peerKey: peerKey, round: UInt8(round), nonce: nonce, bit: bit
     )
   }
 }

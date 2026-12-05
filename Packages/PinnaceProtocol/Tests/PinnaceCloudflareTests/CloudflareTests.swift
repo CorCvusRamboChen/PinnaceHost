@@ -156,7 +156,7 @@ struct CloudflareAPITests {
         {"success":true,"meta":{"changes":1},"results":[{"id":7,"sender":"a","recipient":"b","body":"hi"}]}
       ]}
       """.utf8)
-    let results: [CloudflareAPI.QueryResult<Signal>]? = try CloudflareAPI.result(of: reply)
+    let results: [CloudflareAPI.QueryResult<SignalRow>]? = try CloudflareAPI.result(of: reply)
     #expect(results?.flatMap(\.results).map(\.body) == ["hi"])
   }
 

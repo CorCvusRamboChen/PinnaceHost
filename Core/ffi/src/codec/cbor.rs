@@ -318,7 +318,7 @@ impl Serializer for ValueSerializer {
     type SerializeSeq = Items;
     type SerializeTuple = Impossible<Value, Error>;
     type SerializeTupleStruct = Impossible<Value, Error>;
-    type SerializeTupleVariant = Fields;
+    type SerializeTupleVariant = Impossible<Value, Error>;
     type SerializeMap = Impossible<Value, Error>;
     type SerializeStruct = Fields;
     type SerializeStructVariant = Fields;
@@ -431,15 +431,14 @@ impl Serializer for ValueSerializer {
         Err(Error::new("tuple structs are not part of the profile"))
     }
 
-    /// A case with unnamed fields, numbered as named ones are.
     fn serialize_tuple_variant(
         self,
         _name: &'static str,
-        index: u32,
+        _index: u32,
         _variant: &'static str,
-        length: usize,
-    ) -> Result<Fields, Error> {
-        Ok(Fields { case: Some(u64::from(index)), entries: Vec::with_capacity(length), next: 0 })
+        _length: usize,
+    ) -> Result<Impossible<Value, Error>, Error> {
+        Err(Error::new("a case has one unnamed field or named ones"))
     }
 
     fn serialize_map(self, _length: Option<usize>) -> Result<Impossible<Value, Error>, Error> {
@@ -515,19 +514,6 @@ impl ser::SerializeStruct for Fields {
     }
 }
 
-impl ser::SerializeTupleVariant for Fields {
-    type Ok = Value;
-    type Error = Error;
-
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
-        ser::SerializeStruct::serialize_field(self, "", value)
-    }
-
-    fn end(self) -> Result<Value, Error> {
-        Ok(self.finish())
-    }
-}
-
 impl ser::SerializeStructVariant for Fields {
     type Ok = Value;
     type Error = Error;
@@ -588,10 +574,24 @@ impl<'de> Deserializer<'de> for Value {
         }
     }
 
-    fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+    /// Text is a text string: serde's own `String` would also take a byte string.
+    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self {
-            Value::Float(value) if value.is_nan() || f64::from(value as f32) == value => visitor.visit_f32(value as f32),
-            _ => Err(Error::new("a single-precision float is written as one")),
+            Value::Text(text) => visitor.visit_string(text),
+            _ => Err(Error::new("text is a text string")),
+        }
+    }
+
+    /// A struct is a map of its fields: the derives would also read an array of them.
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Error> {
+        match self {
+            Value::Map(_) => self.deserialize_any(visitor),
+            _ => Err(Error::new("a struct is a map of its fields")),
         }
     }
 
@@ -618,8 +618,8 @@ impl<'de> Deserializer<'de> for Value {
     }
 
     serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 char str string bytes byte_buf
-        unit unit_struct seq tuple tuple_struct map struct identifier ignored_any
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 char str bytes byte_buf
+        unit unit_struct seq tuple tuple_struct map identifier ignored_any
     }
 }
 
@@ -639,19 +639,6 @@ impl<'de> EnumAccess<'de> for Case {
 
 struct Body(Option<Value>);
 
-impl Body {
-    /// The values of a case's unnamed fields, which are keyed 0 up to `length`, none left out.
-    fn unnamed(self, length: usize) -> Result<Vec<Value>, Error> {
-        let Some(Value::Map(entries)) = self.0 else {
-            return Err(Error::new("a case with fields needs a body"));
-        };
-        if entries.len() != length || entries.iter().enumerate().any(|(index, (key, _))| *key != index as u64) {
-            return Err(Error::new("a case's unnamed fields are keyed from 0, none left out"));
-        }
-        Ok(entries.into_iter().map(|(_, value)| value).collect())
-    }
-}
-
 impl<'de> VariantAccess<'de> for Body {
     type Error = Error;
 
@@ -662,14 +649,19 @@ impl<'de> VariantAccess<'de> for Body {
         }
     }
 
+    /// A case's one unnamed field is keyed 0, as a named one would be.
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, Error> {
-        let value = self.unnamed(1)?.pop().expect("one field");
-        seed.deserialize(value)
+        match self.0.map(|body| match body {
+            Value::Map(entries) => <[(u64, Value); 1]>::try_from(entries).ok(),
+            _ => None,
+        }) {
+            Some(Some([(0, value)])) => seed.deserialize(value),
+            _ => Err(Error::new("a case's unnamed field is keyed 0")),
+        }
     }
 
-    fn tuple_variant<V: Visitor<'de>>(self, length: usize, visitor: V) -> Result<V::Value, Error> {
-        let values = self.unnamed(length)?;
-        visitor.visit_seq(SeqDeserializer::new(values.into_iter()))
+    fn tuple_variant<V: Visitor<'de>>(self, _length: usize, _visitor: V) -> Result<V::Value, Error> {
+        Err(Error::new("a case has one unnamed field or named ones"))
     }
 
     fn struct_variant<V: Visitor<'de>>(self, fields: &'static [&'static str], visitor: V) -> Result<V::Value, Error> {
@@ -705,13 +697,11 @@ mod tests {
     fn floats_have_one_form() {
         assert_eq!(from_slice::<f64>(&[0xFA, 0x3F, 0xC0, 0x00, 0x00]).unwrap(), 1.5);
         assert_eq!(from_slice::<f64>(&[0xFB, 0x3F, 0xB9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9A]).unwrap(), 0.1);
-        assert_eq!(from_slice::<f32>(&[0xFA, 0x3F, 0xC0, 0x00, 0x00]).unwrap(), 1.5);
         assert_eq!(from_slice::<i64>(&[0x20]).unwrap(), -1);
-        // An integer, a half, a double that a single holds, and a double where a single goes.
+        // An integer, a half, and a double that a single holds.
         assert!(from_slice::<f64>(&[0x01]).is_err());
         assert!(from_slice::<f64>(&[0xF9, 0x3C, 0x00]).is_err());
         assert!(from_slice::<f64>(&[0xFB, 0x3F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]).is_err());
-        assert!(from_slice::<f32>(&[0xFB, 0x3F, 0xB9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9A]).is_err());
         // A float where an integer goes.
         assert!(from_slice::<u32>(&[0xFA, 0x3F, 0x80, 0x00, 0x00]).is_err());
     }

@@ -42,9 +42,10 @@ workspace), so the core stays free of FFI code. It offers `Identity`, the host's
 bytes into typed messages and back: `encode_request` and `decode_response` and their kin for control messages, input
 events, blobs, video packets and receiver reports, and the pairing code and passkey commitments. The messages are the
 CBOR profile of the spec, written by a small serde serializer in `codec/cbor.rs`; `ffi/uniffi.toml` maps a few types
-to Swift's own (`Int`, `CGRect`). Errors are one flat `PinnaceError`. The core's futures run on a tokio runtime of the binding's own,
-entered around every poll, so any executor can await them. `ffi/tests/bindings.rs` drives it from threads with no
-tokio runtime, as an app does.
+to Swift's own (`Int`, `CGRect`). The transport's errors are one flat `PinnaceError`; a decoder answers nothing for a
+payload the spec doesn't allow, and encoding can't fail. The core's futures run on a tokio runtime of the binding's
+own, entered around every poll, so any executor can await them. `ffi/tests/bindings.rs` drives it from threads with
+no tokio runtime, as an app does.
 
 For the Apple apps, `ffi/build-apple.sh` builds a static library for the Mac, iPhone and iPhone simulator into
 `../Packages/PinnaceCore/pinnace_ffiFFI.xcframework`, and the Swift that calls it into that package's sources. Both
