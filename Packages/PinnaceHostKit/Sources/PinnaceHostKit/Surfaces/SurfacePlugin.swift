@@ -17,24 +17,34 @@ public struct SurfaceSnapshot: Sendable, Equatable {
   }
 }
 
-public enum SurfaceError: Error, LocalizedError, CustomStringConvertible, Sendable {
+public enum SurfaceError: Error, CustomStringConvertible, Sendable {
   case pluginNotFound(String)
   case threadNotFound(String)
   case accessibilityRequired
   case appNotInstalled(String)
+  /// A plugin couldn't do an action, said in English for the log and passed on as it is.
   case actionFailed(String)
 
   public var description: String {
     switch self {
-    case .pluginNotFound(let provider): "不支持的插件类型：\(provider)"
-    case .threadNotFound: "找不到对应的本地会话文件"
-    case .accessibilityRequired: "需要辅助功能权限：请在 Mac「系统设置 → 隐私与安全性 → 辅助功能」中允许 Pinnace Host"
-    case .appNotInstalled(let name): "Mac 上未安装 \(name)"
+    case .pluginNotFound(let provider): "No plugin for \(provider)"
+    case .threadNotFound(let id): "No thread \(id)"
+    case .accessibilityRequired: "Not trusted for Accessibility"
+    case .appNotInstalled(let name): "\(name) isn't installed"
     case .actionFailed(let message): message
     }
   }
 
-  public var errorDescription: String? { description }
+  /// The case a client words for the person.
+  public var failure: Failure {
+    switch self {
+    case .pluginNotFound(let provider): .unknownProvider(provider: provider)
+    case .threadNotFound: .threadNotFound
+    case .accessibilityRequired: .accessibility
+    case .appNotInstalled(let name): .appNotInstalled(app: name)
+    case .actionFailed(let message): .other(detail: message)
+    }
+  }
 }
 
 /// Pluggable adapter for an AI coding agent (Codex, Claude Code, Antigravity) or block-capable terminal (Warp, OSC 133).
@@ -109,7 +119,7 @@ public actor SurfaceHub {
     let key = "\(provider):\(id)"
     watches[sessionID, default: [:]][key]?.cancel()
     guard let plugin = plugins[provider] else {
-      send(.surfaceActionFailed(message: SurfaceError.pluginNotFound(provider).description))
+      send(.surfaceActionFailed(failure: .unknownProvider(provider: provider)))
       return
     }
     let stream = plugin.watch(id: id, from: cursor)
@@ -127,7 +137,7 @@ public actor SurfaceHub {
         }
       } catch {
         if !Task.isCancelled {
-          send(.surfaceActionFailed(message: "\(error)"))
+          send(.surfaceActionFailed(failure: Failure(error)))
         }
       }
     }

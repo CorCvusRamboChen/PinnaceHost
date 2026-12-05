@@ -621,8 +621,16 @@ public enum StreamerError: Error, CustomStringConvertible {
 
   public var description: String {
     switch self {
-    case .displayNotShareable: "无法录制虚拟显示器，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Pinnace Host"
-    case .audioTapUnavailable: "无法录制 Mac 的声音，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Pinnace Host"
+    case .displayNotShareable: "ScreenCaptureKit can't share the virtual display"
+    case .audioTapUnavailable: "The Mac's sound can't be tapped"
+    }
+  }
+
+  /// The case a client words for the person.
+  public var failure: Failure {
+    switch self {
+    case .displayNotShareable: .screenRecording
+    case .audioTapUnavailable: .audioRecording
     }
   }
 }

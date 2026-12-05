@@ -113,10 +113,27 @@ public final class TouchBarReader: @unchecked Sendable {
   }
 }
 
-public enum TouchBarReadError: Error {
+public enum TouchBarReadError: Error, CustomStringConvertible {
   case notTrusted
   case accessibility(AXError)
   case itemNotFound
+
+  public var description: String {
+    switch self {
+    case .notTrusted: "Not trusted for Accessibility"
+    case .accessibility(let error): "AXError \(error.rawValue)"
+    case .itemNotFound: "The Touch Bar item isn't there any more"
+    }
+  }
+
+  /// The case a client words for the person.
+  public var failure: Failure {
+    switch self {
+    case .notTrusted: .accessibility
+    case .itemNotFound: .changed
+    case .accessibility: .notResponding
+    }
+  }
 }
 
 // MARK: - Bar & Item Extraction
@@ -342,20 +359,21 @@ private func parseAXColorWell(_ raw: String) -> (rgb: UInt32?, isTransparent: Bo
   return ((byte(r) << 16) | (byte(g) << 8) | byte(b), false)
 }
 
+/// The channel a color picker slider sets, titled as the Mac's own color picker would be, in the Mac's language.
 private func colorSliderChannel(for key: String) -> (title: String, color: UInt32)? {
   switch key {
   case "red": ("R", 0xFF3B30)
   case "green": ("G", 0x34C759)
   case "blue": ("B", 0x007AFF)
-  case "hue": ("色相", 0xAF52DE)
-  case "saturation": ("饱和度", 0xFF9500)
-  case "brightness": ("亮度", 0xFFD60A)
+  case "hue": (String(localized: .HostKit.colorHue), 0xAF52DE)
+  case "saturation": (String(localized: .HostKit.colorSaturation), 0xFF9500)
+  case "brightness": (String(localized: .HostKit.colorBrightness), 0xFFD60A)
   case "cyan": ("C", 0x32ADE6)
   case "magenta": ("M", 0xFF2D55)
   case "yellow": ("Y", 0xFFCC00)
   case "black": ("K", 0x8E8E93)
-  case "grayscale": ("灰度", 0xAEAEB2)
-  case "alpha": ("透明度", 0x8E8E93)
+  case "grayscale": (String(localized: .HostKit.colorGrayscale), 0xAEAEB2)
+  case "alpha": (String(localized: .HostKit.colorOpacity), 0x8E8E93)
   default: nil
   }
 }

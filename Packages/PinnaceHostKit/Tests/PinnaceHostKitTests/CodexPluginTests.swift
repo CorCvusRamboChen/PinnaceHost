@@ -31,7 +31,7 @@ import Testing
   #expect(firstDelta[1].body == .thought(text: "Inspecting test suite"))
   #expect(firstDelta[2].body == .command(command: "swift test", cwd: "/Users/dev/app", output: "", exitCode: nil, isRunning: true))
   #expect(parser.pendingCall?.id == "call_1")
-  #expect(parser.status == .running(detail: "执行 swift test"))
+  #expect(parser.status == .running(activity: .running(command: "swift test")))
 
   // Complete the buffered line, apply a patch, reply, and finish the turn.
   let finishChunk = """
@@ -51,13 +51,27 @@ import Testing
     body: .command(command: "swift test", cwd: "/Users/dev/app", output: "1 passed", exitCode: 0, isRunning: false)
   ))
   #expect(secondDelta[1].id == "call:call_2")
-  if case .patch(let summary, _) = secondDelta[1].body {
-    #expect(summary == "修改 App.swift")
-  } else {
-    Issue.record("Expected patch block")
-  }
+  #expect(secondDelta[1].body == .patch(
+    files: ["App.swift"], diff: "*** Begin Patch\n*** Update File: Sources/App.swift\n@@\n-old\n+new\n*** End Patch"
+  ))
   #expect(secondDelta[2].body == .markdown(text: "All tests pass now."))
   #expect(parser.blocks.count == 5)
+}
+
+@Test func rolloutParserSaysWhatTheAgentDoesAsCases() {
+  var parser = CodexRolloutState()
+  func feed(_ line: String) {
+    _ = parser.consume(Data((line + "\n").utf8), from: parser.cursor)
+  }
+  feed(#"{"type":"event_msg","payload":{"type":"task_started"}}"#)
+  #expect(parser.status == .running(activity: .thinking))
+  feed(#"{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Reading the tests\nthen more"}]}}"#)
+  #expect(parser.status == .running(activity: .reasoning(text: "Reading the tests")))
+  feed(#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c","name":"apply_patch","input":"*** Begin Patch\n*** Add File: a/One.swift\n*** Delete File: Two.swift\n*** End Patch"}}"#)
+  #expect(parser.status == .running(activity: .editing(files: ["One.swift", "Two.swift"])))
+  #expect(parser.pendingCall?.command == "apply_patch One.swift Two.swift")
+  feed(#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c","output":"Success"}}"#)
+  #expect(parser.status == .running(activity: .continuing))
 }
 
 @Test func codexPluginReadsSQLiteThreadsAndStreamsLiveAppends() async throws {

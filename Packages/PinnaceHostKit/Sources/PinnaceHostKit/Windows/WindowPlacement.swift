@@ -1,5 +1,6 @@
 import ApplicationServices
 import CoreGraphics
+import PinnaceProtocol
 
 /// Where a window was before the launcher put it on the phone's display, so `AppLauncher.restore(_:to:)` can put it back.
 public struct WindowPlacement: Sendable {
@@ -26,15 +27,30 @@ public enum LaunchError: Error, CustomStringConvertible {
 
   public var description: String {
     switch self {
-    case .notTrusted: "Pinnace Host 需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能"
-    case .displayNotFound(let name): "Mac 上找不到名为「\(name)」的显示器"
-    case .openFailed(let reason): "无法打开 App：\(reason)"
-    case .noWindow: "App 没有可用窗口，可能是后台或状态栏应用"
-    case .windowNotFound: "窗口已关闭"
-    case .windowUnreachable: "够不到这个窗口：它可能在 Mac 的另一个桌面或全屏空间里"
-    case .notResponding(let code): "App 没有响应辅助功能（\(code)）"
-    case .cannotMove: "无法把窗口移到 iPhone 的屏幕上"
-    case .cannotClose: "这个窗口没有关闭按钮"
+    case .notTrusted: "Not trusted for Accessibility"
+    case .displayNotFound(let name): "No display named \(name)"
+    case .openFailed(let reason): "Can't open the app: \(reason)"
+    case .noWindow: "The app has no window to show"
+    case .windowNotFound: "The window is gone"
+    case .windowUnreachable: "The window isn't among those Accessibility lists"
+    case .notResponding(let code): "The app didn't answer Accessibility: AXError \(code)"
+    case .cannotMove: "The window can't be moved to the display"
+    case .cannotClose: "The window has no close button"
+    }
+  }
+
+  /// The case a client words for the person.
+  public var failure: Failure {
+    switch self {
+    case .notTrusted: .accessibility
+    case .displayNotFound: .virtualDisplay
+    case .openFailed(let reason): .openFailed(detail: reason)
+    case .noWindow: .noWindow
+    case .windowNotFound: .windowGone
+    case .windowUnreachable: .windowUnreachable
+    case .notResponding: .notResponding
+    case .cannotMove: .cannotMove
+    case .cannotClose: .noCloseButton
     }
   }
 }

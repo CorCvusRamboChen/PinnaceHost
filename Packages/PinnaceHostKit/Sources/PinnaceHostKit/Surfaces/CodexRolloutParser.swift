@@ -98,7 +98,7 @@ public struct CodexRolloutState: Sendable {
       switch kind {
       case "task_started":
         pendingCall = nil
-        status = .running(detail: "正在思考…")
+        status = .running(activity: .thinking)
       case "task_complete":
         finishRunningCommands(changedOrder: &changedOrder, changedSet: &changedSet)
         pendingCall = nil
@@ -127,7 +127,7 @@ public struct CodexRolloutState: Sendable {
             SurfaceBlock(id: "msg:\(lineOffset)", body: .input(text: cleaned)),
             changedOrder: &changedOrder, changedSet: &changedSet
           )
-          status = .running(detail: "正在思考…")
+          status = .running(activity: .thinking)
         } else if role == "assistant" {
           let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
           guard !trimmed.isEmpty else { return }
@@ -154,7 +154,7 @@ public struct CodexRolloutState: Sendable {
           changedOrder: &changedOrder, changedSet: &changedSet
         )
         if pendingCall == nil {
-          status = .running(detail: Self.firstLine(of: thought, maxLength: 36))
+          status = .running(activity: .reasoning(text: Self.firstLine(of: thought, maxLength: 36)))
         }
 
       case "function_call":
@@ -163,13 +163,13 @@ public struct CodexRolloutState: Sendable {
         let argsRaw = payload["arguments"] as? String ?? ""
         let args = (argsRaw.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
         if name == "apply_patch", let patch = (args?["patch"] as? String) ?? (args?["input"] as? String) {
-          let summary = Self.summarizePatch(patch)
+          let files = Self.patchFiles(patch)
           record(
-            SurfaceBlock(id: "call:\(callID)", body: .patch(summary: summary, diff: patch)),
+            SurfaceBlock(id: "call:\(callID)", body: .patch(files: files, diff: patch)),
             changedOrder: &changedOrder, changedSet: &changedSet
           )
-          pendingCall = (callID, summary, .now)
-          status = .running(detail: summary)
+          pendingCall = (callID, Self.patchCommand(files), .now)
+          status = .running(activity: .editing(files: files))
         } else {
           let (command, workdir) = Self.extractCommand(name: name, args: args, fallbackRaw: argsRaw)
           record(
@@ -179,9 +179,8 @@ public struct CodexRolloutState: Sendable {
             ),
             changedOrder: &changedOrder, changedSet: &changedSet
           )
-          let detail = Self.firstLine(of: command, maxLength: 40)
           pendingCall = (callID, command, .now)
-          status = .running(detail: "执行 \(detail)")
+          status = .running(activity: .running(command: Self.firstLine(of: command, maxLength: 40)))
         }
 
       case "function_call_output":
@@ -190,7 +189,7 @@ public struct CodexRolloutState: Sendable {
         let blockID = "call:\(callID)"
         if pendingCall?.id == callID {
           pendingCall = nil
-          status = .running(detail: "正在继续处理…")
+          status = .running(activity: .continuing)
         }
         if let idx = indexByID[blockID], case .command(let cmd, let dir, _, _, _) = allBlocks[idx].body {
           record(
@@ -207,13 +206,13 @@ public struct CodexRolloutState: Sendable {
         let name = payload["name"] as? String ?? "tool"
         let input = (payload["input"] as? String) ?? ""
         if name == "apply_patch" || input.contains("*** Begin Patch") {
-          let summary = Self.summarizePatch(input)
+          let files = Self.patchFiles(input)
           record(
-            SurfaceBlock(id: "call:\(callID)", body: .patch(summary: summary, diff: input)),
+            SurfaceBlock(id: "call:\(callID)", body: .patch(files: files, diff: input)),
             changedOrder: &changedOrder, changedSet: &changedSet
           )
-          pendingCall = (callID, summary, .now)
-          status = .running(detail: summary)
+          pendingCall = (callID, Self.patchCommand(files), .now)
+          status = .running(activity: .editing(files: files))
         } else {
           record(
             SurfaceBlock(
@@ -226,14 +225,14 @@ public struct CodexRolloutState: Sendable {
             changedOrder: &changedOrder, changedSet: &changedSet
           )
           pendingCall = (callID, name, .now)
-          status = .running(detail: "执行 \(name)")
+          status = .running(activity: .running(command: name))
         }
 
       case "custom_tool_call_output":
         let callID = (payload["call_id"] as? String) ?? ""
         if pendingCall?.id == callID {
           pendingCall = nil
-          status = .running(detail: "正在继续处理…")
+          status = .running(activity: .continuing)
         }
         let blockID = "call:\(callID)"
         if let idx = indexByID[blockID], case .command(let cmd, let dir, _, _, _) = allBlocks[idx].body {
@@ -374,7 +373,8 @@ public struct CodexRolloutState: Sendable {
     return (text, nil)
   }
 
-  private static func summarizePatch(_ patch: String) -> String {
+  /// The names of the files a patch adds, changes or deletes, in its order.
+  private static func patchFiles(_ patch: String) -> [String] {
     var files: [String] = []
     for line in patch.split(whereSeparator: \.isNewline) {
       for prefix in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] where line.hasPrefix(prefix) {
@@ -382,8 +382,11 @@ public struct CodexRolloutState: Sendable {
         files.append((path as NSString).lastPathComponent)
       }
     }
-    if files.isEmpty { return "应用代码补丁" }
-    if files.count == 1 { return "修改 \(files[0])" }
-    return "修改 \(files[0]) 等 \(files.count) 个文件"
+    return files
+  }
+
+  /// A patch as the command an approval asks about: the tool and the files it changes.
+  private static func patchCommand(_ files: [String]) -> String {
+    (["apply_patch"] + files).joined(separator: " ")
   }
 }

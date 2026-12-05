@@ -11,10 +11,10 @@ extension AppLauncher {
   /// The open windows front to back, the Dock's apps, then every app in the Applications folders.
   @concurrent
   public func contents() async -> LauncherContents {
-    let notice: String? = if !AXIsProcessTrusted() {
-      "Pinnace Host 需要辅助功能权限才能打开窗口：系统设置 → 隐私与安全性 → 辅助功能"
+    let notice: Failure? = if !AXIsProcessTrusted() {
+      .accessibility
     } else if !CGPreflightScreenCaptureAccess() {
-      "在 Mac 的「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Pinnace Host，即可显示窗口预览"
+      .screenRecording
     } else {
       nil
     }

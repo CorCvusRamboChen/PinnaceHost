@@ -10,6 +10,7 @@ let swiftSettings: [SwiftSetting] = [
 // Mac-only host capabilities. Part of the open-source host, so it depends only on packages inside Host/.
 let package = Package(
   name: "PinnaceHostKit",
+  defaultLocalization: "en",
   platforms: [.macOS(.v26)],
   products: [
     .library(name: "PinnaceHostKit", targets: ["PinnaceHostKit"]),
@@ -27,6 +28,7 @@ let package = Package(
         "CGVirtualDisplay",
         .product(name: "PinnaceProtocol", package: "PinnaceProtocol"),
       ],
+      resources: [.process("Resources")],
       swiftSettings: swiftSettings
     ),
     .testTarget(

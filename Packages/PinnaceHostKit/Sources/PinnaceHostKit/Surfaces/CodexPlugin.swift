@@ -102,7 +102,7 @@ public final class CodexPlugin: SurfacePlugin, @unchecked Sendable {
       let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty else { return }
       guard let id, !id.isEmpty else {
-        throw SurfaceError.actionFailed("发送消息需要指定会话 ID")
+        throw SurfaceError.actionFailed("Sending a message needs a thread ID")
       }
       let pid = try await ensureDesktopAppRunning()
       try await openDeepLink("codex://threads/\(id)")
@@ -122,7 +122,7 @@ public final class CodexPlugin: SurfacePlugin, @unchecked Sendable {
       }
       components.queryItems = items
       guard let url = components.url else {
-        throw SurfaceError.actionFailed("无法构造 Codex 新建会话链接")
+        throw SurfaceError.actionFailed("Can't make the link for a new Codex thread")
       }
       try await openDeepLink(url.absoluteString)
       try await Task.sleep(for: .milliseconds(380))
@@ -406,13 +406,13 @@ public final class CodexPlugin: SurfacePlugin, @unchecked Sendable {
 
   private func openDeepLink(_ raw: String) async throws {
     guard let url = URL(string: raw) else {
-      throw SurfaceError.actionFailed("无效的会话链接")
+      throw SurfaceError.actionFailed("Not a link: \(raw)")
     }
     let opened = await MainActor.run {
       NSWorkspace.shared.open(url)
     }
     guard opened else {
-      throw SurfaceError.actionFailed("ChatGPT 桌面端未能响应 codex:// 路由")
+      throw SurfaceError.actionFailed("The ChatGPT app didn't open \(url.absoluteString)")
     }
   }
 
@@ -502,9 +502,16 @@ public final class CodexPlugin: SurfacePlugin, @unchecked Sendable {
     return bestInput?.element
   }
 
-  private static let allowKeywords = ["allow", "approve", "accept", "run", "yes", "允许", "批准", "同意", "运行", "继续"]
-  private static let denyKeywords = ["deny", "reject", "decline", "cancel", "no", "拒绝", "取消", "不允许"]
-  private static let stopKeywords = ["stop", "interrupt", "abort", "停止", "中断"]
+  // Codex's own button titles, in English and Chinese.
+  private static let allowKeywords = [
+    "allow", "approve", "accept", "run", "yes",
+    "允许", "批准", "同意", "运行", "继续", // l10n: not interface text
+  ]
+  private static let denyKeywords = [
+    "deny", "reject", "decline", "cancel", "no",
+    "拒绝", "取消", "不允许", // l10n: not interface text
+  ]
+  private static let stopKeywords = ["stop", "interrupt", "abort", "停止", "中断"] // l10n: not interface text
 
   /// Checks whether the running ChatGPT/Codex window is displaying an approval button for an in-flight tool call.
   private static func detectDesktopApproval(pendingCommand: String) -> String? {

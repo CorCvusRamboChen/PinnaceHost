@@ -67,12 +67,23 @@ public enum MenuBarError: Error, CustomStringConvertible {
 
   public var description: String {
     switch self {
-    case .notTrusted: "Pinnace Host 需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能"
-    case .noMenuBar: "当前 App 没有菜单栏"
-    case .itemNotFound: "菜单已变化，请重新打开"
-    case .notInDock: "程序坞里没有这个 App"
-    case .accessibility(.cannotComplete): "App 没有响应"
-    case .accessibility(let error): "读取菜单失败（AXError \(error.rawValue)）"
+    case .notTrusted: "Not trusted for Accessibility"
+    case .noMenuBar: "The app has no menu bar"
+    case .itemNotFound: "The menu item isn't there any more"
+    case .notInDock: "The app isn't in the Dock"
+    case .accessibility(let error): "AXError \(error.rawValue)"
+    }
+  }
+
+  /// The case a client words for the person.
+  public var failure: Failure {
+    switch self {
+    case .notTrusted: .accessibility
+    case .noMenuBar: .noMenuBar
+    case .itemNotFound: .changed
+    case .notInDock: .notInDock
+    case .accessibility(.cannotComplete): .notResponding
+    case .accessibility(let error): .other(detail: "AXError \(error.rawValue)")
     }
   }
 }
