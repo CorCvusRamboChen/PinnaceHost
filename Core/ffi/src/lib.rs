@@ -11,7 +11,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::{Arc, LazyLock, OnceLock};
 
-use pinnace_core::tailnet::{self, LoginSession, TailnetNode, TailnetPeer, TailnetStatus};
+use pinnace_core::tailnet::{self, LoginSession, Problem as TailnetProblem, TailnetNode, TailnetPeer, TailnetStatus};
 use pinnace_core::tls::{self, AcceptedKeys};
 use pinnace_core::transport::{self, Carrier, IceServer, Mapping, PathKind};
 use pinnace_core::wire::{self, Channel};
@@ -42,40 +42,46 @@ async fn on_runtime<F: Future>(future: F) -> F::Output {
     .await
 }
 
+/// What went wrong, by kind. `detail` is for logs, in English; the apps word the kinds people see themselves.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)]
 pub enum PinnaceError {
     /// The peer broke the protocol.
-    #[error("{0}")]
-    Protocol(String),
+    #[error("{detail}")]
+    Protocol { detail: String },
     /// Nothing came from the peer for longer than its phase allows.
-    #[error("{0}")]
-    Dead(String),
+    #[error("{detail}")]
+    Dead { detail: String },
     /// The connection or listener is closed, by either end.
     #[error("closed")]
     Closed,
+    /// None of the addresses known for the peer answered, or there were none.
+    #[error("no address answered")]
+    Unreachable,
     /// The way to the peer: resolving, sockets, TLS, QUIC.
-    #[error("{0}")]
-    Network(String),
+    #[error("{detail}")]
+    Network { detail: String },
     /// A device key or certificate that can't be used.
-    #[error("{0}")]
-    Identity(String),
+    #[error("{detail}")]
+    Identity { detail: String },
+    /// Tailscale won't have this node, or its saved state can't be read.
+    #[error("{problem:?}")]
+    Tailnet { problem: TailnetProblem },
 }
 
 impl From<transport::Error> for PinnaceError {
     fn from(error: transport::Error) -> Self {
         match &error {
             transport::Error::Closed => PinnaceError::Closed,
-            transport::Error::Dead(_) => PinnaceError::Dead(error.to_string()),
-            _ if error.is_protocol_error() => PinnaceError::Protocol(error.to_string()),
-            _ => PinnaceError::Network(error.to_string()),
+            transport::Error::Dead(_) => PinnaceError::Dead { detail: error.to_string() },
+            _ if error.is_protocol_error() => PinnaceError::Protocol { detail: error.to_string() },
+            _ => PinnaceError::Network { detail: error.to_string() },
         }
     }
 }
 
 impl From<identity::Error> for PinnaceError {
     fn from(error: identity::Error) -> Self {
-        PinnaceError::Identity(error.to_string())
+        PinnaceError::Identity { detail: error.to_string() }
     }
 }
 
@@ -84,8 +90,9 @@ impl From<tailnet::Error> for PinnaceError {
         match error {
             tailnet::Error::Closed => PinnaceError::Closed,
             tailnet::Error::Transport(inner) => inner.into(),
-            tailnet::Error::Auth(msg) | tailnet::Error::State(msg) => PinnaceError::Identity(msg),
-            other => PinnaceError::Network(other.to_string()),
+            tailnet::Error::Auth(problem) => PinnaceError::Tailnet { problem },
+            tailnet::Error::State(detail) => PinnaceError::Tailnet { problem: TailnetProblem::BadState { detail } },
+            other => PinnaceError::Network { detail: other.to_string() },
         }
     }
 }
@@ -368,7 +375,7 @@ impl AnswerOutcome {
                 .lock()
                 .await
                 .take()
-                .ok_or_else(|| PinnaceError::Network("the answer was already awaited".into()))?;
+                .ok_or_else(|| PinnaceError::Network { detail: "the answer was already awaited".into() })?;
             let pair = outcome.await.map_err(|_| PinnaceError::Closed)??;
             Ok(pair)
         })
@@ -386,7 +393,7 @@ pub struct IceAgent {
 }
 
 fn used_agent() -> PinnaceError {
-    PinnaceError::Network("the ICE agent was already used".into())
+    PinnaceError::Network { detail: "the ICE agent was already used".into() }
 }
 
 #[uniffi::export]
@@ -440,7 +447,7 @@ impl IceAgent {
         host_key: String,
     ) -> Result<Arc<Connection>, PinnaceError> {
         let config = tls::client_config(&identity.0, AcceptedKeys::only([host_key]))
-            .map_err(|error| PinnaceError::Identity(error.to_string()))?;
+            .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
         on_runtime(async {
             let agent = self.agent.lock().await.take().ok_or_else(used_agent)?;
             let mut cancelled = self.cancelled.subscribe();
@@ -487,7 +494,7 @@ impl Listener {
     #[uniffi::constructor]
     pub async fn bind(identity: Arc<Identity>, port: u16) -> Result<Arc<Self>, PinnaceError> {
         let config = tls::server_config(&identity.0, AcceptedKeys::Any)
-            .map_err(|error| PinnaceError::Identity(error.to_string()))?;
+            .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
         let address = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
         let listener = on_runtime(transport::Listener::bind(address, Arc::new(config))).await?;
         Ok(Arc::new(Listener {
@@ -550,13 +557,13 @@ impl Listener {
 #[uniffi::export]
 pub async fn connect_cached(identity: Arc<Identity>, host_key: String) -> Result<Arc<Connection>, PinnaceError> {
     let config = tls::client_config(&identity.0, AcceptedKeys::only([host_key.as_str()]))
-        .map_err(|error| PinnaceError::Identity(error.to_string()))?;
+        .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
     on_runtime(async move {
         transport::connect_cached(&host_key, config)
             .await
             .map(Connection::new)
             .map_err(|error| match error {
-                transport::Error::Closed => PinnaceError::Network("没有可连接的地址".into()),
+                transport::Error::Closed => PinnaceError::Unreachable,
                 other => other.into(),
             })
     })
@@ -575,12 +582,12 @@ pub async fn connect(
 ) -> Result<Arc<Connection>, PinnaceError> {
     let accepted = host_key.map_or(AcceptedKeys::Any, |key| AcceptedKeys::only([key]));
     let config = tls::client_config(&identity.0, accepted)
-        .map_err(|error| PinnaceError::Identity(error.to_string()))?;
+        .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
     on_runtime(async {
         let addresses = tokio::net::lookup_host((host.as_str(), port))
             .await
-            .map_err(|error| PinnaceError::Network(format!("{host}: {error}")))?;
-        let mut failure = PinnaceError::Network(format!("{host} has no address"));
+            .map_err(|error| PinnaceError::Network { detail: format!("{host}: {error}") })?;
+        let mut failure = PinnaceError::Network { detail: format!("{host} has no address") };
         for address in addresses {
             match transport::connect(address, config.clone()).await {
                 Ok(connection) => return Ok(Connection::new(connection)),
@@ -598,7 +605,20 @@ pub struct TailnetStatus {
     pub account: String,
     pub ipv4: String,
     pub peer_count: u32,
-    pub error: String,
+    pub problem: Option<TailnetProblem>,
+}
+
+/// Why a node isn't on the tailnet; the apps word it.
+#[uniffi::remote(Enum)]
+pub enum TailnetProblem {
+    NodeRemoved,
+    KeyExpired,
+    NoLoginLink,
+    LoginTimedOut,
+    LoginEnded,
+    BadState { detail: String },
+    Refused { message: String },
+    Other { detail: String },
 }
 
 #[uniffi::remote(Record)]
@@ -658,7 +678,7 @@ impl TailnetLogin {
                 .lock()
                 .await
                 .take()
-                .ok_or_else(|| PinnaceError::Network("Tailscale 登录会话已结束".into()))?;
+                .ok_or(PinnaceError::Tailnet { problem: TailnetProblem::LoginEnded })?;
             tokio::select! {
                 res = session.wait_authorized() => Ok(res?),
                 _ = cancel_rx.wait_for(|c| *c) => Err(PinnaceError::Closed),

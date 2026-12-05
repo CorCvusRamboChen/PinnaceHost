@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::Error;
+use super::{Error, Problem};
 use super::control::{ControlSession, RegisterResp};
 use super::keys::{PrivateKey, TailnetState};
 
@@ -24,7 +24,7 @@ impl LoginSession {
         let (control, state, node_pub, resp) = register(control_url, hostname, machine_key_hex, None).await?;
         let authorized_immediately = resp.machine_authorized && resp.auth_url.is_empty();
         if !authorized_immediately && resp.auth_url.is_empty() {
-            return Err(Error::Auth("Tailscale 服务器未返回登录链接".into()));
+            return Err(Error::Auth(Problem::NoLoginLink));
         }
         Ok(Self {
             auth_url: resp.auth_url,
@@ -97,7 +97,7 @@ impl LoginSession {
                 }
             }
             if Instant::now() >= deadline {
-                return Err(Error::Auth("Tailscale 登录等待超时，请重试".into()));
+                return Err(Error::Auth(Problem::LoginTimedOut));
             }
             tokio::time::sleep(poll_interval).await;
         }

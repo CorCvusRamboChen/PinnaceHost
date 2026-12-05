@@ -64,8 +64,8 @@ pub enum Error {
     Protocol(String),
     #[error("Tailscale crypto error: {0}")]
     Crypto(String),
-    #[error("{0}")]
-    Auth(String),
+    #[error("Tailscale won't have this node: {0:?}")]
+    Auth(Problem),
     #[error("Tailscale state error: {0}")]
     State(String),
     #[error(transparent)]
@@ -80,13 +80,46 @@ impl From<rustls::Error> for Error {
     }
 }
 
+/// Why a node isn't on the tailnet, for the apps to word in their own language. Tailscale's own words, and those of
+/// an error the apps can't do anything about, come as they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The node was removed in the admin console; signing in again makes a new one.
+    NodeRemoved,
+    /// The node's key expired; signing in again renews it.
+    KeyExpired,
+    /// The control server gave no link to sign in at.
+    NoLoginLink,
+    /// Nobody signed in at the link in time.
+    LoginTimedOut,
+    /// The sign-in was already finished or cancelled.
+    LoginEnded,
+    /// The saved node can't be read: it is signed out.
+    BadState { detail: String },
+    /// The control server refused, in its own words.
+    Refused { message: String },
+    /// Anything else, as the error says it.
+    Other { detail: String },
+}
+
+impl From<&Error> for Problem {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::Auth(problem) => problem.clone(),
+            Error::State(detail) => Problem::BadState { detail: detail.clone() },
+            other => Problem::Other { detail: other.to_string() },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TailnetStatus {
     pub connected: bool,
     pub account: String,
     pub ipv4: String,
     pub peer_count: u32,
-    pub error: String,
+    /// Why the node isn't connected, after it was.
+    pub problem: Option<Problem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,7 +201,7 @@ impl TailnetNode {
             account: persisted.account_display(),
             ipv4: persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
             peer_count: 0,
-            error: String::new(),
+            problem: None,
         };
         let (derp_ev_tx, derp_ev_rx) = mpsc::channel(256);
         let node = Arc::new(Self {

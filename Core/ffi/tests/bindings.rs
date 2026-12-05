@@ -100,7 +100,7 @@ fn a_wrong_host_key_is_refused() {
     let listener = block_on(Listener::bind(Identity::generate().unwrap(), 0)).unwrap();
     let stranger = Identity::generate().unwrap().key();
     let result = block_on(connect(Identity::generate().unwrap(), "127.0.0.1".into(), listener.port(), Some(stranger)));
-    assert!(matches!(result, Err(PinnaceError::Network(_))));
+    assert!(matches!(result, Err(PinnaceError::Network { .. })));
 }
 
 #[test]
@@ -108,5 +108,5 @@ fn an_identity_comes_back_from_der() {
     let identity = Identity::generate().unwrap();
     let again = Identity::from_der(identity.certificate(), identity.private_key()).unwrap();
     assert_eq!(again.key(), identity.key());
-    assert!(matches!(Identity::from_der(vec![1, 2, 3], vec![]), Err(PinnaceError::Identity(_))));
+    assert!(matches!(Identity::from_der(vec![1, 2, 3], vec![]), Err(PinnaceError::Identity { .. })));
 }

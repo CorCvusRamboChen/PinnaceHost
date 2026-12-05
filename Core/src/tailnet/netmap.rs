@@ -10,7 +10,7 @@ use crate::transport::binding_request;
 
 use super::control::{ControlSession, NetMapSnapshot};
 use super::peer::PeerSlot;
-use super::{Error, MAX_PEER_ENDPOINTS, PROBE_COOLDOWN, TailnetNode, TailnetStatus, peers_from_overlay};
+use super::{Error, MAX_PEER_ENDPOINTS, PROBE_COOLDOWN, Problem, TailnetNode, TailnetStatus, peers_from_overlay};
 
 impl TailnetNode {
     pub(super) async fn run_control_loop(self: Arc<Self>) {
@@ -26,7 +26,7 @@ impl TailnetNode {
                 log::warn!("Tailnet control session ended: {err}");
                 self.status_tx.send_modify(|s| {
                     s.connected = false;
-                    s.error = err.to_string();
+                    s.problem = Some(Problem::from(&err));
                 });
                 if matches!(err, Error::Auth(_)) {
                     return;
@@ -66,7 +66,7 @@ impl TailnetNode {
                 next_msg = stream.next() => {
                     let msg = next_msg?;
                     if msg.node.as_ref().is_some_and(|n| n.expired) {
-                        return Err(Error::Auth("Tailscale 设备授权已过期，请重新登录".into()));
+                        return Err(Error::Auth(Problem::KeyExpired));
                     }
                     let is_keep_alive = msg.keep_alive;
                     netmap.apply(msg);
@@ -155,7 +155,7 @@ impl TailnetNode {
             account: st.persisted.account_display(),
             ipv4: st.persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
             peer_count: st.peers.len() as u32,
-            error: String::new(),
+            problem: None,
         };
         let home_derp = st.preferred_derp;
         drop(st);

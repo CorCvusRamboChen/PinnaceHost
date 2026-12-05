@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 use url::Url;
 
-use super::Error;
+use super::{Error, Problem};
 use super::derp::DerpMap;
 use super::keys::{PrivateKey, TailnetState, format_prefixed_key, parse_prefixed_key};
 use super::noise::ClientHandshake;
@@ -731,7 +731,7 @@ impl ControlSession {
         let resp: RegisterResp = serde_json::from_slice(&resp_bytes)
             .map_err(|e| Error::Protocol(format!("invalid RegisterResponse: {e}")))?;
         if !resp.error.is_empty() {
-            return Err(Error::Auth(resp.error));
+            return Err(Error::Auth(Problem::Refused { message: resp.error }));
         }
         Ok(resp)
     }
@@ -843,7 +843,7 @@ impl ControlSession {
         if status != 200 {
             let err_buf = read_h2_body(rx, 4096, false).await.unwrap_or_default();
             if status == 404 {
-                return Err(Error::Auth("Tailscale 节点已从控制台移除，请重新登录".into()));
+                return Err(Error::Auth(Problem::NodeRemoved));
             }
             return Err(Error::Protocol(format!(
                 "/machine/map HTTP {status}: {}",
