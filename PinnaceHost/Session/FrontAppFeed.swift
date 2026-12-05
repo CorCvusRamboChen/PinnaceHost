@@ -49,7 +49,7 @@ final class FrontAppFeed {
 
   /// Answers `fetchTouchBar` with the frontmost app's Touch Bar and every tab preview kept for it.
   func fetchTouchBar(reply: Reply) async {
-    guard let app = target ?? NSWorkspace.shared.frontmostApplication else { return }
+    guard let app = target ?? TargetApp.frontmost else { return }
     let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: true)
     lastSentTouchBar = (app.processIdentifier, snapshot.items)
     reply(.touchBar(pid: app.processIdentifier, items: snapshot.items))
@@ -103,7 +103,7 @@ final class FrontAppFeed {
     do throws(MenuBarError) {
       switch request {
       case .fetchMenuBar:
-        guard let app = target ?? NSWorkspace.shared.frontmostApplication else { return nil }
+        guard let app = target ?? TargetApp.frontmost else { return nil }
         return .menuBar(try await menuBar(of: app))
       case .fetchMenu(let processIdentifier, let index):
         let items = try await menuReader.items(ofMenu: index, in: processIdentifier)
@@ -121,7 +121,7 @@ final class FrontAppFeed {
   }
 
   func followFrontmostApp() async {
-    guard let app = NSWorkspace.shared.frontmostApplication, app != .current else { return }
+    guard let app = TargetApp.frontmost else { return }
     target = app
     touchBarSync?.cancel()
     try? await Task.sleep(for: .milliseconds(80))
@@ -144,10 +144,7 @@ final class FrontAppFeed {
     touchBarSync?.cancel()
     touchBarSync = Task {
       try? await Task.sleep(for: delay)
-      guard !Task.isCancelled,
-            let app = NSWorkspace.shared.frontmostApplication,
-            app != .current
-      else { return }
+      guard !Task.isCancelled, let app = TargetApp.frontmost else { return }
       target = app
       let snapshot = await touchBar(of: app, withEveryPreview: false, capturePreview: capturePreview)
       guard !Task.isCancelled else { return }

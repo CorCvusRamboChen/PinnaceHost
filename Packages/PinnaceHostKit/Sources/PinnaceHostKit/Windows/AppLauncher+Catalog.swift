@@ -70,7 +70,7 @@ extension AppLauncher {
   private func windows() async -> [LauncherWindow] {
     let apps = Dictionary(
       NSWorkspace.shared.runningApplications
-        .filter { $0.activationPolicy == .regular && $0.processIdentifier != getpid() }
+        .filter { $0.activationPolicy == .regular && TargetApp.allows($0) }
         .map { ($0.processIdentifier, $0) },
       uniquingKeysWith: { first, _ in first }
     )
@@ -147,8 +147,7 @@ extension AppLauncher {
             seen.insert(url.path).inserted
       else { return nil }
       let identifier = Bundle(url: url)?.bundleIdentifier
-      // The phone's launcher already is what the Apps (Launchpad) tile opens.
-      guard identifier != "com.apple.apps.launcher", identifier != "com.apple.launchpad.launcher" else { return nil }
+      guard TargetApp.allows(url: url, bundleIdentifier: identifier) else { return nil }
       let fileName = url.deletingPathExtension().lastPathComponent
       return DockApp(
         path: url.path,
@@ -171,7 +170,8 @@ extension AppLauncher {
         // Menu bar extras and background agents have no window to show.
         guard !flag("LSUIElement"), !flag("LSBackgroundOnly") else { return nil }
         let identifier = info["CFBundleIdentifier"] as? String
-        guard seen.insert(identifier ?? url.path).inserted else { return nil }
+        guard TargetApp.allows(url: url, bundleIdentifier: identifier), seen.insert(identifier ?? url.path).inserted
+        else { return nil }
         let fileName = url.deletingPathExtension().lastPathComponent
         // FileManager.displayName follows this process's localization, not the user's, so the localized name is read
         // from the bundle's InfoPlist table in the user's language. A missing key comes back unchanged.

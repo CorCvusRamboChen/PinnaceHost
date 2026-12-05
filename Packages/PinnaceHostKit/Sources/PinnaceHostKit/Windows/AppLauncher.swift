@@ -23,6 +23,8 @@ public struct AppLauncher: Sendable {
   @concurrent
   public func open(appAt path: String, in room: WindowArea) async throws(LaunchError) -> WindowPlacement {
     guard AXIsProcessTrusted() else { throw .notTrusted }
+    let appURL = URL(filePath: path)
+    guard TargetApp.allows(url: appURL) else { throw .noWindow }
     let start = ContinuousClock.now
     let step = { (name: String) in
       log.notice("Open \(path, privacy: .public): \(name, privacy: .public) at \(ContinuousClock.now - start, privacy: .public)")
@@ -37,13 +39,13 @@ public struct AppLauncher: Sendable {
     let events = WindowServer.events(for: wait)
     let processIdentifier: pid_t
     do {
-      processIdentifier = try await NSWorkspace.shared.openApplication(at: URL(filePath: path), configuration: configuration)
+      processIdentifier = try await NSWorkspace.shared.openApplication(at: appURL, configuration: configuration)
         .processIdentifier
     } catch {
       throw .openFailed(error.localizedDescription)
     }
+    guard let app = AXUIElement.guestApplication(processIdentifier) else { throw .noWindow }
     step(wasRunning ? "reopened" : "launched")
-    let app = AXUIElementCreateApplication(processIdentifier)
     // An app without a Dock icon, as one in the status bar or in the background, opens no window by being opened, so
     // only one it already has open is shown.
     let hasDockIcon = NSRunningApplication(processIdentifier: processIdentifier)?.activationPolicy == .regular
@@ -69,8 +71,9 @@ public struct AppLauncher: Sendable {
     window id: UInt32, of processIdentifier: pid_t? = nil, in room: WindowArea
   ) async throws(LaunchError) -> WindowPlacement {
     guard AXIsProcessTrusted() else { throw .notTrusted }
-    guard let pid = processIdentifier ?? WindowServer.ownerPID(of: id) else { throw .windowNotFound }
-    let app = AXUIElementCreateApplication(pid)
+    guard let pid = processIdentifier ?? WindowServer.ownerPID(of: id),
+          let app = AXUIElement.guestApplication(pid)
+    else { throw .windowNotFound }
     // A hung app is given up on after 1 s, as the window it would show isn't going to come any sooner.
     AXUIElementSetMessagingTimeout(app, 1)
     let start = ContinuousClock.now
@@ -98,8 +101,9 @@ public struct AppLauncher: Sendable {
   @concurrent
   public func close(window id: UInt32, waitForClose: Bool = true) async throws(LaunchError) -> Bool {
     guard AXIsProcessTrusted() else { throw .notTrusted }
-    guard let pid = WindowServer.ownerPID(of: id) else { throw .windowNotFound }
-    let app = AXUIElementCreateApplication(pid)
+    guard let pid = WindowServer.ownerPID(of: id),
+          let app = AXUIElement.guestApplication(pid)
+    else { throw .windowNotFound }
     // A hung app is given up on after 1 s, like `show`.
     AXUIElementSetMessagingTimeout(app, 1)
     guard let current = app.answeringWindows else { throw .notResponding(AXError.cannotComplete.rawValue) }
@@ -154,7 +158,7 @@ public struct AppLauncher: Sendable {
   /// such as Microsoft Word, are in front, so the app is asked directly.
   @concurrent
   public func focusedWindow(of processIdentifier: pid_t) async -> FocusedWindow? {
-    let app = AXUIElementCreateApplication(processIdentifier)
+    guard let app = AXUIElement.guestApplication(processIdentifier) else { return nil }
     AXUIElementSetMessagingTimeout(app, 1)
     guard let window = app.element(kAXFocusedWindowAttribute), let id = window.windowID else { return nil }
     let role = window.value(kAXRoleAttribute) as? String
@@ -357,7 +361,7 @@ public struct AppLauncher: Sendable {
   private func answeringWindow(
     _ id: CGWindowID, of processIdentifier: pid_t, wait: Bool = true, step: (String) -> Void = { _ in }
   ) async -> AXUIElement? {
-    let app = AXUIElementCreateApplication(processIdentifier)
+    guard let app = AXUIElement.guestApplication(processIdentifier) else { return nil }
     AXUIElementSetMessagingTimeout(app, 1)
     let start = ContinuousClock.now
     var windows = app.answeringWindows

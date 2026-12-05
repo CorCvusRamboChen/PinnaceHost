@@ -21,9 +21,9 @@ public struct FocusedText: @unchecked Sendable {
     AXUIElementCreateSystemWide().element(kAXFocusedUIElementAttribute).flatMap(FocusedText.init)
   }
 
-  /// Nil when typing doesn't go into `element`: only a text input lets its insertion point be moved.
+  /// Nil when typing doesn't go into `element`, or when `element` belongs to this host process itself.
   public init?(_ element: AXUIElement) {
-    guard element.isSettable(kAXSelectedTextRangeAttribute) == true else { return nil }
+    guard element.isGuestElement, element.isSettable(kAXSelectedTextRangeAttribute) == true else { return nil }
     self.element = element
   }
 

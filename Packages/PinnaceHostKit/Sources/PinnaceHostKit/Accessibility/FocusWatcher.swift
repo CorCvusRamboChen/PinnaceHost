@@ -31,12 +31,12 @@ public final class FocusWatcher {
       Task { [weak self] in
         for await _ in NSWorkspace.shared.notificationCenter.notifications(named: name) {
           guard let self else { return }
-          if let app = NSWorkspace.shared.frontmostApplication { watch(app.processIdentifier) }
+          watch(TargetApp.frontmost?.processIdentifier)
           onEvent(.window)
         }
       }
     }
-    if let app = NSWorkspace.shared.frontmostApplication { watch(app.processIdentifier) }
+    watch(TargetApp.frontmost?.processIdentifier)
   }
 
   isolated deinit {
@@ -46,8 +46,9 @@ public final class FocusWatcher {
 
   /// Follows `processIdentifier`, the app now in front, instead of the one before. Registering with it waits for the app,
   /// so that runs off the main actor, and the observer joins the main run loop, where its callbacks come, once it is made.
-  private func watch(_ processIdentifier: pid_t) {
+  private func watch(_ processIdentifier: pid_t?) {
     stopObserving()
+    guard let processIdentifier else { return }
     // Focus moving within the app is reported from now on, but where it already is when the app comes forward is not.
     onEvent(.focus)
     // A C function pointer that captures nothing, which the main run loop calls, where `assumeIsolated` checks it is.
