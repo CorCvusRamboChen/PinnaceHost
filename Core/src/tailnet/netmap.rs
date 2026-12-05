@@ -1,0 +1,210 @@
+//! The control loop: keeping the map session up, applying netmaps and advertising our endpoints.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::watch;
+
+use crate::transport::binding_request;
+
+use super::control::{ControlSession, NetMapSnapshot};
+use super::peer::PeerSlot;
+use super::{Error, MAX_PEER_ENDPOINTS, PROBE_COOLDOWN, TailnetNode, TailnetStatus, peers_from_overlay};
+
+impl TailnetNode {
+    pub(super) async fn run_control_loop(self: Arc<Self>) {
+        let mut closed = self.closed.subscribe();
+        let mut backoff = Duration::from_secs(1);
+
+        while !*closed.borrow() {
+            let session_res = self.run_single_control_session(&mut closed).await;
+            if *closed.borrow() {
+                return;
+            }
+            if let Err(err) = session_res {
+                log::warn!("Tailnet control session ended: {err}");
+                self.status_tx.send_modify(|s| {
+                    s.connected = false;
+                    s.error = err.to_string();
+                });
+                if matches!(err, Error::Auth(_)) {
+                    return;
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep(backoff) => {}
+                _ = closed.changed() => if *closed.borrow() { return },
+            }
+            backoff = (backoff * 2).min(Duration::from_secs(15));
+        }
+    }
+
+    async fn run_single_control_session(
+        self: &Arc<Self>,
+        closed: &mut watch::Receiver<bool>,
+    ) -> Result<(), Error> {
+        let (persisted, machine_key, node_pub, disco_pub) = {
+            let st = self.lock_overlay();
+            (
+                st.persisted.clone(),
+                st.persisted.machine_key()?,
+                self.node_key.public_bytes(),
+                self.disco_key.public_bytes(),
+            )
+        };
+
+        let control = ControlSession::connect(&persisted.control_url, &machine_key).await?;
+        let mut stream = control.open_map_stream(&persisted, &node_pub, &disco_pub).await?;
+        let mut netmap = NetMapSnapshot::default();
+        let mut first = true;
+
+        loop {
+            tokio::select! {
+                _ = closed.changed() => if *closed.borrow() { return Ok(()) },
+                () = self.map_update_notify.notified(), if !first => self.advertise(&control).await,
+                next_msg = stream.next() => {
+                    let msg = next_msg?;
+                    if msg.node.as_ref().is_some_and(|n| n.expired) {
+                        return Err(Error::Auth("Tailscale 设备授权已过期，请重新登录".into()));
+                    }
+                    let is_keep_alive = msg.keep_alive;
+                    netmap.apply(msg);
+                    if is_keep_alive && !first {
+                        continue;
+                    }
+                    let need_update = self.apply_netmap_snapshot(&netmap);
+                    if first || need_update {
+                        first = false;
+                        self.probe_derp_stun();
+                        self.advertise(&control).await;
+                        self.netmap_ready.notify_waiters();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Tells the control server our disco key, endpoints and home DERP region.
+    async fn advertise(&self, control: &ControlSession) {
+        let (state, endpoints, home_derp) = {
+            let st = self.lock_overlay();
+            (st.persisted.clone(), st.our_endpoints.clone(), st.preferred_derp)
+        };
+        let (node_pub, disco_pub) = (self.node_key.public_bytes(), self.disco_key.public_bytes());
+        let _ = control.send_map_update(&state, &node_pub, &disco_pub, &endpoints, home_derp).await;
+    }
+
+    pub(super) fn apply_netmap_snapshot(&self, snap: &NetMapSnapshot) -> bool {
+        let pref = snap.pick_preferred_derp();
+        let relay_candidates = snap.candidate_relay_keys();
+        let mut st = self.lock_overlay();
+        let prev_pref = st.preferred_derp;
+        let prev_peers = peers_from_overlay(&st);
+        if snap.self_user_id != 0 {
+            st.self_user_id = snap.self_user_id;
+        }
+        let state_changed = st.persisted.absorb(snap);
+        if !snap.derp_map.regions.is_empty() {
+            st.derp_map = snap.derp_map.clone();
+        }
+        if pref != 0 {
+            st.preferred_derp = pref;
+        }
+        st.relay_candidates = relay_candidates;
+
+        // Sync peers preserving active WireGuard sessions & verified Disco/Relay UDP paths.
+        let mut active_keys = std::collections::HashSet::with_capacity(snap.peers.len());
+        st.by_disco.clear();
+        st.by_ip.clear();
+
+        for info in snap.peers.values() {
+            active_keys.insert(info.node_key);
+            if info.disco_key != [0u8; 32] {
+                st.by_disco.insert(info.disco_key, info.node_key);
+            }
+            if let Some(v4) = info.ipv4 {
+                st.by_ip.insert(IpAddr::V4(v4), info.node_key);
+            }
+            if let Some(v6) = info.ipv6 {
+                st.by_ip.insert(IpAddr::V6(v6), info.node_key);
+            }
+            if let Some(existing) = st.peers.get_mut(&info.node_key) {
+                // The control server's list first, then those the peer's CallMeMaybe gave, up to the cap.
+                let mut merged = info.clone();
+                for ep in &existing.info.endpoints {
+                    if !merged.endpoints.contains(ep) {
+                        merged.endpoints.push(*ep);
+                    }
+                }
+                merged.endpoints.truncate(MAX_PEER_ENDPOINTS);
+                if merged.endpoints != existing.info.endpoints || merged.home_derp != existing.info.home_derp {
+                    existing.probe_gap = PROBE_COOLDOWN;
+                }
+                existing.info = merged;
+            } else {
+                st.peers
+                    .insert(info.node_key, PeerSlot::new(self.node_key.clone(), info.clone()));
+            }
+        }
+        st.peers.retain(|k, _| active_keys.contains(k));
+
+        let peers_changed = peers_from_overlay(&st) != prev_peers;
+        let status = TailnetStatus {
+            connected: true,
+            account: st.persisted.account_display(),
+            ipv4: st.persisted.ipv4.map_or_else(String::new, |ip| ip.to_string()),
+            peer_count: st.peers.len() as u32,
+            error: String::new(),
+        };
+        let home_derp = st.preferred_derp;
+        drop(st);
+
+        self.status_tx.send_if_modified(|cur| {
+            let changed = state_changed || peers_changed || *cur != status;
+            *cur = status;
+            changed
+        });
+        if home_derp != 0 {
+            let _ = self.derp_client(home_derp, true);
+        }
+        prev_pref != pref && pref != 0
+    }
+
+    fn probe_derp_stun(&self) {
+        let regions: Vec<(String, String, u16)> = {
+            let st = self.lock_overlay();
+            let pref = st.preferred_derp;
+            let mut list: Vec<_> = st.derp_map.regions.values().filter(|r| !r.avoid).collect();
+            list.sort_by_key(|r| (r.region_id != pref, r.region_id));
+            list.into_iter()
+                .flat_map(|r| &r.nodes)
+                .filter(|n| n.stun_port >= 0)
+                .take(2)
+                .map(|n| {
+                    let port = if n.stun_port > 0 { n.stun_port as u16 } else { 3478 };
+                    (n.ipv4.clone(), n.host_name.clone(), port)
+                })
+                .collect()
+        };
+        let Ok((_, req)) = binding_request() else { return };
+        let Some(udp4) = self.udp4.as_ref().map(Arc::clone) else { return };
+        tokio::spawn(async move {
+            for (ipv4, host, port) in regions {
+                let addr = if let Ok(ip) = ipv4.parse::<IpAddr>() {
+                    Some(SocketAddr::new(ip, port))
+                } else if !host.is_empty() {
+                    tokio::net::lookup_host((host.as_str(), port))
+                        .await
+                        .ok()
+                        .and_then(|mut it| it.find(SocketAddr::is_ipv4))
+                } else {
+                    None
+                };
+                if let Some(target) = addr {
+                    let _ = udp4.send_to(&req, target).await;
+                }
+            }
+        });
+    }
+}
