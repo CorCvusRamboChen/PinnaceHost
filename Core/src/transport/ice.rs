@@ -36,7 +36,7 @@ use webrtc_ice::url::Url;
 use webrtc_util::Conn;
 
 use super::quic;
-use super::{Connection, Error, PathKind, QUEUE};
+use super::{Connection, Error, Inbound, InboundQueue, PathKind, QUEUE, Writable};
 
 /// How long the client checks pairs once it has the answer, when both ends have relay candidates.
 const ICE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -500,7 +500,7 @@ pub(super) struct IcePath {
     local: SocketAddr,
     remote: SocketAddr,
     outbound: mpsc::UnboundedSender<Bytes>,
-    inbound: Mutex<mpsc::Receiver<Bytes>>,
+    inbound: InboundQueue,
 }
 
 impl IcePath {
@@ -533,7 +533,8 @@ impl IcePath {
         tokio::spawn(async move {
             let mut buffer = vec![0; DATAGRAM];
             while let Ok(length) = receiving.recv(&mut buffer).await {
-                if inbound_sender.send(Bytes::copy_from_slice(&buffer[..length])).await.is_err() {
+                let datagram = Inbound { payload: Bytes::copy_from_slice(&buffer[..length]), from: remote, to: None };
+                if inbound_sender.send(datagram).await.is_err() {
                     break;
                 }
             }
@@ -543,7 +544,7 @@ impl IcePath {
                 let _ = conn.send(&packet).await;
             }
         });
-        Ok(IcePath { agent, kind, pair, local, remote, outbound, inbound: Mutex::new(inbound) })
+        Ok(IcePath { agent, kind, pair, local, remote, outbound, inbound: InboundQueue::new(inbound) })
     }
 
     pub(super) fn pair(&self) -> &str {
@@ -721,30 +722,11 @@ impl AsyncUdpSocket for IcePath {
     }
 
     fn poll_recv(&self, cx: &mut Context, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> Poll<io::Result<usize>> {
-        let mut inbound = self.inbound.lock().unwrap_or_else(PoisonError::into_inner);
-        match inbound.poll_recv(cx) {
-            Poll::Ready(Some(packet)) => {
-                let length = packet.len().min(bufs[0].len());
-                bufs[0][..length].copy_from_slice(&packet[..length]);
-                meta[0] = RecvMeta { addr: self.remote, len: length, stride: length, ecn: None, dst_ip: None };
-                Poll::Ready(Ok(1))
-            }
-            Poll::Ready(None) | Poll::Pending => Poll::Pending,
-        }
+        self.inbound.poll_recv(cx, bufs, meta)
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
         Ok(self.local)
-    }
-}
-
-/// The channel is unbounded, so a send never has to wait for the pump.
-#[derive(Debug)]
-struct Writable;
-
-impl UdpPoller for Writable {
-    fn poll_writable(self: Pin<&mut Self>, _: &mut Context) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
     }
 }
 

@@ -6,13 +6,17 @@ mod ice;
 mod quic;
 mod stream;
 
-use std::io::{self, IoSlice};
-use std::net::SocketAddr;
-use std::pin::pin;
-use std::sync::{Arc, Weak};
+use std::io::{self, IoSlice, IoSliceMut};
+use std::net::{IpAddr, SocketAddr};
+use std::pin::{Pin, pin};
+use std::sync::{Arc, PoisonError, Weak};
+use std::task::{Context, Poll};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
+use quinn::UdpPoller;
+use quinn::udp::RecvMeta;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -526,6 +530,47 @@ where
     writer.write_all(&Frame::bottle(BOTTLE)?.encode()).await?;
     writer.flush().await?;
     Ok(())
+}
+
+/// A datagram for quinn on a socket made of channels, an ICE pair's or a Tailnet port's: who sent it, and to which of
+/// the socket's addresses when it has several.
+pub(crate) struct Inbound {
+    pub(crate) payload: Bytes,
+    pub(crate) from: SocketAddr,
+    pub(crate) to: Option<IpAddr>,
+}
+
+/// The receiving half of a socket made of channels.
+pub(crate) struct InboundQueue(std::sync::Mutex<mpsc::Receiver<Inbound>>);
+
+impl InboundQueue {
+    pub(crate) fn new(receiver: mpsc::Receiver<Inbound>) -> Self {
+        InboundQueue(std::sync::Mutex::new(receiver))
+    }
+
+    /// `AsyncUdpSocket::poll_recv`, a datagram at a time.
+    pub(crate) fn poll_recv(&self, cx: &mut Context, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> Poll<io::Result<usize>> {
+        let mut inbound = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match inbound.poll_recv(cx) {
+            Poll::Ready(Some(datagram)) => {
+                let length = datagram.payload.len().min(bufs[0].len());
+                bufs[0][..length].copy_from_slice(&datagram.payload[..length]);
+                meta[0] = RecvMeta { addr: datagram.from, len: length, stride: length, ecn: None, dst_ip: datagram.to };
+                Poll::Ready(Ok(1))
+            }
+            Poll::Ready(None) | Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// A socket made of channels never waits to send: a send goes to an unbounded queue, or out at once.
+#[derive(Debug)]
+pub(crate) struct Writable;
+
+impl UdpPoller for Writable {
+    fn poll_writable(self: Pin<&mut Self>, _: &mut Context) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
 }
 
 /// Caps overlay QUIC UDP payloads at 1340 bytes so outer IP/UDP + 8B Geneve + WireGuard + inner IP/UDP framing

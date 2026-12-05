@@ -31,7 +31,9 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::identity::Identity;
 use crate::tls::{self, AcceptedKeys};
-use crate::transport::{self, Answerer, Connection, PORT, PathKind, binding_request, binding_response};
+use crate::transport::{
+    self, Answerer, Connection, Inbound, InboundQueue, PORT, PathKind, Writable, binding_request, binding_response,
+};
 
 use control::{ControlSession, NetMapSnapshot, PeerInfo, RELAY_CAPABLE_VERSION};
 use derp::{DerpEvent, DerpHandle, DerpMap};
@@ -419,13 +421,6 @@ fn remember_endpoint(list: &mut Vec<SocketAddr>, addr: SocketAddr, cap: usize) -
     true
 }
 
-#[derive(Clone)]
-struct OverlayDatagram {
-    src: SocketAddr,
-    dst_ip: IpAddr,
-    payload: Bytes,
-}
-
 struct OverlayState {
     persisted: TailnetState,
     self_user_id: i64,
@@ -437,8 +432,8 @@ struct OverlayState {
     by_disco: HashMap<[u8; 32], [u8; 32]>,
     by_ip: HashMap<IpAddr, [u8; 32]>,
     derp_clients: HashMap<u16, DerpHandle>,
-    client_socket: Option<mpsc::Sender<OverlayDatagram>>,
-    host_socket: Option<mpsc::Sender<OverlayDatagram>>,
+    client_socket: Option<mpsc::Sender<Inbound>>,
+    host_socket: Option<mpsc::Sender<Inbound>>,
 }
 
 /// Live embedded Tailnet node shared across Host listener and/or Client `AfarChannel` dials.
@@ -567,7 +562,7 @@ impl TailnetNode {
     pub fn attach_listener(self: &Arc<Self>, answerer: &Answerer) -> Result<(), Error> {
         let (tx, rx) = mpsc::channel(SOCKET_QUEUE);
         self.lock_overlay().host_socket = Some(tx);
-        let socket = Arc::new(OverlaySocket { node: Arc::clone(self), port: PORT, inbound: Mutex::new(rx) });
+        let socket = Arc::new(OverlaySocket { node: Arc::clone(self), port: PORT, inbound: InboundQueue::new(rx) });
         let node_for_kind = Arc::clone(self);
         let handle = answerer.serve_overlay(socket, move |conn| node_for_kind.bind_connection(conn))?;
         let mut slot = self.listener_task.lock().unwrap_or_else(PoisonError::into_inner);
@@ -720,11 +715,7 @@ impl TailnetNode {
         }
         let (tx, rx) = mpsc::channel(SOCKET_QUEUE);
         self.lock_overlay().client_socket = Some(tx);
-        let socket = Arc::new(OverlaySocket {
-            node: Arc::clone(self),
-            port: CLIENT_PORT,
-            inbound: Mutex::new(rx),
-        });
+        let socket = Arc::new(OverlaySocket { node: Arc::clone(self), port: CLIENT_PORT, inbound: InboundQueue::new(rx) });
         let runtime = quinn::default_runtime()?;
         let cfg = transport::overlay_endpoint_config();
         let ep = quinn::Endpoint::new_with_abstract_socket(cfg, None, socket, runtime).ok()?;
@@ -1662,7 +1653,9 @@ impl TailnetNode {
                                 _ => None,
                             };
                             if let Some(tx) = target_tx {
-                                delivery = Some((tx, OverlayDatagram { src, dst_ip: dst.ip(), payload }));
+                                // The overlay socket is dual-stack, so quinn sees IPv4 as mapped IPv6.
+                                let from = SocketAddr::new(to_dual(src.ip()), src.port());
+                                delivery = Some((tx, Inbound { payload, from, to: Some(to_dual(dst.ip())) }));
                             }
                         }
                     }
@@ -1765,11 +1758,18 @@ fn is_private_lan_ip(ip: IpAddr) -> bool {
     }
 }
 
+fn to_dual(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V6(v4.to_ipv6_mapped()),
+        IpAddr::V6(v6) => IpAddr::V6(v6),
+    }
+}
+
 /// Userspace `quinn::AsyncUdpSocket` backed by `TailnetNode` (`CLIENT_PORT` for outgoing dials, `PORT` for listener).
 struct OverlaySocket {
     node: Arc<TailnetNode>,
     port: u16,
-    inbound: Mutex<mpsc::Receiver<OverlayDatagram>>,
+    inbound: InboundQueue,
 }
 
 impl Debug for OverlaySocket {
@@ -1780,7 +1780,7 @@ impl Debug for OverlaySocket {
 
 impl AsyncUdpSocket for OverlaySocket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        Box::pin(AlwaysWritable)
+        Box::pin(Writable)
     }
 
     fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
@@ -1808,39 +1808,11 @@ impl AsyncUdpSocket for OverlaySocket {
     }
 
     fn poll_recv(&self, cx: &mut Context, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> Poll<io::Result<usize>> {
-        let mut rx = self.inbound.lock().unwrap_or_else(PoisonError::into_inner);
-        match rx.poll_recv(cx) {
-            Poll::Ready(Some(dgram)) => {
-                let len = dgram.payload.len().min(bufs[0].len());
-                bufs[0][..len].copy_from_slice(&dgram.payload[..len]);
-                let to_dual = |ip: IpAddr| match ip {
-                    IpAddr::V4(v4) => IpAddr::V6(v4.to_ipv6_mapped()),
-                    IpAddr::V6(v6) => IpAddr::V6(v6),
-                };
-                meta[0] = RecvMeta {
-                    addr: SocketAddr::new(to_dual(dgram.src.ip()), dgram.src.port()),
-                    len,
-                    stride: len,
-                    ecn: None,
-                    dst_ip: Some(to_dual(dgram.dst_ip)),
-                };
-                Poll::Ready(Ok(1))
-            }
-            Poll::Ready(None) | Poll::Pending => Poll::Pending,
-        }
+        self.inbound.poll_recv(cx, bufs, meta)
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
         Ok(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), self.port))
-    }
-}
-
-#[derive(Debug)]
-struct AlwaysWritable;
-
-impl UdpPoller for AlwaysWritable {
-    fn poll_writable(self: Pin<&mut Self>, _: &mut Context) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
     }
 }
 
