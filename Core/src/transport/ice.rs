@@ -613,23 +613,9 @@ impl IcePath {
             return Err(Error::Closed);
         }
         tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    incoming = ep.accept() => {
-                        let Some(incoming) = incoming else { break };
-                        let (ep, tx) = (ep.clone(), handoff.clone());
-                        tokio::spawn(super::take_in(
-                            async move {
-                                let conn = quic::accept(incoming, ep).await?;
-                                conn.set_path_kind(kind);
-                                Ok(conn)
-                            },
-                            tx,
-                        ));
-                    }
-                    () = handoff.closed() => break,
-                    () = path.closed() => break,
-                }
+            tokio::select! {
+                () = quic::serve(ep, handoff, move |conn| conn.set_path_kind(kind)) => {}
+                () = path.closed() => {}
             }
             path.close(b"closed");
         });

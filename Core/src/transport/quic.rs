@@ -175,10 +175,26 @@ fn verified_key(connection: &quinn::Connection) -> Result<String, Error> {
     Ok(peer_key(certificates.as_deref().map(Vec::as_slice))?)
 }
 
-/// Serves QUIC clients until the endpoint closes.
-pub(super) async fn serve(endpoint: quinn::Endpoint, connections: mpsc::Sender<Connection>) {
-    while let Some(incoming) = endpoint.accept().await {
-        tokio::spawn(take_in(accept(incoming, endpoint.clone()), connections.clone()));
+/// Takes QUIC clients in until the endpoint closes or the listener that `connections` feeds does, each made ready by
+/// `prepare` before it is handed on.
+pub(super) async fn serve<F>(endpoint: quinn::Endpoint, connections: mpsc::Sender<Connection>, prepare: F)
+where
+    F: Fn(&mut Connection) + Send + Sync + 'static,
+{
+    let prepare = Arc::new(prepare);
+    loop {
+        let incoming = tokio::select! {
+            incoming = endpoint.accept() => incoming,
+            () = connections.closed() => None,
+        };
+        let Some(incoming) = incoming else { return };
+        let (endpoint, prepare) = (endpoint.clone(), Arc::clone(&prepare));
+        let handshake = async move {
+            let mut connection = accept(incoming, endpoint).await?;
+            prepare(&mut connection);
+            Ok(connection)
+        };
+        tokio::spawn(take_in(handshake, connections.clone()));
     }
 }
 

@@ -596,7 +596,7 @@ impl Listener {
         let (sender, connections) = mpsc::channel(QUEUE);
         let handles = vec![
             tokio::spawn(stream::serve(tcp, config, sender.clone())),
-            tokio::spawn(quic::serve(endpoint, sender.clone())),
+            tokio::spawn(quic::serve(endpoint, sender.clone(), |_| {})),
         ];
         Ok(Listener { address, connections, server, handoff: sender, _tasks: Tasks { handles, quic: None } })
     }
@@ -661,35 +661,12 @@ impl Answerer {
         F: Fn(&mut Connection) + Send + Sync + 'static,
     {
         let runtime = quinn::default_runtime().ok_or_else(|| Error::QuicConfig("no async runtime".into()))?;
-        let ep = quinn::Endpoint::new_with_abstract_socket(
-            overlay_endpoint_config(),
-            Some(self.server.clone()),
-            socket,
-            runtime,
-        )?;
+        let endpoint =
+            quinn::Endpoint::new_with_abstract_socket(overlay_endpoint_config(), Some(self.server.clone()), socket, runtime)?;
         let handoff = self.handoff.clone();
-        let on_accept = Arc::new(on_accept);
         Ok(tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    incoming = ep.accept() => {
-                        let Some(incoming) = incoming else { break };
-                        let (ep_c, tx, hook) = (ep.clone(), handoff.clone(), on_accept.clone());
-                        tokio::spawn(take_in(
-                            async move {
-                                let mut conn = quic::accept(incoming, ep_c).await?;
-                                hook(&mut conn);
-                                Ok(conn)
-                            },
-                            tx,
-                        ));
-                    }
-                    () = handoff.closed() => {
-                        ep.close(quinn::VarInt::from_u32(0), b"listener closed");
-                        break;
-                    }
-                }
-            }
+            quic::serve(endpoint.clone(), handoff, on_accept).await;
+            endpoint.close(quinn::VarInt::from_u32(0), b"listener closed");
         }))
     }
 }
