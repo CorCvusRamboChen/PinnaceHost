@@ -31,7 +31,10 @@ final class HostPermissions {
   /// Opens the permission's pane in System Settings with a panel beside it, from which Pinnace Host can be dragged into
   /// the list.
   @ObservationIgnored private let settingsGuide = PermissionFlow.makeController(
-    configuration: .init(requiredAppURLs: [Bundle.main.bundleURL], localeIdentifier: "zh-Hans")
+    configuration: .init(
+      requiredAppURLs: [Bundle.main.bundleURL],
+      localeIdentifier: Bundle.main.preferredLocalizations.first
+    )
   )
 
   init() {

@@ -19,25 +19,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "另一台裝置"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "別のデバイス"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Другое устройство"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Başka Bir Cihaz"
           }
         }
@@ -61,25 +61,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "無法在鑰匙圈中讀取或建立這台 Mac 的密鑰"
+            "state" : "translated",
+            "value" : "無法在鑰匙圈中讀取或建立這台 Mac 的金鑰"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "キーチェーンでこのMacの鍵を読み込むことも作成することもできません。"
+            "state" : "translated",
+            "value" : "キーチェーンでこの Mac の鍵を読み込むことも作成することもできません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Не удается прочитать или создать ключ этого Mac в связке ключей."
+            "state" : "translated",
+            "value" : "Не удаётся прочитать или создать ключ этого Mac в связке ключей."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu Mac’in anahtarı Anahtar Zinciri’nde okunamıyor veya oluşturulamıyor."
           }
         }
@@ -103,25 +103,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "無法啟動監聽服務：%1$(detail)@"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "接続を待ち受けられません: %1$(detail)@"
+            "state" : "translated",
+            "value" : "接続を待ち受けられません：%1$(detail)@"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Не удается ожидать подключения: %1$(detail)@"
+            "state" : "translated",
+            "value" : "Не удаётся ожидать подключения: %1$(detail)@"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bağlantılar dinlenemiyor: %1$(detail)@"
           }
         }

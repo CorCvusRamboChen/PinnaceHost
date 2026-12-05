@@ -18,6 +18,8 @@ A line that is meant to hold such text, as keywords matched against an app's own
 
 Runs on Linux and macOS with the system Python; exits 1 when anything fails.
 """
+from __future__ import annotations
+
 import json
 import pathlib
 import re

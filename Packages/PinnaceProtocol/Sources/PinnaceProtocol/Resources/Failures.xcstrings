@@ -19,25 +19,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "需要輔助使用權限：請在 Mac「系統設定 → 隱私權與安全性 → 輔助使用」中允許 Pinnace Host"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host には Mac のアクセシビリティ権限が必要です。「システム設定」>「プライバシーとセキュリティ」>「アクセシビリティ」で許可してください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host требуется разрешение «Универсальный доступ» на Mac. Включите его в разделе «Системные настройки» > «Конфиденциальность и безопасность» > «Универсальный доступ»."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host, Mac'te Erişilebilirlik izni gerektiriyor. Sistem Ayarları > Gizlilik ve Güvenlik > Erişilebilirlik bölümünden izin verin."
           }
         }
@@ -61,25 +61,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac 上未安裝 %1$(app)@"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac に %1$(app)@ がインストールされていません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Приложение %1$(app)@ не установлено на Mac."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "%1$(app)@ Mac'te yüklü değil."
           }
         }
@@ -103,25 +103,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "無法錄製 Mac 的聲音，請在「系統設定 → 隱私權與安全性 → 螢幕與系統錄音」中允許 Pinnace Host"
+            "state" : "translated",
+            "value" : "無法錄製 Mac 的聲音，請在「系統設定 → 隱私權與安全性 → 螢幕與系統音訊錄製」中允許 Pinnace Host"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host は Mac のサウンドを録音できません。「システム設定」>「プライバシーとセキュリティ」>「画面収録とシステムオーディオ録音」で許可してください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host не может записывать звук Mac. Разрешите это в разделе «Системные настройки» > «Конфиденциальность и безопасность» > «Запись экрана и системного аудио»."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host, Mac'in sesini kaydedemiyor. Sistem Ayarları > Gizlilik ve Güvenlik > Ekran ve Sistem Sesi Kaydı bölümünden izin verin."
           }
         }
@@ -145,25 +145,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "無法把視窗移到這台裝置的螢幕上"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "ウインドウをこのデバイスの画面に移動できません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Не удаётся переместить окно на экран этого устройства."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pencere bu cihazın ekranına taşınamıyor."
           }
         }
@@ -187,25 +187,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "選單或 Touch Bar 已變更，請重試"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "メニューまたは Touch Bar が変更されました。もう一度お試しください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Меню или Touch Bar изменились. Повторите попытку."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Menü veya Touch Bar değişti. Tekrar deneyin."
           }
         }
@@ -229,25 +229,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "這個視窗沒有關閉按鈕"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "このウインドウには閉じるボタンがありません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "У этого окна нет кнопки закрытия."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu pencerenin kapatma düğmesi yok."
           }
         }
@@ -271,25 +271,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "目前的 App 沒有選單列"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "現在の App にはメニューバーがありません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "У текущего приложения нет строки меню."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Geçerli uygulamanın menü çubuğu yok."
           }
         }
@@ -313,25 +313,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Dock 裡沒有這個 App"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "この App は Dock にありません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Этого приложения нет в Dock."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu uygulama Dock'ta yok."
           }
         }
@@ -355,25 +355,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "App 沒有回應"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "App が応答していません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Приложение не отвечает."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Uygulama yanıt vermiyor."
           }
         }
@@ -397,25 +397,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "App 沒有可用的視窗，可能是背景或選單列 App"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "App に表示できるウインドウがありません。バックグラウンドやメニューバーで動作する App かもしれません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "У приложения нет окна, которое можно показать. Возможно, оно работает в фоне или в строке меню."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Uygulamanın gösterilecek penceresi yok. Arka planda veya menü çubuğunda çalışıyor olabilir."
           }
         }
@@ -439,25 +439,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "無法打開 App：%1$(detail)@"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "App を開けませんでした：%1$(detail)@"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Не удалось открыть приложение: %1$(detail)@"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Uygulama açılamadı: %1$(detail)@"
           }
         }
@@ -481,25 +481,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac 無法完成操作：%1$(detail)@"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac でこの操作を完了できませんでした：%1$(detail)@"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac не удалось выполнить действие: %1$(detail)@"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac bu işlemi yapamadı: %1$(detail)@"
           }
         }
@@ -523,25 +523,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac 螢幕目前已鎖定，請解鎖後再傳送操作"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac の画面がロックされています。ロックを解除してからもう一度お試しください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Экран Mac заблокирован. Разблокируйте его и повторите попытку."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac'in ekranı kilitli. Kilidi açıp tekrar deneyin."
           }
         }
@@ -565,25 +565,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "需要螢幕錄製權限：在 Mac 的「系統設定 → 隱私權與安全性 → 螢幕與系統錄音」中允許 Pinnace Host"
+            "state" : "translated",
+            "value" : "需要螢幕錄製權限：在 Mac 的「系統設定 → 隱私權與安全性 → 螢幕與系統音訊錄製」中允許 Pinnace Host"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host には Mac の画面収録の権限が必要です。「システム設定」>「プライバシーとセキュリティ」>「画面収録とシステムオーディオ録音」で許可してください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host требуется разрешение на запись экрана на Mac. Включите его в разделе «Системные настройки» > «Конфиденциальность и безопасность» > «Запись экрана и системного аудио»."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host, Mac'te ekran kaydı izni gerektiriyor. Sistem Ayarları > Gizlilik ve Güvenlik > Ekran ve Sistem Sesi Kaydı bölümünden izin verin."
           }
         }
@@ -607,25 +607,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "App 沒有關閉這個視窗，可能在等你確認是否儲存"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "App はこのウインドウを閉じませんでした。保存するかどうかの確認を待っている可能性があります。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Приложение не закрыло это окно. Возможно, оно спрашивает, сохранить ли изменения."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Uygulama bu pencereyi kapatmadı. Kaydedip kaydetmeyeceğinizi soruyor olabilir."
           }
         }
@@ -649,25 +649,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "無法讀取已儲存的 Tailscale 登入資訊，請重新登入（%1$(detail)@）"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "保存された Tailscale のサインイン情報を読み込めません。もう一度サインインしてください。（%1$(detail)@）"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Не удаётся прочитать сохранённый вход в Tailscale. Войдите снова. (%1$(detail)@)"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Kayıtlı Tailscale girişi okunamıyor. Tekrar giriş yapın. (%1$(detail)@)"
           }
         }
@@ -691,25 +691,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale 節點金鑰已過期，請重新登入"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "このデバイスの Tailscale キーの有効期限が切れました。もう一度サインインして更新してください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Срок действия ключа Tailscale на этом устройстве истёк. Войдите снова, чтобы обновить его."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu cihazın Tailscale anahtarının süresi doldu. Yenilemek için tekrar giriş yapın."
           }
         }
@@ -733,25 +733,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale 登入工作階段已結束"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "この Tailscale のサインインはすでに終了しています。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Этот вход в Tailscale уже завершён."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu Tailscale girişi zaten sona erdi."
           }
         }
@@ -775,25 +775,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale 登入等待逾時，請重試"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale のサインインがタイムアウトしました。もう一度お試しください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Время ожидания входа в Tailscale истекло. Повторите попытку."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale girişi zaman aşımına uğradı. Tekrar deneyin."
           }
         }
@@ -817,25 +817,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale 節點已從控制台移除，請重新登入"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "このデバイスは Tailscale の管理コンソールから削除されました。もう一度サインインしてください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Это устройство удалено из консоли администратора Tailscale. Войдите снова."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu cihaz Tailscale yönetim konsolundan kaldırıldı. Tekrar giriş yapın."
           }
         }
@@ -859,25 +859,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale 伺服器未傳回登入連結"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale サーバからサインイン用のリンクが返されませんでした。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Сервер Tailscale не прислал ссылку для входа."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale sunucusu bir giriş bağlantısı vermedi."
           }
         }
@@ -901,25 +901,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale 連線失敗：%1$(detail)@"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale に接続できませんでした：%1$(detail)@"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Не удалось подключиться к Tailscale: %1$(detail)@"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale bağlanamadı: %1$(detail)@"
           }
         }
@@ -943,25 +943,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale 伺服器拒絕了請求：%1$(message)@"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale サーバに拒否されました：%1$(message)@"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Сервер Tailscale отказал: %1$(message)@"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale sunucusu reddetti: %1$(message)@"
           }
         }
@@ -985,25 +985,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "找不到對應的本機對話檔案"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac 上にこの会話のファイルが見つかりません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Файл этого разговора не найден на Mac."
+            "state" : "translated",
+            "value" : "Файл этого диалога не найден на Mac."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu konuşmanın dosyası Mac'te bulunamadı."
           }
         }
@@ -1027,25 +1027,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "不支援的外掛類型：%1$(provider)@"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host には「%1$(provider)@」用のプラグインがありません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "В Pinnace Host нет плагина для «%1$(provider)@»."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host'ta “%1$(provider)@” için eklenti yok."
           }
         }
@@ -1069,25 +1069,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "這台裝置無法解碼 HEVC 影片和 AAC-ELD 聲音"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "このデバイスは HEVC ビデオと AAC-ELD オーディオをデコードできません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Это устройство не может декодировать видео HEVC и звук AAC-ELD."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu cihaz HEVC videoyu ve AAC-ELD sesi çözemiyor."
           }
         }
@@ -1111,25 +1111,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "無法為這台裝置建立虛擬顯示器"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac でこのデバイス用の仮想ディスプレイを用意できませんでした。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac не удалось создать виртуальный дисплей для этого устройства."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac bu cihaz için sanal ekran oluşturamadı."
           }
         }
@@ -1153,25 +1153,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "視窗已關閉"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "ウインドウは閉じられました。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Окно закрыто."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pencere kapatıldı."
           }
         }
@@ -1195,25 +1195,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "無法存取這個視窗：它可能在 Mac 的另一個桌面或全螢幕空間裡"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "このウインドウにアクセスできません。Mac の別のデスクトップやフルスクリーンの操作スペースにある可能性があります。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Это окно недоступно. Возможно, оно на другом рабочем столе или в полноэкранном пространстве Mac."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu pencereye ulaşılamıyor. Mac'te başka bir masaüstünde veya tam ekran alanında olabilir."
           }
         }

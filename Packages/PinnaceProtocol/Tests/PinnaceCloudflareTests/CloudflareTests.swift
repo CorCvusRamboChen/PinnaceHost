@@ -58,7 +58,8 @@ struct CloudflareOAuthTests {
       }
     }
     guard case .denied(let reason)? = error else {
-      return Issue.record("Expected a denial, got \(String(describing: error))")
+      Issue.record("Expected a denial, got \(String(describing: error))")
+      return
     }
     #expect(reason == "The resource owner denied the request")
     // Cloudflare's own words go into the sentence the person reads, whatever its language.

@@ -19,25 +19,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "用於在這台裝置上點按、捲動與打字。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "このMacでクリック、スクロール、入力するために使用します。"
+            "state" : "translated",
+            "value" : "この Mac でクリック、スクロール、入力するために使用します。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Позволяет нажимать, прокручивать и печатать на этом Mac."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu Mac’te tıklamak, kaydırmak ve yazmak için kullanılır."
           }
         }
@@ -61,25 +61,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "與這台裝置登入了相同 iCloud 或 Cloudflare 帳號的用戶端很快就會出現在這裡。"
+            "state" : "translated",
+            "value" : "與這台 Mac 登入相同 iCloud 或 Cloudflare 帳號的裝置很快就會出現在這裡。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "このMacと同じiCloudまたはCloudflareアカウントにサインインしているデバイスが、まもなくここに表示されます。"
+            "state" : "translated",
+            "value" : "この Mac と同じ iCloud または Cloudflare アカウントにサインインしているデバイスが、まもなくここに表示されます。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Устройства, на которых выполнен вход в ту же учетную запись iCloud или Cloudflare, что и на этом Mac, скоро появятся здесь."
+            "state" : "translated",
+            "value" : "Устройства, на которых выполнен вход в ту же учётную запись iCloud или Cloudflare, что и на этом Mac, скоро появятся здесь."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu Mac ile aynı iCloud veya Cloudflare hesabına giriş yapmış cihazlar kısa süre içinde burada görünecek."
           }
         }
@@ -103,25 +103,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "與這台裝置登入了相同 iCloud 帳號的用戶端很快就會出現在這裡。"
+            "state" : "translated",
+            "value" : "與這台 Mac 登入相同 iCloud 帳號的裝置很快就會出現在這裡。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "このMacと同じiCloudアカウントにサインインしているデバイスが、まもなくここに表示されます。"
+            "state" : "translated",
+            "value" : "この Mac と同じ iCloud アカウントにサインインしているデバイスが、まもなくここに表示されます。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Устройства, на которых выполнен вход в ту же учетную запись iCloud, что и на этом Mac, скоро появятся здесь."
+            "state" : "translated",
+            "value" : "Устройства, на которых выполнен вход в ту же учётную запись iCloud, что и на этом Mac, скоро появятся здесь."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu Mac ile aynı iCloud hesabına giriş yapmış cihazlar kısa süre içinde burada görünecek."
           }
         }
@@ -145,25 +145,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "授權"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "許可"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Разрешить"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "İzin Ver"
           }
         }
@@ -187,25 +187,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "已允許"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "許可済み"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Разрешено"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "İzin Verildi"
           }
         }
@@ -229,25 +229,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "相機"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "カメラ"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Камера"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Kamera"
           }
         }
@@ -271,25 +271,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "請在「系統設定」›「一般」›「登入項目與延伸功能」中允許「Pinnace 相機」。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "「システム設定」>「一般」>「ログイン項目と機能拡張」で「Pinnace カメラ」を許可してください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Разрешите «Камера Pinnace» в разделе «Системные настройки» › «Основные» › «Объекты входа и расширения»."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Sistem Ayarları › Genel › Giriş Öğeleri ve Uzantılar’da “Pinnace Kamera” için izin verin."
           }
         }
@@ -313,25 +313,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "正在檢查安裝狀態。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "インストール状況を確認しています。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Проверка установки."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Yükleme durumu denetleniyor."
           }
         }
@@ -355,25 +355,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "沒有裝上，可以再試一次。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "インストールできませんでした。もう一度お試しください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Не удалось установить. Попробуйте еще раз."
+            "state" : "translated",
+            "value" : "Не удалось установить. Попробуйте ещё раз."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Yüklenemedi. Tekrar deneyebilirsiniz."
           }
         }
@@ -397,25 +397,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "安裝後，Mac 上的 App 可以把 iPhone 當作「Pinnace 相機」使用；只有它們在使用時，iPhone 才會開啟相機。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "インストールすると、Mac上のアプリがiPhoneを「Pinnace カメラ」として使用できます。iPhoneのカメラは、アプリが使用しているときだけオンになります。"
+            "state" : "translated",
+            "value" : "インストールすると、Mac 上の App が iPhone を「Pinnace カメラ」として使用できます。iPhone のカメラは、App が使用しているときだけオンになります。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "После установки приложения на Mac смогут использовать iPhone как «Камера Pinnace»; камера iPhone включается, только пока они ее используют."
+            "state" : "translated",
+            "value" : "После установки приложения на Mac смогут использовать iPhone как «Камера Pinnace»; камера iPhone включается, только пока они её используют."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Yüklendikten sonra Mac’teki uygulamalar iPhone’unuzu “Pinnace Kamera” olarak kullanabilir; iPhone kamerayı yalnızca onlar kullanırken açar."
           }
         }
@@ -439,25 +439,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac 上的 App 可以使用 iPhone 的相機。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Mac上のアプリでiPhoneのカメラを使用できます。"
+            "state" : "translated",
+            "value" : "Mac 上の App で iPhone のカメラを使用できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Приложения на Mac могут использовать камеру iPhone."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mac’teki uygulamalar iPhone’unuzun kamerasını kullanabilir."
           }
         }
@@ -481,25 +481,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "需要安裝一個系統延伸功能，並在系統設定中允許一次。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "システム機能拡張をインストールし、システム設定で一度許可する必要があります。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Нужно установить системное расширение и один раз разрешить его в Системных настройках."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bir sistem uzantısı yüklenmeli ve Sistem Ayarları’nda bir kez izin verilmelidir."
           }
         }
@@ -523,25 +523,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "在手機上安裝 Pinnace 用戶端，即可隨時連線這台裝置。"
+            "state" : "translated",
+            "value" : "在手機上安裝 Pinnace，即可隨時連線這台 Mac。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "スマートフォンにPinnaceをインストールすると、いつでもこのMacに接続できます。"
+            "state" : "translated",
+            "value" : "スマートフォンに Pinnace をインストールすると、いつでもこの Mac に接続できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Установите Pinnace на телефон, чтобы подключаться к этому Mac в любое время."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu Mac’e istediğiniz zaman bağlanmak için telefonunuza Pinnace’i yükleyin."
           }
         }
@@ -565,25 +565,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "用戶端"
+            "state" : "translated",
+            "value" : "裝置"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "デバイス"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Устройства"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Cihazlar"
           }
         }
@@ -607,25 +607,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "加入用戶端"
+            "state" : "translated",
+            "value" : "加入裝置"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "デバイスを追加"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Добавьте устройство"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Cihaz Ekleyin"
           }
         }
@@ -649,25 +649,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "借助 Cloudflare 提供的服務，讓這台裝置更便捷地在網際網路上與用戶端建立遠端連線。"
+            "state" : "translated",
+            "value" : "透過 Cloudflare 提供的服務，讓你的裝置更輕鬆地經由網路遠端連線這台 Mac。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Cloudflareのサービスを利用して、インターネット経由でデバイスからこのMacに簡単に接続できるようにします。"
+            "state" : "translated",
+            "value" : "Cloudflare のサービスを利用して、インターネット経由でデバイスからこの Mac に簡単に接続できるようにします。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Сервисы Cloudflare помогают устройствам проще подключаться к этому Mac через интернет."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Cloudflare hizmetleriyle cihazlarınız bu Mac’e internet üzerinden daha kolay bağlanır."
           }
         }
@@ -691,25 +691,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "同一 iCloud 帳號下的裝置會自動透過 CloudKit 建立異地直連；登入 Cloudflare 還能支援跨帳號連線，並在直連受阻時提供 TURN 中繼。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "同じiCloudアカウントのデバイスは、CloudKitを通じて離れた場所からでも自動的に直接接続します。Cloudflareにサインインすると別のアカウントのデバイスとも接続でき、直接接続できない場合はTURNで中継します。"
+            "state" : "translated",
+            "value" : "同じ iCloud アカウントのデバイスは、CloudKit を通じて離れた場所からでも自動的に直接接続します。Cloudflare にサインインすると別のアカウントのデバイスとも接続でき、直接接続できない場合は TURN で中継します。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Устройства с той же учетной записью iCloud подключаются напрямую издалека через CloudKit. Вход в Cloudflare позволяет подключаться и с других учетных записей, а если прямое подключение невозможно, данные передаются через TURN."
+            "state" : "translated",
+            "value" : "Устройства с той же учётной записью iCloud подключаются напрямую издалека через CloudKit. Вход в Cloudflare позволяет подключаться и с других учётных записей, а если прямое подключение невозможно, данные передаются через TURN."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Aynı iCloud hesabındaki cihazlar CloudKit üzerinden uzaktan otomatik olarak doğrudan bağlanır. Cloudflare’e giriş yapmak başka hesaplardaki cihazların da bağlanmasını sağlar ve doğrudan bağlantı engellendiğinde TURN üzerinden aktarır."
           }
         }
@@ -733,25 +733,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "透過 Cloudflare 強化連線體驗"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Cloudflareで接続を強化"
+            "state" : "translated",
+            "value" : "Cloudflare で接続を強化"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Улучшенное подключение через Cloudflare"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Cloudflare ile Daha İyi Bağlan"
           }
         }
@@ -775,25 +775,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "用手機掃描 QR 碼，或在瀏覽器中前往 **pinnace.app**。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "スマートフォンでQRコードをスキャンするか、ブラウザで **pinnace.app** にアクセスしてください。"
+            "state" : "translated",
+            "value" : "スマートフォンで QR コードをスキャンするか、ブラウザで **pinnace.app** にアクセスしてください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Отсканируйте QR-код телефоном или откройте **pinnace.app** в браузере."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "QR kodunu telefonunuzla tarayın veya tarayıcıda **pinnace.app** adresini ziyaret edin."
           }
         }
@@ -817,25 +817,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "下載用戶端"
+            "state" : "translated",
+            "value" : "取得 App"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "アプリを入手"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Загрузите приложение"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Uygulamayı Edinin"
           }
         }
@@ -859,25 +859,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "客製化的協定與高效的組網方案，讓你無論身在何處都能輕鬆連線。"
+            "state" : "translated",
+            "value" : "客製化的協定與高效的網路連線方案，讓你無論身在何處都能輕鬆連線。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "独自のプロトコルと効率的なネットワーク構成で、どこからでも簡単に接続できます。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Собственный протокол и эффективная сеть позволяют легко подключаться, где бы вы ни были."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Özel protokol ve verimli ağ yapısı sayesinde nerede olursanız olun kolayca bağlanın."
           }
         }
@@ -901,25 +901,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "穩健的連線體驗"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "安定した接続"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Надежное подключение"
+            "state" : "translated",
+            "value" : "Надёжное подключение"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Güvenilir Bağlantı"
           }
         }
@@ -943,25 +943,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace 經過精心打磨，為你帶來優雅高效的遠端桌面體驗。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "細部まで磨き上げられたPinnaceが、エレガントで効率的なリモートデスクトップ体験をお届けします。"
+            "state" : "translated",
+            "value" : "細部まで磨き上げられた Pinnace が、エレガントで効率的なリモートデスクトップ体験をお届けします。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Pinnace тщательно продуман, чтобы удаленный рабочий стол был удобным и быстрым."
+            "state" : "translated",
+            "value" : "Pinnace тщательно продуман, чтобы удалённый рабочий стол был удобным и быстрым."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace, zarif ve verimli bir uzak masaüstü deneyimi için özenle geliştirildi."
           }
         }
@@ -985,25 +985,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "專為行動裝置設計"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "モバイルのためのデザイン"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Создано для мобильных устройств"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Mobil İçin Tasarlandı"
           }
         }
@@ -1027,25 +1027,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace 伺服器端完全開源，遠端資料全程加密，也絕不與他人分享。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Pinnaceのサーバ側は完全にオープンソースで、リモートのデータは常に暗号化され、他者と共有されることはありません。"
+            "state" : "translated",
+            "value" : "Pinnace のサーバ側は完全にオープンソースで、リモートのデータは常に暗号化され、他者と共有されることはありません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Серверная часть Pinnace полностью открыта, удаленные данные всегда зашифрованы и никому не передаются."
+            "state" : "translated",
+            "value" : "Серверная часть Pinnace полностью открыта, удалённые данные всегда зашифрованы и никому не передаются."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace’in sunucu tarafı tamamen açık kaynaktır; uzak veriler baştan sona şifrelenir ve kimseyle paylaşılmaz."
           }
         }
@@ -1069,25 +1069,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "全面的隱私保護"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "徹底したプライバシー保護"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Полная конфиденциальность"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Kapsamlı Gizlilik"
           }
         }
@@ -1111,25 +1111,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "安裝"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "インストール"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Установить"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Yükle"
           }
         }
@@ -1153,25 +1153,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "已安裝"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "インストール済み"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Установлено"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Yüklendi"
           }
         }
@@ -1195,25 +1195,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "IP 位址"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "IPアドレス"
+            "state" : "translated",
+            "value" : "IP アドレス"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "IP-адрес"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "IP Adresi"
           }
         }
@@ -1237,25 +1237,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "無法在鑰匙圈中讀取或建立這台裝置的密鑰，用戶端暫時無法連線。"
+            "state" : "translated",
+            "value" : "無法在鑰匙圈中讀取或建立這台 Mac 的金鑰，裝置暫時無法連線。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "キーチェーンでこのMacの鍵を読み込むことも作成することもできないため、現在デバイスから接続できません。"
+            "state" : "translated",
+            "value" : "キーチェーンでこの Mac の鍵を読み込むことも作成することもできないため、現在デバイスから接続できません。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Не удается прочитать или создать ключ этого Mac в связке ключей, поэтому устройства пока не могут подключиться."
+            "state" : "translated",
+            "value" : "Не удаётся прочитать или создать ключ этого Mac в связке ключей, поэтому устройства пока не могут подключиться."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu Mac’in anahtarı Anahtar Zinciri’nde okunamadığı veya oluşturulamadığı için cihazlar şimdilik bağlanamıyor."
           }
         }
@@ -1279,25 +1279,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "稍後再說"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "後で"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Не сейчас"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Şimdi Değil"
           }
         }
@@ -1321,25 +1321,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "本地網路名稱"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "ローカルネットワーク名"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Локальное сетевое имя"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Yerel Ağ Adı"
           }
         }
@@ -1363,25 +1363,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "本地網路"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "ローカルネットワーク"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Локальная сеть"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Yerel Ağ"
           }
         }
@@ -1405,25 +1405,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "用戶端在同一網路中時，會透過本地網路名稱或勾選的 IP 位址連線這台裝置。"
+            "state" : "translated",
+            "value" : "同一網路中的裝置會透過本地網路名稱或勾選的 IP 位址連線這台 Mac。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "同じネットワーク上のデバイスは、ローカルネットワーク名またはチェックしたIPアドレスでこのMacに接続します。"
+            "state" : "translated",
+            "value" : "同じネットワーク上のデバイスは、ローカルネットワーク名またはチェックした IP アドレスでこの Mac に接続します。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Устройства в той же сети подключаются к этому Mac по его локальному сетевому имени или по отмеченным IP-адресам."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Aynı ağdaki cihazlar bu Mac’e yerel ağ adı veya işaretlenen IP adresleriyle bağlanır."
           }
         }
@@ -1447,26 +1447,26 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "其他用戶端：在用戶端上點一下「加入裝置」，再按一下上方的「加入新裝置」，依照提示輸入數字和這台裝置的登入密碼。若用戶端沒有找到這台裝置，請選擇「手動輸入詳細資訊」，位址填寫 %1$(address)@，埠留空。"
+            "state" : "translated",
+            "value" : "其他裝置：在裝置的 Pinnace 中點一下「加入裝置」，再按一下上方的「加入新裝置」，依照提示輸入數字和這台 Mac 的登入密碼。若裝置沒有找到這台 Mac，請選擇「手動輸入詳細資訊」，位址填寫 %1$(address)@，通訊埠留空。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "その他のデバイス：デバイスのPinnaceで「デバイスを追加」をタップし、上の「新しいデバイスを追加」をクリックして、表示に従って数字とこのMacのログインパスワードを入力します。デバイスがこのMacを見つけられない場合は、「詳細を手動で入力」を選び、アドレスに %1$(address)@ を入力し、ポートは空欄のままにします。"
+            "state" : "translated",
+            "value" : "その他のデバイス：デバイスの Pinnace で「デバイスを追加」をタップし、上の「新しいデバイスを追加」をクリックして、表示に従って数字とこの Mac のログインパスワードを入力します。デバイスがこの Mac を見つけられない場合は、「詳細を手動で入力」を選び、アドレスに %1$(address)@ を入力し、ポートは空欄のままにします。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Другие устройства: в Pinnace на устройстве коснитесь «Добавить устройство», затем нажмите «Добавить новое устройство» выше и введите цифры и пароль входа этого Mac, когда появится запрос. Если устройство не находит этот Mac, выберите «Ввести данные вручную», укажите адрес %1$(address)@, а порт оставьте пустым."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Diğer cihazlar: Cihazdaki Pinnace’te “Cihaz Ekle”ye dokunun, ardından yukarıdaki “Yeni Cihaz Ekle”yi tıklayın ve istendiğinde rakamları ve bu Mac’in giriş parolasını girin. Cihaz bu Mac’i bulamazsa “Bilgileri Elle Gir”i seçin, adres olarak %1$(address)@ girin ve bağlantı noktasını boş bırakın."
+            "state" : "translated",
+            "value" : "Diğer cihazlar: Cihazdaki Pinnace’te “Cihaz Ekle”ye dokunun, ardından yukarıdaki “Yeni Cihaz Ekle”yi tıklayın ve istendiğinde rakamları ve bu Mac’in giriş parolasını girin. Cihaz bu Mac’i bulamazsa “Bilgileri Elle Gir”i seçin, adres olarak %1$(address)@ girin ve portu boş bırakın."
           }
         }
       }
@@ -1489,25 +1489,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "已在系統設定中允許，重新打開 Pinnace Host 後生效。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "システム設定で許可されました。Pinnace Hostを開き直すと有効になります。"
+            "state" : "translated",
+            "value" : "システム設定で許可されました。Pinnace Host を開き直すと有効になります。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Разрешено в Системных настройках. Откройте Pinnace Host снова, чтобы применить."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Sistem Ayarları’nda izin verildi. Uygulamak için Pinnace Host’u yeniden açın."
           }
         }
@@ -1531,25 +1531,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "告訴 Pinnace 如何幫助用戶端找到這台裝置。"
+            "state" : "translated",
+            "value" : "設定你的裝置要如何找到這台 Mac。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "デバイスがこのMacを見つける方法をPinnaceに指定します。"
+            "state" : "translated",
+            "value" : "デバイスがこの Mac を見つける方法を設定します。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Укажите, как устройства смогут найти этот Mac."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Cihazlarınızın bu Mac’i nasıl bulacağını Pinnace’e söyleyin."
           }
         }
@@ -1573,25 +1573,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "設定連線方式"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "接続方法を設定"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Настройка подключений"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bağlantıları Ayarla"
           }
         }
@@ -1615,25 +1615,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "沒有連線到 Wi‑Fi 或乙太網路"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Wi‑FiまたはEthernetに接続されていません"
+            "state" : "translated",
+            "value" : "Wi‑Fi または Ethernet に接続されていません"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Нет подключения к Wi‑Fi или Ethernet"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Wi‑Fi’a veya Ethernet’e bağlı değil"
           }
         }
@@ -1657,25 +1657,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "未設定"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "未設定"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Не задано"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Ayarlanmadı"
           }
         }
@@ -1699,25 +1699,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "登入時自動打開 Pinnace Host"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "ログイン時にPinnace Hostを開く"
+            "state" : "translated",
+            "value" : "ログイン時に Pinnace Host を開く"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Открывать Pinnace Host при входе"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Girişte Pinnace Host’u Aç"
           }
         }
@@ -1741,25 +1741,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "可選"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "オプション"
+            "state" : "translated",
+            "value" : "任意"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Дополнительно"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "İsteğe Bağlı"
           }
         }
@@ -1783,25 +1783,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace 需要以下權限才能正常運作。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Pinnaceが正しく動作するには、次の権限が必要です。"
+            "state" : "translated",
+            "value" : "Pinnace が正しく動作するには、次の権限が必要です。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Для работы Pinnace нужны следующие разрешения."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace’in çalışması için şu izinler gerekir."
           }
         }
@@ -1825,25 +1825,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "若未跳出授權視窗，請打開「系統設定」›「隱私權與安全性」，在以上各項中手動加入 Pinnace Host。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "許可のダイアログが表示されない場合は、「システム設定」>「プライバシーとセキュリティ」を開き、上記の各項目にPinnace Hostを手動で追加してください。"
+            "state" : "translated",
+            "value" : "許可のダイアログが表示されない場合は、「システム設定」>「プライバシーとセキュリティ」を開き、上記の各項目に Pinnace Host を手動で追加してください。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Если запрос не появился, откройте «Системные настройки» › «Конфиденциальность и безопасность» и добавьте Pinnace Host в каждый из этих разделов вручную."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "İzin penceresi açılmazsa Sistem Ayarları › Gizlilik ve Güvenlik’i açın ve Pinnace Host’u yukarıdaki her bölüme elle ekleyin."
           }
         }
@@ -1867,25 +1867,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "授予權限"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "権限を許可"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Предоставьте разрешения"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "İzinleri Verin"
           }
         }
@@ -1909,25 +1909,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "上一步"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "戻る"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Назад"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Geri"
           }
         }
@@ -1951,25 +1951,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "錄製音訊"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "オーディオ録音"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Запись звука"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Ses Kaydı"
           }
         }
@@ -1993,25 +1993,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "用於將這台裝置的聲音傳到用戶端上。"
+            "state" : "translated",
+            "value" : "用於將這台 Mac 的聲音傳送到裝置上播放。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "このMacのサウンドをデバイスで再生するために使用します。"
+            "state" : "translated",
+            "value" : "この Mac のサウンドをデバイスで再生するために使用します。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Передает звук этого Mac на ваше устройство."
+            "state" : "translated",
+            "value" : "Передаёт звук этого Mac на ваше устройство."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu Mac’in sesini cihazınızda çalmak için kullanılır."
           }
         }
@@ -2035,25 +2035,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "重新打開"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "開き直す"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Открыть снова"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Yeniden Aç"
           }
         }
@@ -2077,25 +2077,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "同一 iCloud 帳號"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "同じiCloudアカウント"
+            "state" : "translated",
+            "value" : "同じ iCloud アカウント"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Та же учетная запись iCloud"
+            "state" : "translated",
+            "value" : "Та же учётная запись iCloud"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Aynı iCloud Hesabı"
           }
         }
@@ -2119,25 +2119,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "用於向你即時顯示這台裝置的螢幕。"
+            "state" : "translated",
+            "value" : "用於即時顯示這台 Mac 的螢幕畫面。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "このMacの画面をリアルタイムで表示するために使用します。"
+            "state" : "translated",
+            "value" : "この Mac の画面をリアルタイムで表示するために使用します。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Показывает экран этого Mac в реальном времени."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Bu Mac’in ekranını size canlı göstermek için kullanılır."
           }
         }
@@ -2161,25 +2161,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "登入 Cloudflare"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Cloudflareにサインイン"
+            "state" : "translated",
+            "value" : "Cloudflare にサインイン"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Войти в Cloudflare"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Cloudflare’e Giriş Yap"
           }
         }
@@ -2203,25 +2203,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "登入 Tailscale"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Tailscaleにサインイン"
+            "state" : "translated",
+            "value" : "Tailscale にサインイン"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Войти в Tailscale"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale’e Giriş Yap"
           }
         }
@@ -2245,25 +2245,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "內建輕量 Tailscale 節點，無需安裝用戶端或佔用系統 VPN；支援打洞直連、自訂 DERP 與自建伺服器。"
+            "state" : "translated",
+            "value" : "內建輕量 Tailscale 節點，無需安裝用戶端或佔用系統 VPN；支援 NAT 穿透直連、自訂 DERP 與自建伺服器。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "軽量なTailscaleノードを内蔵。クライアントのインストールやシステムVPNの占有は不要で、NATを越えた直接接続、カスタムDERP、セルフホストサーバに対応します。"
+            "state" : "translated",
+            "value" : "軽量な Tailscale ノードを内蔵。クライアントのインストールやシステム VPN の占有は不要で、NAT 越えの直接接続、カスタム DERP、セルフホストサーバに対応します。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Встроенный легкий узел Tailscale: не нужно устанавливать клиент и занимать системный VPN. Поддерживает прямые подключения, свой DERP и собственные серверы."
+            "state" : "translated",
+            "value" : "Встроенный лёгкий узел Tailscale: не нужно устанавливать клиент и занимать системный VPN. Поддерживает прямые подключения, свой DERP и собственные серверы."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Yerleşik hafif Tailscale düğümü: istemci yüklemeniz veya sistem VPN’ini kullanmanız gerekmez. Doğrudan bağlantıları, özel DERP’yi ve kendi sunucunuzu destekler."
           }
         }
@@ -2287,25 +2287,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "透過 Tailscale 組網直連"
+            "state" : "translated",
+            "value" : "透過 Tailscale 直連"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Tailscaleで直接接続"
+            "state" : "translated",
+            "value" : "Tailscale で直接接続"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Прямое подключение через Tailscale"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Tailscale Üzerinden Doğrudan Bağlan"
           }
         }
@@ -2329,25 +2329,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "這台裝置的 IP 位址"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "このMacのIPアドレス"
+            "state" : "translated",
+            "value" : "この Mac の IP アドレス"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "IP-адрес этого Mac"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "bu Mac’in IP adresi"
           }
         }
@@ -2371,25 +2371,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "專為掌上觸控重塑的遠端桌面"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "手のひらのタッチ操作のために再設計されたリモートデスクトップ"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Удаленный рабочий стол, переосмысленный для касаний"
+            "state" : "translated",
+            "value" : "Удалённый рабочий стол, переосмысленный для касаний"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Dokunmatik kullanım için yeniden tasarlanan uzak masaüstü"
           }
         }
@@ -2413,25 +2413,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "歡迎使用 Pinnace"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Pinnaceへようこそ"
+            "state" : "translated",
+            "value" : "Pinnace へようこそ"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Добро пожаловать в Pinnace"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace’e Hoş Geldiniz"
           }
         }
@@ -2455,25 +2455,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "設定 Pinnace Host"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Pinnace Hostを設定"
+            "state" : "translated",
+            "value" : "Pinnace Host を設定"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Настройка Pinnace Host"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Host’u Ayarla"
           }
         }

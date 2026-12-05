@@ -18,25 +18,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace 相機"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace カメラ"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Камера Pinnace"
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace Kamera"
           }
         }
@@ -59,25 +59,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace 用它把 iPhone 的相機提供給 Mac 上的 App。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "PinnaceはこれでiPhoneのカメラをMac上のアプリに提供します。"
+            "state" : "translated",
+            "value" : "Pinnace はこれで iPhone のカメラを Mac 上の App に提供します。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace использует его, чтобы предоставлять камеру iPhone приложениям на Mac."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace bunu iPhone’unuzun kamerasını Mac’teki uygulamalara sunmak için kullanır."
           }
         }

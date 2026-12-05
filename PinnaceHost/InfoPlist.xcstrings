@@ -18,25 +18,25 @@
         },
         "zh-Hant" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace 需要錄製 Mac 的聲音，以便把它傳到手機上。"
           }
         },
         "ja" : {
           "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "PinnaceはMacのサウンドを録音して、スマートフォンで再生します。"
+            "state" : "translated",
+            "value" : "Pinnace は Mac のサウンドを録音して、スマートフォンで再生します。"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace записывает звук Mac, чтобы воспроизводить его на телефоне."
           }
         },
         "tr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Pinnace, Mac’in sesini telefonunuzda çalmak için kaydeder."
           }
         }

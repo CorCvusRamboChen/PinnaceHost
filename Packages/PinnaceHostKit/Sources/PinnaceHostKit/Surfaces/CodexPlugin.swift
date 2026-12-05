@@ -502,16 +502,29 @@ public final class CodexPlugin: SurfacePlugin, @unchecked Sendable {
     return bestInput?.element
   }
 
-  // Codex's own button titles, in English and Chinese.
+  // Codex's own button titles across shipped languages.
   private static let allowKeywords = [
     "allow", "approve", "accept", "run", "yes",
     "允许", "批准", "同意", "运行", "继续", // l10n: not interface text
+    "允許", "核准", "執行", "繼續", // l10n: not interface text
+    "許可", "承認", "実行", "続行", // l10n: not interface text
+    "разрешить", "одобрить", "выполнить", "продолжить",
+    "izin ver", "onayla", "kabul et", "çalıştır",
   ]
   private static let denyKeywords = [
     "deny", "reject", "decline", "cancel", "no",
     "拒绝", "取消", "不允许", // l10n: not interface text
+    "拒絕", "不允許", // l10n: not interface text
+    "拒否", "キャンセル", // l10n: not interface text
+    "отклонить", "запретить", "отмена", "отменить",
+    "reddet", "iptal", "vazgeç",
   ]
-  private static let stopKeywords = ["stop", "interrupt", "abort", "停止", "中断"] // l10n: not interface text
+  private static let stopKeywords = [
+    "stop", "interrupt", "abort",
+    "停止", "中断", "中斷", // l10n: not interface text
+    "остановить", "прервать",
+    "durdur",
+  ]
 
   /// Checks whether the running ChatGPT/Codex window is displaying an approval button for an in-flight tool call.
   private static func detectDesktopApproval(pendingCommand: String) -> String? {
