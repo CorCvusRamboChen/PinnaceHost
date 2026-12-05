@@ -94,19 +94,8 @@ pub async fn connect_cached(host_key: &str, config: Arc<rustls::ClientConfig>) -
         let cached = paths.get(host_key).ok_or(Error::Closed)?;
         (cached.path.clone(), cached.remote, cached.kind)
     };
-    let attempt = async {
-        let handshake = tokio::time::timeout(CACHED_HANDSHAKE_TIMEOUT, quic::handshake_on(path.endpoint.clone(), remote, config))
-            .await
-            .map_err(|_| Error::HandshakeTimeout(CACHED_HANDSHAKE_TIMEOUT))??;
-        let connection = handshake.finish().await?;
-        connection.set_path_kind(kind);
-        Ok(connection)
-    }
-    .await;
-    if attempt.is_err() {
-        path.close(b"unreachable");
-    }
-    attempt
+    let handshake = tokio::time::timeout(CACHED_HANDSHAKE_TIMEOUT, quic::handshake_on(path.endpoint.clone(), remote, config));
+    path.connect(async { handshake.await.map_err(|_| Error::HandshakeTimeout(CACHED_HANDSHAKE_TIMEOUT))? }, kind).await
 }
 
 /// A STUN or TURN server from an `iceServers` list, one URL each. Empty `username` and `credential` mean none.
@@ -564,18 +553,7 @@ impl IcePath {
     async fn connect(self, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
         let (remote, kind) = (self.remote, self.kind);
         let path = OpenPath::new(self, None)?;
-        let connection = match quic::handshake_on(path.endpoint.clone(), remote, config).await {
-            Ok(handshake) => handshake.finish().await,
-            Err(error) => Err(error),
-        };
-        let connection = match connection {
-            Ok(connection) => connection,
-            Err(error) => {
-                path.close(b"handshake failed");
-                return Err(error);
-            }
-        };
-        connection.set_path_kind(kind);
+        let connection = path.connect(quic::handshake_on(path.endpoint.clone(), remote, config), kind).await?;
         let replaced = CACHED_PATHS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -654,6 +632,24 @@ impl OpenPath {
         }));
         tokio::spawn(open.clone().close_when_idle());
         Ok(open)
+    }
+
+    /// The client's connection over the path once `handshake` finishes, as `kind`. Failing closes the path.
+    async fn connect(
+        &self,
+        handshake: impl Future<Output = Result<quic::Handshake, Error>>,
+        kind: PathKind,
+    ) -> Result<Connection, Error> {
+        match async { handshake.await?.finish().await }.await {
+            Ok(connection) => {
+                connection.set_path_kind(kind);
+                Ok(connection)
+            }
+            Err(error) => {
+                self.close(b"handshake failed");
+                Err(error)
+            }
+        }
     }
 
     fn close(&self, reason: &'static [u8]) {
