@@ -45,6 +45,25 @@ format updates, in the same pull request:
   `PINNACE_WRITE_VECTORS=1 swift test --filter vectorsFileIsWhatTheSwiftEncodersWrite`;
 - the Rust core in `Core/`, so `cargo test` passes against the new vectors.
 
+### Text and languages
+
+The host follows the Mac's language; there is no picker in the app. English is the source language and the fallback.
+It ships in English, Simplified Chinese, Traditional Chinese, Japanese, Russian and Turkish.
+
+- Interface text lives in String Catalogs, one table per feature: `PinnaceHost/Localization/<Table>.xcstrings`, and
+  `Sources/<Target>/Resources/` in a package. Add a string by hand in Xcode with a lowerCamelCase key, and use the
+  symbol Xcode generates: `Text(.Panel.remoteAccess)`, or `String(localized: .Panel.remoteAccess)` where an API
+  takes a `String`. Placeholders are named, `%1$(name)@`, which makes the symbol a function `.Panel.key(name:)`.
+- A package's symbols are internal to it. What another target shows goes out as a `public var message:
+  LocalizedStringResource`, as `Failure.message` does.
+- The host never words a message for the phone. It sends a case (`Failure`, `SurfaceActivity`), and each app words it
+  in its own language. The Mac's own text (app, window and menu names, an agent's words, a system error's detail) is
+  passed through as it is.
+- Logs stay in English.
+- `scripts/check-localization.py` checks the catalogs and the Swift sources: every string in every language, the
+  same placeholders in each, no interface text left in a literal, and every `.Table.key` used exists. Run it before
+  you send a change that touches text.
+
 ### Code style
 
 - Follow the code around you: Swift 6 strict concurrency, two-space indentation, lines of about 120 columns at most.
