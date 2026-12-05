@@ -222,7 +222,7 @@ fn decode_inner(plain: &[u8]) -> Result<ProbeMessage, Error> {
             Ok(ProbeMessage::Pong { tx_id: take(body), src: get_addr_port(&body[12..]) })
         }
         TYPE_CALL if *ver == VERSION_0 && body.len().is_multiple_of(18) => {
-            Ok(ProbeMessage::Call { endpoints: body.chunks_exact(18).map(get_addr_port).collect() })
+            Ok(ProbeMessage::Call { endpoints: body.as_chunks::<18>().0.iter().map(|chunk| get_addr_port(chunk)).collect() })
         }
         TYPE_CALL => Ok(ProbeMessage::Call { endpoints: Vec::new() }),
         TYPE_BIND_RELAY | TYPE_BIND_RELAY_CHALLENGE | TYPE_BIND_RELAY_ANSWER => {
@@ -284,7 +284,7 @@ fn get_relay_endpoint(ver: u8, body: &[u8]) -> Result<RelayEndpoint, Error> {
         vni: u32::from_be_bytes(take(&body[104..])),
         bind_lifetime_ns: u64::from_be_bytes(take(&body[108..])),
         steady_lifetime_ns: u64::from_be_bytes(take(&body[116..])),
-        addr_ports: body[RELAY_EP_FIXED_LEN..].chunks_exact(18).map(get_addr_port).collect(),
+        addr_ports: body[RELAY_EP_FIXED_LEN..].as_chunks::<18>().0.iter().map(|chunk| get_addr_port(chunk)).collect(),
     })
 }
 
@@ -354,11 +354,11 @@ mod tests {
         assert_eq!(open(&b, &a.public_bytes(), &wire).unwrap(), ping);
         assert!(decode_geneve(&wire).is_none());
 
-        let wrapped = wrap_geneve(false, GENEVE_PROTO_DISCO, 0x0002_6b, &wire);
+        let wrapped = wrap_geneve(false, GENEVE_PROTO_DISCO, 0x026b, &wire);
         let gp = decode_geneve(&wrapped).unwrap();
         assert!(!gp.control);
         assert_eq!(gp.protocol, GENEVE_PROTO_DISCO);
-        assert_eq!(gp.vni, 0x0002_6b);
+        assert_eq!(gp.vni, 0x026b);
         assert_eq!(gp.payload, wire.as_slice());
 
         let src_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 41641);

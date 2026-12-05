@@ -45,7 +45,7 @@ fn keyframe_and_sequence(payload: &[u8]) -> Option<(bool, u32)> {
     if payload.len() < 13 {
         return None;
     }
-    Some((payload[0] & 0x01 != 0, u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]])))
+    Some((payload[0] == 1, u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]])))
 }
 
 static CLIENT_TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| build_transport(Peer::Host));
@@ -201,7 +201,6 @@ pub(super) async fn accept(incoming: quinn::Incoming, endpoint: quinn::Endpoint)
     Ok(start(connection, endpoint, false, send, recv, key, Peer::Client))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn start(
     connection: quinn::Connection,
     endpoint: quinn::Endpoint,
@@ -309,7 +308,7 @@ impl Route {
     /// before it still being sent. The packet counts toward the video backlog until the client has all of it, or
     /// its stream is reset.
     async fn send_video(&self, frame: Frame) -> Result<(), Error> {
-        if frame.payload.first().is_some_and(|flags| flags & 1 != 0) {
+        if frame.payload.first() == Some(&1) {
             self.keyframes.send_modify(|count| *count += 1);
         }
         let mut stream = self.connection.open_uni().await?;
@@ -522,6 +521,15 @@ mod tests {
     fn take(order: &mut VideoOrder, keyframe: bool, sequence: u32) -> Vec<u32> {
         let ready = order.take(picture(keyframe, sequence), Duration::ZERO).unwrap();
         ready.iter().map(|(frame, _)| keyframe_and_sequence(&frame.payload).unwrap().1).collect()
+    }
+
+    #[test]
+    fn peeks_read_what_the_carrier_routes_by() {
+        assert_eq!(pointer_buttons(&[0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0b101]), Some(0b101));
+        assert_eq!(pointer_buttons(&[0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0b101]), None);
+        assert_eq!(pointer_buttons(&[0x01, 0]), None);
+        assert_eq!(keyframe_and_sequence(&picture(true, 7).payload), Some((true, 7)));
+        assert_eq!(keyframe_and_sequence(&[1; 12]), None);
     }
 
     #[test]

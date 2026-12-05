@@ -167,8 +167,10 @@ static WEBPKI_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     Arc::new(base)
 });
 
-static CLIENT_CONFIGS: LazyLock<Mutex<HashMap<(String, String), Arc<rustls::ClientConfig>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Client configs by `(client_key, host_key)`; see `client_config`.
+type ClientConfigs = HashMap<(String, String), Arc<rustls::ClientConfig>>;
+
+static CLIENT_CONFIGS: LazyLock<Mutex<ClientConfigs>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// `pinnace/1` end-to-end provider: mandates post-quantum hybrid `X25519MLKEM768` with no classical downgrade path.
 pub fn provider() -> Arc<CryptoProvider> {

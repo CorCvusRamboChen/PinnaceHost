@@ -178,8 +178,8 @@ impl Poly {
         let mut prf = [0u8; 128];
         shake256(&[sigma, &[nonce]], &mut prf);
         let mut out = Poly::default();
-        for (i, chunk) in prf.chunks_exact(4).enumerate() {
-            let t = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, chunk) in prf.as_chunks::<4>().0.iter().enumerate() {
+            let t = u32::from_le_bytes(*chunk);
             let d = (t & 0x5555_5555) + ((t >> 1) & 0x5555_5555);
             for j in 0..8 {
                 let a = ((d >> (4 * j)) & 0x3) as i32;
@@ -561,8 +561,8 @@ impl Sponge {
         while !out.is_empty() {
             if self.pos == self.rate {
                 keccak_f1600(&mut self.state);
-                for (i, chunk) in self.buf[..self.rate].chunks_exact_mut(8).enumerate() {
-                    chunk.copy_from_slice(&self.state[i].to_le_bytes());
+                for (chunk, word) in self.buf[..self.rate].as_chunks_mut::<8>().0.iter_mut().zip(&self.state) {
+                    *chunk = word.to_le_bytes();
                 }
                 self.pos = 0;
             }
@@ -574,10 +574,8 @@ impl Sponge {
     }
 
     fn xor_buf(&mut self) {
-        for (i, chunk) in self.buf[..self.rate].chunks_exact(8).enumerate() {
-            self.state[i] ^= u64::from_le_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]);
+        for (word, chunk) in self.state.iter_mut().zip(self.buf[..self.rate].as_chunks::<8>().0) {
+            *word ^= u64::from_le_bytes(*chunk);
         }
     }
 }

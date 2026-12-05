@@ -102,8 +102,8 @@ impl TailnetNode {
             let refresh = match outbound {
                 OutboundPath::Direct(_) => slot.last_probe.is_none_or(|t| t.elapsed() >= DIRECT_REFRESH),
                 OutboundPath::Relay { .. } => slot.last_probe.is_none_or(|t| t.elapsed() >= RELAY_REFRESH),
-                // Rate-limited by `probe_gap` in `trigger_probe`.
-                OutboundPath::Derp(_) => true,
+                // As `trigger_probe` would decide, without it locking the overlay again for every packet on DERP.
+                OutboundPath::Derp(_) => slot.last_probe.is_none_or(|t| t.elapsed() >= slot.probe_gap),
             };
             (nk, outbound, wg_pkts, refresh)
         };

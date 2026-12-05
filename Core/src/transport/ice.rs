@@ -592,10 +592,8 @@ impl IcePath {
             return Err(Error::Closed);
         }
         tokio::spawn(async move {
-            tokio::select! {
-                () = quic::serve(ep, handoff, move |conn| conn.set_path_kind(kind)) => {}
-                () = path.closed() => {}
-            }
+            // Returns once the path closes, as its endpoint then takes no more, or the listener does.
+            quic::serve(ep, handoff, move |conn| conn.set_path_kind(kind)).await;
             path.close(b"closed");
         });
         Ok(())
@@ -635,32 +633,36 @@ impl OpenPath {
         Ok(open)
     }
 
-    /// The client's connection over the path once `handshake` finishes, as `kind`. Failing closes the path.
+    /// The client's connection over the path once `handshake` finishes, as `kind`. The path closes unless it does:
+    /// when the handshake fails, and when this future is dropped part-way, as a cancelled dial's is, since the path's
+    /// own watchers would otherwise keep its consent checks going until `PATH_IDLE`.
     async fn connect(
         &self,
         handshake: impl Future<Output = Result<quic::Handshake, Error>>,
         kind: PathKind,
     ) -> Result<Connection, Error> {
-        match async { handshake.await?.finish().await }.await {
-            Ok(connection) => {
-                connection.set_path_kind(kind);
-                Ok(connection)
-            }
-            Err(error) => {
-                self.close(b"handshake failed");
-                Err(error)
+        struct Unfinished<'a>(&'a OpenPath);
+        impl Drop for Unfinished<'_> {
+            fn drop(&mut self) {
+                self.0.close(b"handshake failed");
             }
         }
+        let unfinished = Unfinished(self);
+        let connection = handshake.await?.finish().await?;
+        std::mem::forget(unfinished);
+        connection.set_path_kind(kind);
+        Ok(connection)
     }
 
     fn close(&self, reason: &'static [u8]) {
-        if self.closed.send_replace(true) {
-            return;
-        }
+        // Before the check below: a path that closed just before `IcePath::connect` cached it leaves the cache here.
         CACHED_PATHS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|_, cached| !Weak::ptr_eq(&cached.path.agent, &self.agent));
+        if self.closed.send_replace(true) {
+            return;
+        }
         self.endpoint.close(quinn::VarInt::from_u32(0), reason);
         if let Some(agent) = self.agent.upgrade() {
             tokio::spawn(async move {
@@ -674,8 +676,14 @@ impl OpenPath {
         let _ = closed.wait_for(|closed| *closed).await;
     }
 
-    /// Closes the path once no QUIC connection has run over it for `PATH_IDLE`.
+    /// Closes the path once no QUIC connection has run over it for `PATH_IDLE`. Handshakes are counted as well as
+    /// open connections, since a status check opens and closes one between two looks.
     async fn close_when_idle(self) {
+        let handshakes = |endpoint: &quinn::Endpoint| {
+            let stats = endpoint.stats();
+            stats.accepted_handshakes + stats.outgoing_handshakes
+        };
+        let mut seen = handshakes(&self.endpoint);
         let mut idle_since = Instant::now();
         let mut ticks = tokio::time::interval(PATH_IDLE_CHECK);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -684,7 +692,9 @@ impl OpenPath {
                 _ = ticks.tick() => {}
                 () = self.closed() => return,
             }
-            if self.endpoint.open_connections() > 0 {
+            let now_seen = handshakes(&self.endpoint);
+            if self.endpoint.open_connections() > 0 || now_seen != seen {
+                seen = now_seen;
                 idle_since = Instant::now();
             } else if idle_since.elapsed() >= PATH_IDLE {
                 log::info!("closing an ICE path idle for {PATH_IDLE:?}");
