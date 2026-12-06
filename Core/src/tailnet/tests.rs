@@ -16,7 +16,7 @@ use super::probe::{
 use super::*;
 use crate::identity::Identity;
 use crate::tls::{self, AcceptedKeys};
-use crate::transport::PathKind;
+use crate::transport::{PathKind, Paths};
 use crate::wire::{Channel, Frame};
 
 /// A node whose netmap has come, homed on DERP region 900, with its data plane and no control loop.
@@ -123,7 +123,7 @@ async fn attach_mock_derp_pair(node_a: &Arc<TailnetNode>, node_b: &Arc<TailnetNo
 }
 
 #[tokio::test]
-async fn quic_session_runs_over_tailnet_derp_and_wireguard_and_reuses_client_endpoint() {
+async fn quic_session_runs_over_tailnet_derp_and_wireguard_and_finds_the_host_again_by_endpoint() {
     let mut mac_state = TailnetState::new(None, "mac-host", "");
     mac_state.ipv4 = Some(Ipv4Addr::new(100, 64, 0, 10));
     let mut phone_state = TailnetState::new(None, "iphone-client", "");
@@ -192,6 +192,8 @@ async fn quic_session_runs_over_tailnet_derp_and_wireguard_and_reuses_client_end
             name: "mac-host".into(),
             os: "macOS".into(),
             same_user: true,
+            online: true,
+            is_pinnace: true,
         }]
     );
     assert!(phone_node.has_peer_ip("100.64.0.10"));
@@ -204,7 +206,7 @@ async fn quic_session_runs_over_tailnet_derp_and_wireguard_and_reuses_client_end
 
     let server_cfg = tls::server_config(&host_identity, AcceptedKeys::Any).unwrap();
     let mut listener = transport::Listener::virtual_only(Arc::new(server_cfg)).unwrap();
-    mac_node.attach_listener(&listener.answerer()).unwrap();
+    mac_node.attach_listener(&listener.answerer());
 
     let ck = client_key.clone();
     let accept_task = tokio::spawn(async move {
@@ -226,12 +228,12 @@ async fn quic_session_runs_over_tailnet_derp_and_wireguard_and_reuses_client_end
     });
 
     let status_rx = phone_node.subscribe_status();
-    // Round 1: discovery dial by IP (`host_key == None`) learns `host_peers[host_key] = 100.64.0.10`.
-    let mut client_conn = phone_node
-        .dial(&client_identity, None, Some("100.64.0.10"), true)
-        .await
-        .unwrap()
-        .expect("Tailnet DERP dial by IP should succeed");
+    // Round 1: joining by IP (`host_key == None`) learns `host_peers[host_key] = 100.64.0.10`.
+    let mac_ip = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10));
+    let paths = Paths::new(tls::client_config(&client_identity, AcceptedKeys::Any).unwrap()).unwrap();
+    assert!(phone_node.join(&paths, None, Some(mac_ip), "tailnet").await, "the host should answer over DERP");
+    let mut client_conn = paths.connect().await.unwrap();
+    assert_eq!(paths.active().unwrap().ip, mac_ip);
     assert_eq!(
         phone_node.lock_overlay().persisted.host_peers.get(&host_key).copied(),
         Some(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10)))
@@ -249,13 +251,12 @@ async fn quic_session_runs_over_tailnet_derp_and_wireguard_and_reuses_client_end
     let reply = client_conn.recv().await.unwrap();
     assert_eq!(&reply.payload[..], b"welcome-from-mac");
     drop(client_conn);
+    drop(paths);
 
-    // Round 2: reconnect by `host_key` reuses the shared client `quinn::Endpoint`, WireGuard session, and TLS ticket.
-    let mut reused_conn = phone_node
-        .dial(&client_identity, Some(&host_key), None, true)
-        .await
-        .unwrap()
-        .expect("Tailnet DERP dial by host_key should reuse endpoint and cached VIP");
+    // Round 2: other paths to the host, by `host_key` alone, find it at the address remembered.
+    let paths = Paths::new(tls::client_config(&client_identity, AcceptedKeys::only([host_key.as_str()])).unwrap()).unwrap();
+    assert!(phone_node.join(&paths, Some(&host_key), None, "tailnet").await, "the remembered address should answer");
+    let mut reused_conn = paths.connect().await.unwrap();
     assert_eq!(reused_conn.peer_key(), host_key);
     let bottle2 = reused_conn.recv().await.unwrap();
     assert_eq!(bottle2.channel, Channel::Bottle);
@@ -602,7 +603,7 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
 
     let server_cfg = tls::server_config(&host_identity, AcceptedKeys::Any).unwrap();
     let mut listener = transport::Listener::virtual_only(Arc::new(server_cfg)).unwrap();
-    mac_node.attach_listener(&listener.answerer()).unwrap();
+    mac_node.attach_listener(&listener.answerer());
 
     // Random, so deflate (control payloads of `wire::DEFLATE_THRESHOLD` and more) can't shrink them to a few packets.
     let mut large_req = vec![0u8; 32 * 1024];
@@ -628,11 +629,9 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
         (listener, held)
     });
 
-    let mut conn = phone_node
-        .dial(&client_identity, None, Some("100.64.0.10"), true)
-        .await
-        .unwrap()
-        .expect("dial should succeed");
+    let paths = Paths::new(tls::client_config(&client_identity, AcceptedKeys::Any).unwrap()).unwrap();
+    assert!(phone_node.join(&paths, None, Some(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10))), "tailnet").await);
+    let mut conn = paths.connect().await.unwrap();
     let _ = conn.recv().await.unwrap();
 
     // Wait until both endpoints finish the 3-way Geneve challenge-response & end-to-end Disco Ping/Pong.
@@ -656,8 +655,8 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
         assert!(Instant::now() < deadline, "timed out waiting for Peer Relay activation");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    // Existing connection's PathKind atomically upgraded in place without reconnecting.
-    assert_eq!(conn.path_kind(), PathKind::PeerRelay);
+    // The way ranks as a peer relay at once, and the connection shows it with its next datagram, without reconnecting.
+    assert_eq!(paths.active().unwrap().kind, PathKind::PeerRelay);
 
     // Sever DERP completely: all subsequent 32 KiB transfers and reconnects must run 100% over VPS Peer Relay UDP.
     derp_enabled.store(false, Ordering::SeqCst);
@@ -666,14 +665,14 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
     conn.send(Frame::new(Channel::Control, large_req.clone()).unwrap()).await.unwrap();
     let reply = conn.recv().await.unwrap();
     assert_eq!(&reply.payload[..], large_resp.as_slice());
+    assert_eq!(conn.path_kind(), PathKind::PeerRelay);
     drop(conn);
+    drop(paths);
 
     // Second QUIC session with DERP completely severed.
-    let mut conn2 = phone_node
-        .dial(&client_identity, Some(&host_key), None, true)
-        .await
-        .unwrap()
-        .expect("reconnect over active VPS Peer Relay without DERP should succeed");
+    let paths = Paths::new(tls::client_config(&client_identity, AcceptedKeys::only([host_key.as_str()])).unwrap()).unwrap();
+    assert!(phone_node.join(&paths, Some(&host_key), None, "tailnet").await, "the peer relay should carry the host's answer");
+    let mut conn2 = paths.connect().await.unwrap();
     assert_eq!(conn2.path_kind(), PathKind::PeerRelay);
     let _ = conn2.recv().await.unwrap();
     conn2.send(Frame::new(Channel::Control, large_req).unwrap()).await.unwrap();
@@ -712,3 +711,40 @@ async fn quic_session_auto_discovers_and_switches_to_vps_peer_relay() {
     vps_task.abort();
     hub_task.abort();
 }
+
+#[tokio::test]
+async fn udp_lane_replaces_defunct_socket_and_backs_off_repeated_failures() {
+    use super::overlay::UdpLane;
+
+    let state = TailnetState::new(None, "iphone-client", "");
+    let initial_udp = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+    let initial_port = initial_udp.local_addr().unwrap().port();
+    let node = synthetic_node(&state.to_json().unwrap(), Some(initial_udp));
+
+    let mut lane = UdpLane::new(false, node.udp_socket(false));
+    assert!(lane.sock.is_some());
+    assert!(lane.rebind_at.is_none());
+
+    // First `ENOTCONN` (iOS NECP socket invalidation after resume/network switch) immediately binds a fresh socket.
+    lane.handle_err(&node, io::Error::from(io::ErrorKind::NotConnected)).await;
+    let rebound = lane.sock.as_ref().expect("first error should immediately rebind");
+    assert!(lane.rebind_at.is_none());
+    assert_ne!(rebound.local_addr().unwrap().port(), initial_port);
+    assert!(node.udp_socket(false).is_some());
+
+    // Immediate second failure within the cooldown drops the dead fd and parks on exponential backoff instead of spinning.
+    lane.handle_err(&node, io::Error::from(io::ErrorKind::NotConnected)).await;
+    assert!(lane.sock.is_none());
+    assert!(node.udp_socket(false).is_none());
+    assert!(lane.rebind_at.is_some());
+
+    // Scheduled retry brings the socket back online once interfaces recover.
+    lane.retry_rebind(&node).await;
+    assert!(lane.sock.is_some());
+    assert!(lane.rebind_at.is_none());
+    assert!(node.udp_socket(false).is_some());
+
+    node.close();
+    assert!(node.udp_socket(false).is_none());
+}
+

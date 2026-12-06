@@ -89,7 +89,7 @@ final class RelayServer {
   func setTailnet(_ tailnet: Tailnet?) {
     self.tailnet = tailnet
     if let tailnet, let listener {
-      try? tailnet.attachListener(listener: listener)
+      tailnet.attachListener(listener: listener)
     }
   }
 
@@ -104,7 +104,7 @@ final class RelayServer {
       let bound = try await Listener.bind(identity: identity, port: Relay.defaultPort)
       listener = bound
       if let tailnet {
-        try? tailnet.attachListener(listener: bound)
+        tailnet.attachListener(listener: bound)
       }
       log.info("Relay listener ready on port \(bound.port(), privacy: .public)")
       advertise(pairing: trust.isPairingOpen)

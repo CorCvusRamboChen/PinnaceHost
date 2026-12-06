@@ -171,7 +171,7 @@ impl TailnetNode {
         prev_pref != pref && pref != 0
     }
 
-    fn probe_derp_stun(&self) {
+    pub(super) fn probe_derp_stun(&self) {
         let regions: Vec<(String, String, u16)> = {
             let st = self.lock_overlay();
             let pref = st.preferred_derp;
@@ -188,7 +188,7 @@ impl TailnetNode {
                 .collect()
         };
         let Ok((_, req)) = binding_request() else { return };
-        let Some(udp4) = self.udp4.as_ref().map(Arc::clone) else { return };
+        let Some(udp4) = self.udp_socket(false) else { return };
         tokio::spawn(async move {
             for (ipv4, host, port) in regions {
                 let addr = if let Ok(ip) = ipv4.parse::<IpAddr>() {

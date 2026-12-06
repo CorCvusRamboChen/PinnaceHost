@@ -1,5 +1,5 @@
 //! The UniFFI face of `pinnace-core`, for the Swift and Kotlin apps: device identities, the host's `Listener`, a
-//! client's `connect`, and `Connection`s that send and receive frames. Frame payloads cross as bytes, and `codec` reads
+//! client's `PathGroup`, and `Connection`s that send and receive frames. Frame payloads cross as bytes, and `codec` reads
 //! and writes what is in them, so every app speaks the protocol through the same code.
 
 uniffi::setup_scaffolding!();
@@ -7,7 +7,7 @@ uniffi::setup_scaffolding!();
 pub mod codec;
 
 use std::future::poll_fn;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::{Arc, LazyLock, OnceLock};
 
@@ -54,9 +54,6 @@ pub enum PinnaceError {
     /// The connection or listener is closed, by either end.
     #[error("closed")]
     Closed,
-    /// None of the addresses known for the peer answered, or there were none.
-    #[error("no address answered")]
-    Unreachable,
     /// The way to the peer: resolving, sockets, TLS, QUIC.
     #[error("{detail}")]
     Network { detail: String },
@@ -357,8 +354,8 @@ pub struct IceCredentials {
     pub pwd: String,
 }
 
-/// How an answered attempt ends: `wait` gives the selected pair once the client's connection is handed on, or the error
-/// that ended the attempt.
+/// How an answered attempt ends: `wait` gives the pair ICE selected, which the client's datagrams reach the listener
+/// over from then on, or the error that ended the attempt.
 #[derive(uniffi::Object)]
 pub struct AnswerOutcome {
     outcome: Mutex<Option<oneshot::Receiver<Result<String, transport::Error>>>>,
@@ -383,12 +380,12 @@ impl AnswerOutcome {
     }
 }
 
-/// One side's ICE agent for one attempt: gather, exchange candidates and credentials, then `dial` or hand it to a
-/// `Listener`'s `answer`. Either takes the agent; any call after that fails.
+/// One side's ICE agent for one attempt: gather, exchange candidates and credentials, then `join` a `PathGroup` or hand
+/// it to a `Listener`'s `answer`. Either takes the agent; any call after that fails.
 #[derive(uniffi::Object)]
 pub struct IceAgent {
     agent: Mutex<Option<transport::IceAgent>>,
-    /// Set by `cancel`: a `dial` under way gives up at once, and the agent closes.
+    /// Set by `cancel`: a `join` under way gives up at once, and the agent closes.
     cancelled: watch::Sender<bool>,
 }
 
@@ -438,29 +435,28 @@ impl IceAgent {
         .await
     }
 
-    /// The phone's side: checks until a path is selected, then runs QUIC over it to the host whose key is `host_key`.
-    pub async fn dial(
+    /// The phone's side: checks until a pair is selected, then adds it to `group` as a way to the host, named `label`.
+    /// Whether the host answered over it: a pair that reaches no host is let go of.
+    pub async fn join(
         &self,
-        identity: Arc<Identity>,
+        group: Arc<PathGroup>,
+        label: String,
         remote_ufrag: String,
         remote_pwd: String,
-        host_key: String,
-    ) -> Result<Arc<Connection>, PinnaceError> {
-        let config = tls::client_config(&identity.0, AcceptedKeys::only([host_key]))
-            .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
+    ) -> Result<bool, PinnaceError> {
         on_runtime(async {
             let agent = self.agent.lock().await.take().ok_or_else(used_agent)?;
             let mut cancelled = self.cancelled.subscribe();
             tokio::select! {
-                dialed = agent.dial(remote_ufrag, remote_pwd, config) => Ok(Connection::new(dialed?)),
+                joined = agent.join(&group.paths, label, remote_ufrag, remote_pwd) => Ok(joined?),
                 _ = cancelled.wait_for(|cancelled| *cancelled) => Err(PinnaceError::Closed),
             }
         })
         .await
     }
 
-    /// Gives the attempt up: a `dial` under way ends with `Closed`, and the agent closes, its checks, probes and
-    /// sprayed sockets with it. For the app to call when the task that dials is cancelled, as when another path won.
+    /// Gives the attempt up: a `join` under way ends with `Closed`, and the agent closes, its checks, probes and
+    /// sprayed sockets with it. For the app to call when the task that joins is cancelled.
     pub fn cancel(&self) {
         self.cancelled.send_replace(true);
         let _entered = RUNTIME.enter();
@@ -510,8 +506,8 @@ impl Listener {
     }
 
     /// The host's side of ICE: checks the path with the client that sent `remote_ufrag` and `remote_pwd`, then the
-    /// client comes out of `accept` past the same admission as any other. The attempt runs in the background; `wait`
-    /// on the outcome says how it ended.
+    /// client's datagrams over it reach this listener like any others, and its connections come out of `accept` past
+    /// the same admission. The attempt runs in the background; `wait` on the outcome says how it ended.
     pub async fn answer(
         &self,
         agent: Arc<IceAgent>,
@@ -553,50 +549,116 @@ impl Listener {
     }
 }
 
-/// Connects to `host_key` over the ICE path cached from an earlier connection, evicting it if it no longer answers.
-#[uniffi::export]
-pub async fn connect_cached(identity: Arc<Identity>, host_key: String) -> Result<Arc<Connection>, PinnaceError> {
-    let config = tls::client_config(&identity.0, AcceptedKeys::only([host_key.as_str()]))
-        .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
-    on_runtime(async move {
-        transport::connect_cached(&host_key, config)
-            .await
-            .map(Connection::new)
-            .map_err(|error| match error {
-                transport::Error::Closed => PinnaceError::Unreachable,
-                other => other.into(),
-            })
-    })
-    .await
+/// The way a `PathGroup` sends by now.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ActivePath {
+    pub kind: PathKind,
+    /// The name the way was added under: a saved address's host, or what the channel that found it was called.
+    pub label: String,
+    /// The address its datagrams go to, without a port.
+    pub ip: String,
 }
 
-/// Connects to the host at `host` (a name or an address) and `port` by both carriers, keeping the first that finishes
-/// its handshake, QUIC if both do. Only a host whose key is `host_key` gets through; any does when it is nil, as while
-/// pairing. A name with several addresses is tried an address at a time.
+/// A saved address as `PathGroup::add_address` takes it.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SavedAddress {
+    /// A name or an address.
+    pub host: String,
+    pub port: u16,
+}
+
+/// A client's ways to one host: its saved addresses, the pairs ICE finds, a Tailnet peer. Each way is confirmed by a
+/// handshake with the host. Every connection made by `connect` runs over the best way confirmed and moves, without
+/// ending, to a better one confirmed later, or to the next best when the one in use stops answering. The app keeps
+/// one group for each host, for its sessions, checks and feeds alike.
+#[derive(uniffi::Object)]
+pub struct PathGroup {
+    paths: transport::Paths,
+}
+
 #[uniffi::export]
-pub async fn connect(
-    identity: Arc<Identity>,
-    host: String,
-    port: u16,
-    host_key: Option<String>,
-) -> Result<Arc<Connection>, PinnaceError> {
-    let accepted = host_key.map_or(AcceptedKeys::Any, |key| AcceptedKeys::only([key]));
-    let config = tls::client_config(&identity.0, accepted)
-        .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
-    on_runtime(async {
-        let addresses = tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|error| PinnaceError::Network { detail: format!("{host}: {error}") })?;
-        let mut failure = PinnaceError::Network { detail: format!("{host} has no address") };
-        for address in addresses {
-            match transport::connect(address, config.clone()).await {
-                Ok(connection) => return Ok(Connection::new(connection)),
-                Err(error) => failure = error.into(),
+impl PathGroup {
+    /// A group with no way yet, as `identity`, to a host whose key is one of `host_keys`; to any host when nil, as
+    /// while pairing. All its ways lead to one host: the first that answers.
+    #[uniffi::constructor]
+    pub fn new(identity: Arc<Identity>, host_keys: Option<Vec<String>>) -> Result<Arc<Self>, PinnaceError> {
+        let accepted = host_keys.map_or(AcceptedKeys::Any, AcceptedKeys::only);
+        let config = tls::client_config(&identity.0, accepted)
+            .map_err(|error| PinnaceError::Identity { detail: error.to_string() })?;
+        let _entered = RUNTIME.enter();
+        Ok(Arc::new(PathGroup { paths: transport::Paths::new(config)? }))
+    }
+
+    /// Adds the saved address `host` (a name or an address) and `port`, every address a name has. It stays in the
+    /// group when the host doesn't answer there, and is tried again by `network_changed` or by adding it again.
+    pub async fn add_address(&self, host: String, port: u16) -> Result<(), PinnaceError> {
+        on_runtime(async {
+            let resolved = tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map_err(|error| PinnaceError::Network { detail: format!("{host}: {error}") })?;
+            for address in resolved {
+                self.paths.add_address(address, host.clone()).await?;
             }
-        }
-        Err(failure)
-    })
-    .await
+            Ok(())
+        })
+        .await
+    }
+
+    /// Takes out the saved addresses that are none of `kept`, as added by `add_address`, so an address the person
+    /// edited or deleted is no longer tried.
+    pub fn keep_addresses(&self, kept: Vec<SavedAddress>) {
+        let kept: Vec<(String, u16)> = kept.into_iter().map(|address| (address.host, address.port)).collect();
+        self.paths.keep_addresses(&kept);
+    }
+
+    /// Whether a way is confirmed, waiting up to `within_ms` for the first. A wait can't be given up from the app, so
+    /// it asks in short turns and stops asking when its task is cancelled.
+    pub async fn confirmed(&self, within_ms: u32) -> bool {
+        let within = std::time::Duration::from_millis(within_ms.into());
+        // The timer has to be made on the runtime.
+        on_runtime(async { tokio::time::timeout(within, self.paths.confirmed()).await.is_ok() }).await
+    }
+
+    /// A connection over the best way confirmed, once there is one; it waits for as long as there is none, so the app
+    /// calls it once `confirmed`. Over TCP to a saved address instead, where the network drops UDP.
+    pub async fn connect(&self) -> Result<Arc<Connection>, PinnaceError> {
+        Ok(Connection::new(on_runtime(self.paths.connect()).await?))
+    }
+
+    /// Returns once no way is being confirmed: if `best` is nil then, the host answered over none.
+    pub async fn settled(&self) {
+        on_runtime(self.paths.settled()).await;
+    }
+
+    /// Confirms anew every way the host isn't known to answer over: one it didn't answer over, and one that carried
+    /// nothing lately, which the phone may have left behind. For the app to call before it looks for the host.
+    pub fn refresh(&self) {
+        let _entered = RUNTIME.enter();
+        self.paths.refresh();
+    }
+
+    /// Confirms every way anew, as when the phone's network changed. The connections stay on the way they go by until
+    /// one is confirmed.
+    pub fn network_changed(&self) {
+        let _entered = RUNTIME.enter();
+        self.paths.renew();
+    }
+
+    /// The best kind among the ways confirmed.
+    pub fn best(&self) -> Option<PathKind> {
+        self.paths.best()
+    }
+
+    /// The way the connections go by now; nil before the first is confirmed.
+    pub fn active(&self) -> Option<ActivePath> {
+        let active = self.paths.active()?;
+        Some(ActivePath { kind: active.kind, label: active.label, ip: active.ip.to_string() })
+    }
+
+    /// Whether a host answered at a saved address with a key that is none of the group's.
+    pub fn refused_key(&self) -> bool {
+        self.paths.refused_key()
+    }
 }
 
 #[uniffi::remote(Record)]
@@ -627,6 +689,8 @@ pub struct TailnetPeer {
     pub name: String,
     pub os: String,
     pub same_user: bool,
+    pub online: bool,
+    pub is_pinnace: bool,
 }
 
 /// Generates a persistent 32-byte hex `MachineKey` stored once per device in Keychain across Tailscale sign-outs.
@@ -749,27 +813,17 @@ impl Tailnet {
         self.node.has_peer_ip(&ip)
     }
 
-    /// Routes incoming Tailnet UDP `:5988` QUIC connections into `listener`'s `accept()` queue.
-    pub fn attach_listener(&self, listener: Arc<Listener>) -> Result<(), PinnaceError> {
-        let _entered = RUNTIME.enter();
-        self.node.attach_listener(&listener.answerer)?;
-        Ok(())
+    /// Opens the Tailnet as a way into `listener`: what a peer sends to this node's port 5988 reaches it like any
+    /// other datagram.
+    pub fn attach_listener(&self, listener: Arc<Listener>) {
+        self.node.attach_listener(&listener.answerer);
     }
 
-    /// Dials a host over Tailnet by `host_key` and/or `ip` (`allow_derp = false` for fast direct UDP only).
-    pub async fn dial(
-        &self,
-        identity: Arc<Identity>,
-        host_key: Option<String>,
-        ip: Option<String>,
-        allow_derp: bool,
-    ) -> Result<Option<Arc<Connection>>, PinnaceError> {
-        let node = Arc::clone(&self.node);
-        let conn = on_runtime(async move {
-            node.dial(&identity.0, host_key.as_deref(), ip.as_deref(), allow_derp).await
-        })
-        .await?;
-        Ok(conn.map(Connection::new))
+    /// Adds the host to `group` as a way over the Tailnet, named `label`: the peer at `ip` when given, else the peer
+    /// `host_key` was last found at, else whichever peer answers as the host. Whether the host answered.
+    pub async fn join(&self, group: Arc<PathGroup>, host_key: Option<String>, ip: Option<String>, label: String) -> bool {
+        let ip = ip.and_then(|ip| ip.trim().parse::<IpAddr>().ok());
+        on_runtime(self.node.join(&group.paths, host_key.as_deref(), ip, &label)).await
     }
 
     pub async fn logout(&self) {

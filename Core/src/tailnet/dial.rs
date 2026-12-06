@@ -1,112 +1,84 @@
-//! Dialing a host over the Tailnet: picking the peer, waiting for a direct path, and the shared client endpoint.
+//! The Tailnet between a client and a host: a peer as one of a client's ways to the host, picking that peer, and the
+//! node as a way back from a host's port to its clients.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, PoisonError};
+use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::JoinHandle;
 
-use crate::identity::Identity;
-use crate::tls::{self, AcceptedKeys};
-use crate::transport::{self, Connection, InboundQueue, PORT, PathKind};
+use crate::transport::{Connection, PORT, PathKind, PathUpdater, Paths, Reply, Sink, Way};
 
-use super::overlay::OverlaySocket;
-use super::{CLIENT_PORT, Error, SOCKET_QUEUE, TailnetNode, is_pinnace_peer, may_host};
+use super::{CLIENT_PORT, TailnetNode, is_pinnace_peer, may_host};
 
-const DIRECT_WAIT_WINDOW: Duration = Duration::from_millis(1200);
-const DIRECT_DIAL_TIMEOUT: Duration = Duration::from_millis(3500);
-const RELAY_DIAL_TIMEOUT: Duration = Duration::from_secs(8);
 const NETMAP_READY_WAIT: Duration = Duration::from_secs(6);
 
 impl TailnetNode {
-    /// Dials a host over Tailnet by `host_key` and/or explicit `ip`.
-    /// - Reuses one shared client `quinn::Endpoint` across all checks, discovery probes, and sessions.
-    /// - When `allow_derp == false`: probes direct UDP via Disco for up to `1.2s` and returns `Ok(None)` if no direct
-    ///   UDP path exists (letting CloudKit run before falling back to DERP).
-    /// - When `allow_derp == true`: allows DERP relay immediately while Disco upgrades in parallel.
-    pub async fn dial(
-        self: &Arc<Self>,
-        identity: &Identity,
-        host_key: Option<&str>,
-        ip: Option<&str>,
-        allow_derp: bool,
-    ) -> Result<Option<Connection>, Error> {
-        let explicit_ip = match ip {
-            Some(s) if !s.trim().is_empty() => match s.trim().parse::<IpAddr>() {
-                Ok(parsed) => Some(parsed),
-                Err(_) if host_key.is_none() => return Ok(None),
-                Err(_) => None,
-            },
-            _ => None,
-        };
-        if host_key.is_none() && explicit_ip.is_none() {
-            return Ok(None);
-        }
-
+    /// Adds the host to `paths` as a way over the Tailnet, named `label`, and says whether the host answered over it.
+    /// The host is the peer at `ip` when one is given, or the peer `host_key` was last found at. Failing both, every
+    /// peer that may be a host is tried. The peer that answers is remembered for the host's key. The way ranks by what
+    /// the Tailnet carries it over at the time: a direct path, a peer relay, DERP.
+    pub async fn join(self: &Arc<Self>, paths: &Paths, host_key: Option<&str>, ip: Option<IpAddr>, label: &str) -> bool {
         self.wait_for_netmap().await;
-        let accepted = host_key.map_or(AcceptedKeys::Any, |k| AcceptedKeys::only([k]));
-        let tls_config = tls::client_config(identity, accepted)?;
-
-        if let Some(peer_ip) = explicit_ip
-            && let Some(conn) = self.try_dial_peer_ip(peer_ip, allow_derp, tls_config.clone()).await
-        {
-            self.remember_host_peer(conn.peer_key().to_owned(), peer_ip);
-            return Ok(Some(conn));
-        }
-
-        let Some(host_key) = host_key else {
-            return Ok(None);
+        let cached = host_key.and_then(|key| self.lock_overlay().persisted.host_peers.get(key).copied());
+        let known: Vec<IpAddr> = ip.into_iter().chain(cached.filter(|cached| Some(*cached) != ip)).collect();
+        let found = match self.join_first(paths, &known, label).await {
+            Some(found) => Some(found),
+            None if host_key.is_some() => self.join_first(paths, &self.candidate_host_ips(ip, cached), label).await,
+            None => None,
         };
-
-        let cached_ip = self
-            .lock_overlay()
-            .persisted
-            .host_peers
-            .get(host_key)
-            .copied()
-            .filter(|&cached| Some(cached) != explicit_ip);
-        if let Some(peer_ip) = cached_ip {
-            if let Some(conn) = self.try_dial_peer_ip(peer_ip, allow_derp, tls_config.clone()).await {
-                return Ok(Some(conn));
+        // Remembered under the key the host answered with. Paths may accept more keys than `host_key`, and be
+        // answered by another host than the one asked for: that one is not remembered as it.
+        let answered = paths.key().filter(|key| host_key.is_none_or(|asked| asked == key));
+        let changed = {
+            let mut st = self.lock_overlay();
+            match (found, answered, host_key) {
+                (Some(found), Some(key), _) => st.persisted.host_peers.insert(key, found) != Some(found),
+                (None, _, Some(asked)) => st.persisted.host_peers.remove(asked).is_some(),
+                _ => false,
             }
-            if allow_derp {
-                self.lock_overlay().persisted.host_peers.remove(host_key);
-            }
-        }
-
-        let candidates = self.candidate_host_ips(explicit_ip, cached_ip);
-        if candidates.is_empty() {
-            return Ok(None);
-        }
-
-        let mut attempts = JoinSet::new();
-        for peer_ip in candidates {
-            let node = Arc::clone(self);
-            let cfg = tls_config.clone();
-            attempts.spawn(async move { node.try_dial_peer_ip(peer_ip, allow_derp, cfg).await.map(|c| (peer_ip, c)) });
-        }
-
-        while let Some(joined) = attempts.join_next().await {
-            if let Ok(Some((winner_ip, conn))) = joined {
-                attempts.abort_all();
-                self.remember_host_peer(host_key.to_owned(), winner_ip);
-                return Ok(Some(conn));
-            }
-        }
-        Ok(None)
-    }
-
-    fn remember_host_peer(&self, host_key: String, peer_ip: IpAddr) {
-        let changed = self
-            .lock_overlay()
-            .persisted
-            .host_peers
-            .insert(host_key, peer_ip)
-            != Some(peer_ip);
+        };
         if changed {
             self.status_tx.send_modify(|_| {});
         }
+        found.is_some()
+    }
+
+    /// Adds each peer in `ips` to `paths`, and gives the first the host answers at. The ways it doesn't answer over
+    /// leave `paths` by themselves.
+    async fn join_first(self: &Arc<Self>, paths: &Paths, ips: &[IpAddr], label: &str) -> Option<IpAddr> {
+        let ways: Vec<(u16, IpAddr)> = ips.iter().filter_map(|ip| Some((self.add_way(paths, *ip, label)?, *ip))).collect();
+        let ids: Vec<u16> = ways.iter().map(|(id, _)| *id).collect();
+        let confirmed = paths.first_confirmed(&ids).await?;
+        ways.into_iter().find(|(id, _)| *id == confirmed).map(|(_, ip)| ip)
+    }
+
+    /// Adds the peer at `ip` to `paths` as a way; none when the Tailnet has no such peer, or this node no address of
+    /// the peer's kind.
+    fn add_way(self: &Arc<Self>, paths: &Paths, ip: IpAddr, label: &str) -> Option<u16> {
+        let key = format!("tailnet {ip}");
+        if let Some(id) = paths.again(&key) {
+            return Some(id);
+        }
+        let (peer, own, kind) = {
+            let mut st = self.lock_overlay();
+            let own: IpAddr = match ip {
+                IpAddr::V4(_) => st.persisted.ipv4?.into(),
+                IpAddr::V6(_) => st.persisted.ipv6?.into(),
+            };
+            let peer = *st.by_ip.get(&ip)?;
+            let slot = st.peers.get_mut(&peer)?;
+            let path = slot.current_path_kind();
+            slot.cached_path = path;
+            slot.path_watchers.retain(|watcher| watcher.set(path));
+            let kind = Arc::new(AtomicU8::new(path as u8));
+            slot.path_watchers.push(PathUpdater::new(&kind));
+            (peer, own, kind)
+        };
+        self.trigger_probe(peer, true);
+        let way = Arc::new(PeerWay { node: Arc::clone(self), own, port: AtomicU16::new(0), to: SocketAddr::new(ip, PORT), kind });
+        Some(paths.add(key, label.to_owned(), way, false))
     }
 
     async fn wait_for_netmap(&self) {
@@ -118,21 +90,6 @@ impl TailnetNode {
             return;
         }
         let _ = tokio::time::timeout(NETMAP_READY_WAIT, notified).await;
-    }
-
-    fn shared_client_endpoint(self: &Arc<Self>) -> Option<quinn::Endpoint> {
-        let mut guard = self.client_endpoint.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(existing) = guard.as_ref() {
-            return Some(existing.clone());
-        }
-        let (tx, rx) = mpsc::channel(SOCKET_QUEUE);
-        self.lock_overlay().client_socket = Some(tx);
-        let socket = Arc::new(OverlaySocket { node: Arc::clone(self), port: CLIENT_PORT, inbound: InboundQueue::new(rx) });
-        let runtime = quinn::default_runtime()?;
-        let cfg = transport::overlay_endpoint_config();
-        let ep = quinn::Endpoint::new_with_abstract_socket(cfg, None, socket, runtime).ok()?;
-        *guard = Some(ep.clone());
-        Some(ep)
     }
 
     fn candidate_host_ips(&self, skip_a: Option<IpAddr>, skip_b: Option<IpAddr>) -> Vec<IpAddr> {
@@ -157,55 +114,9 @@ impl TailnetNode {
         peers.into_iter().map(|(_, _, _, ip)| ip).collect()
     }
 
-    async fn try_dial_peer_ip(
-        self: &Arc<Self>,
-        peer_ip: IpAddr,
-        allow_derp: bool,
-        tls_config: Arc<rustls::ClientConfig>,
-    ) -> Option<Connection> {
-        let (peer_node_key, direct_notify, already_direct) = {
-            let st = self.lock_overlay();
-            let has_self_ip = match peer_ip {
-                IpAddr::V4(_) => st.persisted.ipv4.is_some(),
-                IpAddr::V6(_) => st.persisted.ipv6.is_some(),
-            };
-            if !has_self_ip {
-                return None;
-            }
-            let nk = *st.by_ip.get(&peer_ip)?;
-            let slot = st.peers.get(&nk)?;
-            (nk, Arc::clone(&slot.direct_notify), slot.active_direct_addr().is_some())
-        };
-
-        self.trigger_probe(peer_node_key, true);
-
-        if !allow_derp && !already_direct {
-            let notified = direct_notify.notified();
-            let now_direct = self
-                .lock_overlay()
-                .peers
-                .get(&peer_node_key)
-                .is_some_and(|s| s.active_direct_addr().is_some());
-            if !now_direct && tokio::time::timeout(DIRECT_WAIT_WINDOW, notified).await.is_err() {
-                return None;
-            }
-        }
-
-        let ep = self.shared_client_endpoint()?;
-        let timeout = if allow_derp { RELAY_DIAL_TIMEOUT } else { DIRECT_DIAL_TIMEOUT };
-        let target = SocketAddr::new(peer_ip, PORT);
-        let mut conn = tokio::time::timeout(timeout, transport::connect_overlay(ep, target, tls_config))
-            .await
-            .ok()?
-            .ok()?;
-        self.bind_connection(&mut conn);
-        if !allow_derp && matches!(conn.path_kind(), PathKind::Relayed | PathKind::PeerRelay) {
-            return None;
-        }
-        Some(conn)
-    }
-
-    pub(super) fn bind_connection(&self, conn: &mut Connection) {
+    /// Marks a host's connection whose handshake came over the Tailnet: what the Tailnet carries the peer over, kept
+    /// current, and whether the peer is this host's own Tailnet user.
+    fn bind_connection(&self, conn: &mut Connection) {
         let peer_ip = conn.address().ip();
         let mut st = self.lock_overlay();
         let self_uid = st.self_user_id;
@@ -223,5 +134,69 @@ impl TailnetNode {
         slot.path_watchers.push(conn.path_updater());
         conn.set_path_kind(kind);
         conn.set_same_tailnet_user(self_uid != 0 && slot.info.user_id == self_uid);
+    }
+}
+
+/// A Tailnet peer as a client's way to the host: datagrams between an overlay port of its own and the peer's port
+/// 5988. The peer's `PeerSlot` keeps `kind` current.
+struct PeerWay {
+    node: Arc<TailnetNode>,
+    own: IpAddr,
+    /// The overlay port its datagrams leave from and come back to, once it receives.
+    port: AtomicU16,
+    to: SocketAddr,
+    kind: Arc<AtomicU8>,
+}
+
+impl Way for PeerWay {
+    /// Takes an overlay port no other way has, so two paths to one host each get their own datagrams back.
+    fn receive(self: Arc<Self>, sink: Sink) -> Option<JoinHandle<()>> {
+        let mut st = self.node.lock_overlay();
+        let port = (CLIENT_PORT..=u16::MAX).find(|port| !st.ways.contains_key(port))?;
+        st.ways.insert(port, (self.to.ip(), sink));
+        self.port.store(port, Ordering::Relaxed);
+        None
+    }
+
+    fn send(&self, datagram: &[u8]) {
+        let from = SocketAddr::new(self.own, self.port.load(Ordering::Relaxed));
+        let _ = self.node.send_overlay_udp(from, self.to, datagram);
+    }
+
+    fn kind(&self) -> PathKind {
+        PathKind::from_u8(self.kind.load(Ordering::Relaxed))
+    }
+
+    fn remote(&self) -> IpAddr {
+        self.to.ip()
+    }
+}
+
+impl Drop for PeerWay {
+    fn drop(&mut self) {
+        self.node.lock_overlay().ways.remove(&self.port.load(Ordering::Relaxed));
+    }
+}
+
+/// The node as a host's way back to the clients whose datagrams came over the Tailnet.
+pub(super) struct HostWay(pub(super) Weak<TailnetNode>);
+
+impl Reply for HostWay {
+    fn reply(&self, to: SocketAddr, datagram: &[u8]) {
+        let Some(node) = self.0.upgrade() else { return };
+        let to = SocketAddr::new(to.ip().to_canonical(), to.port());
+        let own: Option<IpAddr> = {
+            let st = node.lock_overlay();
+            if to.is_ipv4() { st.persisted.ipv4.map(Into::into) } else { st.persisted.ipv6.map(Into::into) }
+        };
+        if let Some(own) = own {
+            let _ = node.send_overlay_udp(SocketAddr::new(own, PORT), to, datagram);
+        }
+    }
+
+    fn accepted(&self, connection: &mut Connection) {
+        if let Some(node) = self.0.upgrade() {
+            node.bind_connection(connection);
+        }
     }
 }
