@@ -2,15 +2,13 @@ import Foundation
 import IOKit.pwr_mgt
 import PinnaceProtocol
 
-/// Incremental batch emitted while watching a structured thread.
+/// What changed in a watched thread: the blocks to show in place of the ones with their ids, or all of them when `reset`.
 public struct SurfaceSnapshot: Sendable, Equatable {
-  public var cursor: UInt64
   public var reset: Bool
   public var blocks: [SurfaceBlock]
   public var status: SurfaceStatus
 
-  public init(cursor: UInt64, reset: Bool, blocks: [SurfaceBlock], status: SurfaceStatus) {
-    self.cursor = cursor
+  public init(reset: Bool, blocks: [SurfaceBlock], status: SurfaceStatus) {
     self.reset = reset
     self.blocks = blocks
     self.status = status
@@ -58,20 +56,28 @@ public protocol SurfacePlugin: Sendable {
   /// Lists recent threads ordered newest first.
   func threads() async throws -> [SurfaceThread]
 
-  /// Streams structured blocks and status changes of thread `id` starting at byte offset `cursor`.
-  func watch(id: String, from cursor: UInt64) -> AsyncThrowingStream<SurfaceSnapshot, Error>
+  /// Streams thread `id`: all of it first (`reset`), then the blocks that change and its status.
+  func watch(id: String) -> AsyncThrowingStream<SurfaceSnapshot, Error>
 
   /// Executes a discrete write action (`send`, `create`, `approve`, `interrupt`) on thread `id`.
   func perform(_ action: SurfaceAction, on id: String?) async throws
+
+  /// Called when the last client watching thread `id` stops, by `unwatch` or by disconnecting.
+  func didFinishWatching(id: String) async
+}
+
+extension SurfacePlugin {
+  public func didFinishWatching(id: String) async {}
 }
 
 /// Multiplexes registered `SurfacePlugin` instances across connected client sessions and holds an idle-sleep assertion
-/// while any watched thread is actively running a turn.
+/// while any watched thread is running or awaiting approval.
 public actor SurfaceHub {
   private let plugins: [String: any SurfacePlugin]
   private let orderedProviders: [String]
-  private var watches: [UUID: [String: Task<Void, Never>]] = [:]
+  private var watches: [UUID: [String: (provider: String, id: String, task: Task<Void, Never>)]] = [:]
   private var activeStatuses: [String: SurfaceStatus] = [:]
+  private var broadcasting: Task<Void, Never>?
   private var sleepAssertion: IOPMAssertionID = 0
 
   public init(plugins: [any SurfacePlugin] = [CodexPlugin()]) {
@@ -112,24 +118,23 @@ public actor SurfaceHub {
     sessionID: UUID,
     provider: String,
     id: String,
-    cursor: UInt64,
     send: @escaping @Sendable (ControlResponse) -> Void,
     broadcastThreads: @escaping @Sendable ([SurfaceThread]) -> Void
   ) {
     let key = "\(provider):\(id)"
-    watches[sessionID, default: [:]][key]?.cancel()
+    watches[sessionID]?[key]?.task.cancel()
     guard let plugin = plugins[provider] else {
       send(.surfaceActionFailed(failure: .unknownProvider(provider: provider)))
       return
     }
-    let stream = plugin.watch(id: id, from: cursor)
+    let stream = plugin.watch(id: id)
     let task = Task { [weak self] in
       do {
         for try await snapshot in stream {
           guard !Task.isCancelled else { break }
+          // A client asks to watch from a cursor, but every watch starts with the whole thread, so none is kept.
           send(.surfaceUpdate(
-            provider: provider, id: id, cursor: snapshot.cursor, reset: snapshot.reset,
-            blocks: snapshot.blocks, status: snapshot.status
+            provider: provider, id: id, cursor: 0, reset: snapshot.reset, blocks: snapshot.blocks, status: snapshot.status
           ))
           if let self {
             await self.noteStatus(snapshot.status, forKey: key, broadcastThreads: broadcastThreads)
@@ -141,21 +146,20 @@ public actor SurfaceHub {
         }
       }
     }
-    watches[sessionID, default: [:]][key] = task
+    watches[sessionID, default: [:]][key] = (provider, id, task)
   }
 
-  public func unwatch(sessionID: UUID, provider: String, id: String) {
+  public func unwatch(sessionID: UUID, provider: String, id: String) async {
     let key = "\(provider):\(id)"
-    watches[sessionID]?[key]?.cancel()
-    watches[sessionID]?[key] = nil
-    pruneInactiveStatus(forKey: key)
+    watches[sessionID]?.removeValue(forKey: key)?.task.cancel()
+    await finishIfUnwatched(key, provider: provider, id: id)
   }
 
-  public func endSession(_ sessionID: UUID) {
-    guard let sessionWatches = watches.removeValue(forKey: sessionID) else { return }
-    let keys = Array(sessionWatches.keys)
-    sessionWatches.values.forEach { $0.cancel() }
-    keys.forEach(pruneInactiveStatus(forKey:))
+  public func endSession(_ sessionID: UUID) async {
+    for (key, watch) in watches.removeValue(forKey: sessionID) ?? [:] {
+      watch.task.cancel()
+      await finishIfUnwatched(key, provider: watch.provider, id: watch.id)
+    }
   }
 
   public func perform(_ action: SurfaceAction, provider: String, id: String?) async throws {
@@ -167,28 +171,42 @@ public actor SurfaceHub {
 
   private func noteStatus(
     _ status: SurfaceStatus, forKey key: String, broadcastThreads: @escaping @Sendable ([SurfaceThread]) -> Void
-  ) async {
+  ) {
     let previous = activeStatuses[key]
     activeStatuses[key] = status
     updateSleepAssertion()
-    guard previous != status else { return }
-    let current = await threads()
-    broadcastThreads(current)
+    // A running thread's activity changes all the time, and the thread list doesn't show it.
+    guard !Self.listsAlike(previous, status), broadcasting == nil else { return }
+    broadcasting = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(80))
+      guard let self else { return }
+      await self.broadcast(broadcastThreads)
+    }
   }
 
-  private func pruneInactiveStatus(forKey key: String) {
-    let stillWatched = watches.values.contains { $0[key] != nil }
-    if !stillWatched {
-      activeStatuses.removeValue(forKey: key)
-      updateSleepAssertion()
+  private func broadcast(_ broadcastThreads: @Sendable ([SurfaceThread]) -> Void) async {
+    broadcasting = nil
+    broadcastThreads(await threads())
+  }
+
+  private static func listsAlike(_ previous: SurfaceStatus?, _ status: SurfaceStatus) -> Bool {
+    switch (previous, status) {
+    case (.idle?, .idle), (.running?, .running), (.completed?, .completed): true
+    case (.awaitingApproval(let previous, _, _)?, .awaitingApproval(let id, _, _)): previous == id
+    case (.failed(let previous)?, .failed(let message)): previous == message
+    default: false
     }
+  }
+
+  private func finishIfUnwatched(_ key: String, provider: String, id: String) async {
+    guard !watches.values.contains(where: { $0[key] != nil }) else { return }
+    activeStatuses.removeValue(forKey: key)
+    updateSleepAssertion()
+    await plugins[provider]?.didFinishWatching(id: id)
   }
 
   private func updateSleepAssertion() {
-    let needsAwake = activeStatuses.values.contains {
-      if case .running = $0 { return true }
-      return false
-    }
+    let needsAwake = activeStatuses.values.contains { $0.isActive }
     if needsAwake, sleepAssertion == 0 {
       IOPMAssertionCreateWithName(
         kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,

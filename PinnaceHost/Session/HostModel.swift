@@ -440,9 +440,9 @@ final class HostModel {
       if !iconPaths.isEmpty {
         await launcher.icons(iconPaths) { reply.blob(.appIcon(path: $0, png: $1)) }
       }
-    case .watchSurfaceThread(let provider, let threadID, let cursor):
+    case .watchSurfaceThread(let provider, let threadID, _):
       await surfaces.watch(
-        sessionID: id, provider: provider, id: threadID, cursor: cursor,
+        sessionID: id, provider: provider, id: threadID,
         send: reply.control,
         broadcastThreads: { [weak self] threads in
           Task { @MainActor [weak self] in self?.relayServer?.broadcastAdmitted(.surfaceThreads(threads: threads)) }
@@ -451,9 +451,6 @@ final class HostModel {
     case .unwatchSurfaceThread(let provider, let threadID):
       await surfaces.unwatch(sessionID: id, provider: provider, id: threadID)
     case .performSurfaceAction(let provider, let threadID, let action):
-      guard !ScreenLock.isLocked else {
-        return reply(.surfaceActionFailed(failure: .screenLocked))
-      }
       do {
         try await surfaces.perform(action, provider: provider, id: threadID)
         reply(.surfaceThreads(threads: await surfaces.threads()))
