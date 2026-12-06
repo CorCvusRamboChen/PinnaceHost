@@ -617,6 +617,27 @@ pub async fn connect(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> 
     }
 }
 
+/// A listening socket bound to `address`, nonblocking for tokio: for TCP listening already, and for an IPv6 address
+/// open to IPv4 too.
+fn dual_stack(address: SocketAddr, kind: socket2::Type) -> io::Result<socket2::Socket> {
+    let socket = socket2::Socket::new(socket2::Domain::for_address(address), kind, None)?;
+    if address.is_ipv6() {
+        socket.set_only_v6(false)?;
+    }
+    // As std's own listeners do on Unix, so a host restarted right away gets its port back. Windows' SO_REUSEADDR
+    // would let another program take the port over, so it is left alone there.
+    #[cfg(unix)]
+    if kind == socket2::Type::STREAM {
+        socket.set_reuse_address(true)?;
+    }
+    socket.bind(&address.into())?;
+    if kind == socket2::Type::STREAM {
+        socket.listen(1024)?;
+    }
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
 /// A host's port: TCP and UDP on the same port number, both handed to the same admission.
 pub struct Listener {
     address: SocketAddr,
@@ -627,12 +648,19 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Binds TCP to `address`, then UDP to the same address and port (the one TCP got, if `address` asked for 0).
+    /// Binds TCP to `address`, then UDP to the same address and port (the one TCP got, if `address` asked for 0). An
+    /// IPv6 address takes IPv4 clients too, on every platform: Windows, unlike Apple's and Linux, makes an IPv6 socket
+    /// IPv6-only unless told otherwise before it binds.
     pub async fn bind(address: SocketAddr, config: Arc<rustls::ServerConfig>) -> Result<Self, Error> {
-        let tcp = TcpListener::bind(address).await?;
+        let tcp = TcpListener::from_std(dual_stack(address, socket2::Type::STREAM)?.into())?;
         let address = tcp.local_addr()?;
         let server = quic::server_config(config.clone())?;
-        let endpoint = quinn::Endpoint::server(server.clone(), address)?;
+        let endpoint = quinn::Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(server.clone()),
+            dual_stack(address, socket2::Type::DGRAM)?.into(),
+            Arc::new(quinn::TokioRuntime),
+        )?;
         let (sender, connections) = mpsc::channel(QUEUE);
         let handles = vec![
             tokio::spawn(stream::serve(tcp, config, sender.clone())),
