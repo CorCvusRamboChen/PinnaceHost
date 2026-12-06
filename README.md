@@ -9,7 +9,7 @@
 English | [简体中文](README.zh-CN.md)
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
-![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black?logo=apple)
+![macOS 15+](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-arm64-555)
 ![Swift 6.2](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-stable-B7410E?logo=rust)
@@ -54,7 +54,7 @@ build it too.
    and drag Pinnace Host to Applications.
 2. Open Pinnace Host and follow its setup window (see [Getting started](#getting-started)).
 
-It needs an Apple silicon Mac with macOS 26 or later. Releases are previews for now, and may still have rough edges.
+It needs an Apple silicon Mac with macOS 15 or later. Releases are previews for now, and may still have rough edges.
 
 ## Getting started
 

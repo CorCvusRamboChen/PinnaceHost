@@ -175,11 +175,7 @@ extension AppLauncher {
         let fileName = url.deletingPathExtension().lastPathComponent
         // FileManager.displayName follows this process's localization, not the user's, so the localized name is read
         // from the bundle's InfoPlist table in the user's language. A missing key comes back unchanged.
-        let languages = Bundle.preferredLocalizations(from: bundle.localizations, forPreferences: Locale.preferredLanguages)
-          .prefix(1).map { Locale.Language(identifier: $0) }
-        let name = ["CFBundleDisplayName", "CFBundleName"].lazy
-          .map { ($0, bundle.localizedString(forKey: $0, value: nil, table: "InfoPlist", localizations: languages)) }
-          .first { key, value in value != key && !value.isEmpty }?.1
+        let name = Self.localizedAppName(in: bundle)
         return LauncherApp(
           path: url.path,
           name: name ?? fileName,
@@ -187,6 +183,37 @@ extension AppLauncher {
         )
       }
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }
+
+  private static func localizedAppName(in bundle: Bundle) -> String? {
+    let keys = ["CFBundleDisplayName", "CFBundleName"]
+    let preferred = Bundle.preferredLocalizations(
+      from: bundle.localizations, forPreferences: Locale.preferredLanguages
+    ).first
+    if #available(macOS 15.4, *) {
+      let languages = preferred.map { [Locale.Language(identifier: $0)] } ?? []
+      return keys.lazy
+        .map { ($0, bundle.localizedString(forKey: $0, value: nil, table: "InfoPlist", localizations: languages)) }
+        .first { key, value in value != key && !value.isEmpty }?.1
+    }
+    if let preferred {
+      let table: [String: String]? = if let url = bundle.url(
+        forResource: "InfoPlist", withExtension: "strings", subdirectory: nil, localization: preferred
+      ), let strings = NSDictionary(contentsOf: url) as? [String: String] {
+        strings
+      } else if let url = bundle.url(forResource: "InfoPlist", withExtension: "loctable"),
+                let loctable = NSDictionary(contentsOf: url) as? [String: Any] {
+        loctable[preferred] as? [String: String]
+      } else {
+        nil
+      }
+      if let table, let match = keys.lazy.compactMap({ table[$0] }).first(where: { !$0.isEmpty }) {
+        return match
+      }
+    }
+    return keys.lazy
+      .map { ($0, bundle.localizedString(forKey: $0, value: nil, table: "InfoPlist")) }
+      .first { key, value in value != key && !value.isEmpty }?.1
   }
 
   /// App bundles in `directory` and, `depth` levels down, in its subfolders, such as Utilities.

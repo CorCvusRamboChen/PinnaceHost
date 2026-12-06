@@ -8,7 +8,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # xcode-select may point at the Command Line Tools, which have no iOS SDK.
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 # The packages' own minimums, so the C in ring is built for them too.
-export MACOSX_DEPLOYMENT_TARGET=26.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
+export MACOSX_DEPLOYMENT_TARGET=15.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
 
 core=${0:A:h:h}
 package=${core:h}/Packages/PinnaceCore

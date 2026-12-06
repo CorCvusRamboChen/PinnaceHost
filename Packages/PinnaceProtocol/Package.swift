@@ -13,7 +13,7 @@ let swiftSettings: [SwiftSetting] = [
 let package = Package(
   name: "PinnaceProtocol",
   defaultLocalization: "en",
-  platforms: [.iOS(.v26), .macOS(.v26)],
+  platforms: [.iOS(.v26), .macOS(.v15)],
   products: [
     .library(name: "PinnaceProtocol", targets: ["PinnaceProtocol"]),
     .library(name: "PinnaceCloudflare", targets: ["PinnaceCloudflare"]),

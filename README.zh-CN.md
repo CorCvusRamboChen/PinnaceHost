@@ -9,7 +9,7 @@
 [English](README.md) | 简体中文
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
-![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black?logo=apple)
+![macOS 15+](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-arm64-555)
 ![Swift 6.2](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-stable-B7410E?logo=rust)
@@ -45,7 +45,7 @@ Pinnace 是一款重塑触控体验的远程桌面软件，精心设计的交互
    Pinnace Host 拖到「应用程序」。
 2. 打开 Pinnace Host，按设置窗口的引导完成设置（见[快速开始](#快速开始)）。
 
-需要 Apple 芯片的 Mac，macOS 26 或更高版本。目前发布的都是预览版，可能还有问题。
+需要 Apple 芯片的 Mac，macOS 15 或更高版本。目前发布的都是预览版，可能还有问题。
 
 ## 快速开始
 
