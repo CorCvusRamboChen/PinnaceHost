@@ -36,3 +36,7 @@ AuthKey_*.p8
 # Editors
 .vscode/
 .idea/
+
+# Made by scripts/dmg/generate-assets.swift when scripts/build-dmg.sh finds them missing
+scripts/dmg/background.tiff
+scripts/dmg/VolumeIcon.icns

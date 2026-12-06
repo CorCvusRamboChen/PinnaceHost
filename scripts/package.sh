@@ -46,8 +46,6 @@ done
 # The app inside carries the stapled ticket Gatekeeper checks, so the image itself isn't signed or notarized.
 version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$work/stage/PinnaceHost.app/Contents/Info.plist")
 dmg=".build/PinnaceHost-$version.dmg"
-ln -s /Applications "$work/stage/Applications"
 mkdir -p .build
 rm -f "$dmg"
-hdiutil create -volname PinnaceHost -srcfolder "$work/stage" -fs APFS -format UDZO "$dmg" >/dev/null
-echo "Built $dmg."
+scripts/build-dmg.sh "$work/stage/PinnaceHost.app" "$dmg"
