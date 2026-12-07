@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use url::Url;
 
 use super::{Error, Problem};
-use super::derp::DerpMap;
+use super::derp::{DerpMap, DerpRegion};
 use super::keys::{PrivateKey, TailnetState, format_prefixed_key, parse_prefixed_key};
 use super::noise::ClientHandshake;
 use super::tls_http::{CertVerify, dial_stream, http1_request, http1_upgrade};
@@ -485,14 +485,16 @@ impl NetMapSnapshot {
         })
     }
 
+    /// The home region before this node has measured them (`netcheck`): the one the control server has for it, which
+    /// is the one it last advertised, while the map still lets it home there; else a custom region, then the lowest id.
     pub fn pick_preferred_derp(&self) -> u16 {
-        if self.home_derp != 0 && self.derp_map.regions.contains_key(&self.home_derp) {
+        if self.derp_map.regions.get(&self.home_derp).is_some_and(DerpRegion::homeable) {
             return self.home_derp;
         }
         self.derp_map
             .regions
             .values()
-            .filter(|r| !r.avoid && r.nodes.iter().any(|n| !n.stun_only))
+            .filter(|r| r.homeable())
             .min_by_key(|r| (r.region_id < 900, r.region_id))
             .map_or(0, |r| r.region_id)
     }

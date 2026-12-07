@@ -110,7 +110,12 @@ final class DeviceTrust {
       accountLook = nil
     }
     accountLook = look
+    let asked = ContinuousClock.now
     await look.value
+    // The phone shows "Verifying" all the while.
+    if ContinuousClock.now - asked > .seconds(3) {
+      log.notice("A phone waited \(ContinuousClock.now - asked, privacy: .public) for iCloud to say whether it is on the account")
+    }
     return isOnAccount(key) ? .onAccount : .unknown
   }
 

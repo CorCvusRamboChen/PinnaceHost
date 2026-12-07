@@ -1,14 +1,13 @@
 //! The control loop: keeping the map session up, applying netmaps and advertising our endpoints.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
 
-use crate::transport::binding_request;
-
 use super::control::{ControlSession, NetMapSnapshot};
+use super::derp::DerpRegion;
 use super::peer::PeerSlot;
 use super::{Error, MAX_PEER_ENDPOINTS, PROBE_COOLDOWN, Problem, TailnetNode, TailnetStatus, peers_from_overlay};
 
@@ -76,7 +75,7 @@ impl TailnetNode {
                     let need_update = self.apply_netmap_snapshot(&netmap);
                     if first || need_update {
                         first = false;
-                        self.probe_derp_stun();
+                        self.netcheck_notify.notify_one();
                         self.advertise(&control).await;
                         self.netmap_ready.notify_waiters();
                     }
@@ -105,10 +104,13 @@ impl TailnetNode {
             st.self_user_id = snap.self_user_id;
         }
         let state_changed = st.persisted.absorb(snap);
-        if !snap.derp_map.regions.is_empty() {
+        let derp_map_changed = !snap.derp_map.regions.is_empty() && st.derp_map != snap.derp_map;
+        if derp_map_changed {
             st.derp_map = snap.derp_map.clone();
         }
-        if pref != 0 {
+        // The home `netcheck` measured stays while the map lets us home there; the map's pick stands in until then.
+        if pref != 0 && pref != prev_pref && !st.derp_map.regions.get(&prev_pref).is_some_and(DerpRegion::homeable) {
+            log::info!("Tailnet home DERP: {pref}, from the map until the regions are measured");
             st.preferred_derp = pref;
         }
         st.relay_candidates = relay_candidates;
@@ -168,43 +170,6 @@ impl TailnetNode {
         if home_derp != 0 {
             let _ = self.derp_client(home_derp, true);
         }
-        prev_pref != pref && pref != 0
-    }
-
-    pub(super) fn probe_derp_stun(&self) {
-        let regions: Vec<(String, String, u16)> = {
-            let st = self.lock_overlay();
-            let pref = st.preferred_derp;
-            let mut list: Vec<_> = st.derp_map.regions.values().filter(|r| !r.avoid).collect();
-            list.sort_by_key(|r| (r.region_id != pref, r.region_id));
-            list.into_iter()
-                .flat_map(|r| &r.nodes)
-                .filter(|n| n.stun_port >= 0)
-                .take(2)
-                .map(|n| {
-                    let port = if n.stun_port > 0 { n.stun_port as u16 } else { 3478 };
-                    (n.ipv4.clone(), n.host_name.clone(), port)
-                })
-                .collect()
-        };
-        let Ok((_, req)) = binding_request() else { return };
-        let Some(udp4) = self.udp_socket(false) else { return };
-        tokio::spawn(async move {
-            for (ipv4, host, port) in regions {
-                let addr = if let Ok(ip) = ipv4.parse::<IpAddr>() {
-                    Some(SocketAddr::new(ip, port))
-                } else if !host.is_empty() {
-                    tokio::net::lookup_host((host.as_str(), port))
-                        .await
-                        .ok()
-                        .and_then(|mut it| it.find(SocketAddr::is_ipv4))
-                } else {
-                    None
-                };
-                if let Some(target) = addr {
-                    let _ = udp4.send_to(&req, target).await;
-                }
-            }
-        });
+        home_derp != prev_pref || derp_map_changed
     }
 }

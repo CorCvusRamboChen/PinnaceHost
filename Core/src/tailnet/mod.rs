@@ -10,6 +10,7 @@ mod disco;
 mod ip_udp;
 mod keys;
 mod login;
+mod netcheck;
 mod netmap;
 mod noise;
 mod overlay;
@@ -169,6 +170,10 @@ pub struct TailnetNode {
     derp_ev_tx: mpsc::Sender<DerpEvent>,
     map_update_notify: Notify,
     netmap_ready: Notify,
+    /// Asks for the DERP regions to be measured again, as the netmap or the network changed.
+    netcheck_notify: Notify,
+    /// STUN answers the data plane received, for the measuring round that sent the requests.
+    stun_tx: mpsc::Sender<netcheck::StunAnswer>,
     status_tx: watch::Sender<TailnetStatus>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     closed: watch::Sender<bool>,
@@ -206,6 +211,7 @@ impl TailnetNode {
             problem: None,
         };
         let (derp_ev_tx, derp_ev_rx) = mpsc::channel(256);
+        let (stun_tx, stun_rx) = mpsc::channel(64);
         let node = Arc::new(Self {
             node_key: persisted.node_key()?,
             disco_key: PrivateKey::generate(),
@@ -228,12 +234,18 @@ impl TailnetNode {
             derp_ev_tx,
             map_update_notify: Notify::new(),
             netmap_ready: Notify::new(),
+            netcheck_notify: Notify::new(),
+            stun_tx,
             status_tx: watch::Sender::new(status),
             tasks: Mutex::new(Vec::new()),
             closed: watch::Sender::new(false),
         });
         let dataplane = Arc::clone(&node);
-        node.lock_tasks().push(tokio::spawn(async move { dataplane.run_dataplane_loop(derp_ev_rx).await }));
+        let netcheck = Arc::clone(&node);
+        node.lock_tasks().extend([
+            tokio::spawn(async move { dataplane.run_dataplane_loop(derp_ev_rx).await }),
+            tokio::spawn(async move { netcheck.run_netcheck_loop(stun_rx).await }),
+        ]);
         Ok(node)
     }
 

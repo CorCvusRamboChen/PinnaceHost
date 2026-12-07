@@ -57,8 +57,16 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// already encodes at its native pixel ratio (< 1.0) even at the top tier.
   private var ladderScale = 1.0
   private var quality: StreamQuality
-  private var encoder: VTCompressionSession?
-  private var encoderFormat: (width: Int, height: Int, pixelFormat: OSType)?
+  /// The encoder and the size and pixel format of the frames it was made for. Replacing or clearing it first emits the
+  /// frames still in the old one, so each reports back and `encoding` drains. Invalidating with frames in flight may
+  /// leave some unreported, and each one left counted holds every later frame.
+  private var encoder: (session: VTCompressionSession, format: (width: Int, height: Int, pixelFormat: OSType))? {
+    didSet {
+      guard let old = oldValue?.session else { return }
+      VTCompressionSessionCompleteFrames(old, untilPresentationTimeStamp: .invalid)
+      VTCompressionSessionInvalidate(old)
+    }
+  }
   private var audio: AudioEncoder?
   /// The Mac's sound, tapped for as long as the stream runs, which also keeps the Mac's own output muted.
   private var systemAudio: SystemAudioTap?
@@ -70,6 +78,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// The last frame encoded, encoded again a few times once the screen stops changing, each pass sharper than the
   /// one before at the same bitrate.
   private var last: (frame: CVPixelBuffer, time: ContinuousClock.Instant, passes: Int)?
+  /// Frames in the encoder. At two the next waits in `pending`, so one that never reported back would hold them all.
   private var encoding = 0
   /// The next video packet's `VideoPacket.sequence`.
   private var sequence: UInt32 = 0
@@ -154,13 +163,19 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
   /// Starts capturing. A display just made takes a moment to be shareable, so this waits up to two seconds for it.
   public func start() async throws {
+    let asked = ContinuousClock.now
     var shared: (content: SCShareableContent, display: SCDisplay)?
+    var listed: [CGDirectDisplayID] = []
     for _ in 0..<20 where shared == nil {
       let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+      listed = content.displays.map(\.displayID)
       shared = content.displays.first { $0.displayID == displayID }.map { (content, $0) }
       if shared == nil { try await Task.sleep(for: .milliseconds(100)) }
     }
-    guard let shared else { throw StreamerError.displayNotShareable }
+    guard let shared else {
+      log.error("ScreenCaptureKit never listed display \(self.displayID); it listed \(listed, privacy: .public)")
+      throw StreamerError.displayNotShareable
+    }
     // The wallpaper's apps are left out, so windows sit on black, which the video carries for almost nothing. Leaving out apps rather
     // than windows covers the wallpaper windows a display change makes anew, and keeps the capture a full display's:
     // a capture of chosen windows would put a "being viewed" badge in place of every window's buttons.
@@ -195,7 +210,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       wake()
     }
     let base = captureBaseSize()
-    log.info("Capturing display \(self.displayID) at \(base.width)x\(base.height) (area \(self.areaSize.width)x\(self.areaSize.height)pt)")
+    log.info(
+      "Capturing display \(self.displayID) at \(base.width)x\(base.height) (area \(self.areaSize.width)x\(self.areaSize.height)pt), \(ContinuousClock.now - asked, privacy: .public) after asking"
+    )
   }
 
   public func stop() {
@@ -208,7 +225,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     stream = nil
     systemAudio?.stop()
     systemAudio = nil
-    encoder.map(VTCompressionSessionInvalidate)
     encoder = nil
   }
 
@@ -246,7 +262,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public func setFitsContent(_ fits: Bool) {
     guard fits != fitsContent else { return }
     fitsContent = fits
-    encoder.map(VTCompressionSessionInvalidate)
     encoder = nil
     change(bitrate: quality.bitrate, because: "fitting content turned \(fits ? "on" : "off")")
   }
@@ -430,16 +445,18 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
   }
 
-  /// The encoder for frames like `frame`, made anew when their size or format changes; the new one starts with a
-  /// keyframe that carries the new parameter sets.
+  /// The encoder for frames like `frame`, made anew when their size or format changes. Its first frame is a keyframe,
+  /// which carries the new parameter sets.
   private func encoder(for frame: CVPixelBuffer) -> VTCompressionSession? {
-    let format = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame), CVPixelBufferGetPixelFormatType(frame))
-    if let encoder, let encoderFormat, encoderFormat == format { return encoder }
-    encoder.map(VTCompressionSessionInvalidate)
-    encoder = nil
+    let format = (
+      width: CVPixelBufferGetWidth(frame),
+      height: CVPixelBufferGetHeight(frame),
+      pixelFormat: CVPixelBufferGetPixelFormatType(frame)
+    )
+    if let encoder, encoder.format == format { return encoder.session }
     var session: VTCompressionSession?
     let status = VTCompressionSessionCreate(
-      allocator: nil, width: Int32(format.0), height: Int32(format.1), codecType: kCMVideoCodecType_HEVC,
+      allocator: nil, width: Int32(format.width), height: Int32(format.height), codecType: kCMVideoCodecType_HEVC,
       encoderSpecification: [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary,
       imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil,
       compressionSessionOut: &session
@@ -448,7 +465,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       log.error("VTCompressionSessionCreate failed: \(status)")
       return nil
     }
-    let fullChroma = format.2 == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
+    let fullChroma = format.pixelFormat == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
     [
       kVTCompressionPropertyKey_RealTime: true,
       kVTCompressionPropertyKey_AllowFrameReordering: false,
@@ -470,11 +487,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     if fitsContent { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MinAllowedFrameQP, value: 22 as CFNumber) }
     VTCompressionSessionPrepareToEncodeFrames(session)
     log.info(
-      "Encoder \(format.0)x\(format.1) \(fullChroma ? "4:4:4" : "4:2:0") \(self.highDynamicRange ? "HDR" : "SDR") at \(self.quality.bitrate) bps\(self.fitsContent ? ", fitting content" : "")"
+      "Encoder \(format.width)x\(format.height) \(fullChroma ? "4:4:4" : "4:2:0") \(self.highDynamicRange ? "HDR" : "SDR") at \(self.quality.bitrate) bps\(self.fitsContent ? ", fitting content" : "")"
     )
-    encoder = session
-    encoderFormat = format
-    needsKeyframe = true
+    encoder = (session, format)
     return session
   }
 
@@ -502,9 +517,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     ladderScale = candidate.tierScale
     quality = next
     if let encoder {
-      VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_AverageBitRate, value: next.bitrate as CFNumber)
-      VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_DataRateLimits, value: Self.burstLimit(next.bitrate))
-      VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: next.fps as CFNumber)
+      VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_AverageBitRate, value: next.bitrate as CFNumber)
+      VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_DataRateLimits, value: Self.burstLimit(next.bitrate))
+      VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: next.fps as CFNumber)
     }
     if reshaped { reconfigure() }
     onQuality(next)
