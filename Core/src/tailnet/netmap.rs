@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use super::control::{ControlSession, NetMapSnapshot};
+use super::control::{ControlSession, EndpointType, NetMapSnapshot};
 use super::derp::DerpRegion;
 use super::peer::PeerSlot;
-use super::{Error, MAX_PEER_ENDPOINTS, PROBE_COOLDOWN, Problem, TailnetNode, TailnetStatus, peers_from_overlay};
+use super::{Error, PROBE_COOLDOWN, Problem, TailnetNode, TailnetStatus, peers_from_overlay};
 
 impl TailnetNode {
     pub(super) async fn run_control_loop(self: Arc<Self>) {
@@ -88,8 +88,10 @@ impl TailnetNode {
     async fn advertise(&self, control: &ControlSession) {
         let (state, endpoints, home_derp) = {
             let st = self.lock_overlay();
-            (st.persisted.clone(), st.our_endpoints.clone(), st.preferred_derp)
+            (st.persisted.clone(), st.advertised(), st.preferred_derp)
         };
+        let local = endpoints.iter().filter(|(_, kind)| *kind == EndpointType::Local).count();
+        log::info!("Tailnet: advertising {local} local and {} mapped endpoints", endpoints.len() - local);
         let (node_pub, disco_pub) = (self.node_key.public_bytes(), self.disco_key.public_bytes());
         let _ = control.send_map_update(&state, &node_pub, &disco_pub, &endpoints, home_derp).await;
     }
@@ -131,19 +133,13 @@ impl TailnetNode {
             if let Some(v6) = info.ipv6 {
                 st.by_ip.insert(IpAddr::V6(v6), info.node_key);
             }
+            // The control server's list is the peer's endpoints; what its CallMeMaybe gave is kept apart in
+            // `call_endpoints`.
             if let Some(existing) = st.peers.get_mut(&info.node_key) {
-                // The control server's list first, then those the peer's CallMeMaybe gave, up to the cap.
-                let mut merged = info.clone();
-                for ep in &existing.info.endpoints {
-                    if !merged.endpoints.contains(ep) {
-                        merged.endpoints.push(*ep);
-                    }
-                }
-                merged.endpoints.truncate(MAX_PEER_ENDPOINTS);
-                if merged.endpoints != existing.info.endpoints || merged.home_derp != existing.info.home_derp {
+                if info.endpoints != existing.info.endpoints || info.home_derp != existing.info.home_derp {
                     existing.probe_gap = PROBE_COOLDOWN;
                 }
-                existing.info = merged;
+                existing.info = info.clone();
             } else {
                 st.peers
                     .insert(info.node_key, PeerSlot::new(self.node_key.clone(), info.clone()));

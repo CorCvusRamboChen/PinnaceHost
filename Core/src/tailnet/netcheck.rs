@@ -18,9 +18,9 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::derp::{DerpMap, DerpNode};
-use super::peer::remember_endpoint;
+use super::peer::remember_mapping;
 use super::probe::local_lan_endpoints;
-use super::{MAX_OWN_ENDPOINTS, TailnetNode, is_private_lan_ip};
+use super::TailnetNode;
 
 /// Every region is measured this often, besides when the network changes or the map does.
 const ROUND_INTERVAL: Duration = Duration::from_secs(180);
@@ -50,7 +50,6 @@ impl TailnetNode {
     /// moves the home to the fastest when it is clearly faster.
     pub(super) async fn run_netcheck_loop(self: Arc<Self>, mut answers: mpsc::Receiver<StunAnswer>) {
         let mut closed = self.closed.subscribe();
-        let mut lan = self.lan_endpoints();
         let mut history = VecDeque::with_capacity(HISTORY_ROUNDS);
         let mut next_round = Instant::now() + ROUND_INTERVAL;
         loop {
@@ -64,15 +63,11 @@ impl TailnetNode {
                 () = self.netcheck_notify.notified() => true,
                 () = tokio::time::sleep(NETWORK_POLL) => false,
             };
-            let fresh = self.lan_endpoints();
-            let moved = fresh != lan;
+            let moved = self.refresh_lan();
             if moved {
                 log::info!("Tailnet: the network changed; measuring the DERP regions again");
                 history.clear();
-                if self.adopt_lan_endpoints(&fresh) {
-                    self.map_update_notify.notify_one();
-                }
-                lan = fresh;
+                self.map_update_notify.notify_one();
             }
             if !asked && !moved && Instant::now() < next_round {
                 continue;
@@ -90,21 +85,11 @@ impl TailnetNode {
         }
     }
 
-    /// This device's LAN endpoints at the ports of the sockets it has now.
-    pub(super) fn lan_endpoints(&self) -> Vec<SocketAddr> {
+    /// Takes our LAN endpoints from the interfaces, at the ports of our sockets; whether they changed.
+    pub(super) fn refresh_lan(&self) -> bool {
         let port = |v6| Some(self.udp_socket(v6)?.local_addr().ok()?.port());
-        local_lan_endpoints(port(false), port(true))
-    }
-
-    /// Advertises `fresh` as our LAN endpoints, in place of those of a network we left; whether ours changed.
-    pub(super) fn adopt_lan_endpoints(&self, fresh: &[SocketAddr]) -> bool {
-        let mut st = self.lock_overlay();
-        let before = st.our_endpoints.clone();
-        st.our_endpoints.retain(|ep| !is_private_lan_ip(ep.ip()) || fresh.contains(ep));
-        for ep in fresh.iter().rev() {
-            remember_endpoint(&mut st.our_endpoints, *ep, MAX_OWN_ENDPOINTS);
-        }
-        st.our_endpoints != before
+        let fresh = local_lan_endpoints(port(false), port(true));
+        self.lock_overlay().set_lan(fresh)
     }
 
     /// STUNs one node of every region we could home on, all at once from the data plane's socket, and gives the round
@@ -130,7 +115,7 @@ impl TailnetNode {
             && let Ok(Some(answer)) = tokio::time::timeout_at(deadline, answers.recv()).await
         {
             let Some(&(_, region, at)) = sent.iter().find(|(tx, ..)| *tx == answer.tx) else { continue };
-            if rtts.is_empty() && remember_endpoint(&mut self.lock_overlay().our_endpoints, answer.mapped, MAX_OWN_ENDPOINTS) {
+            if rtts.is_empty() && remember_mapping(&mut self.lock_overlay().mapped, answer.mapped) {
                 self.map_update_notify.notify_one();
             }
             rtts.entry(region).or_insert_with(|| answer.at.saturating_duration_since(at));
@@ -255,10 +240,12 @@ fn label(map: &DerpMap, region: u16, rtt: Option<&Duration>) -> String {
 mod tests {
     use std::net::SocketAddrV4;
 
+    use stun::attributes::ATTR_FINGERPRINT;
     use stun::message::{BINDING_SUCCESS, Message};
     use stun::xoraddr::XorMappedAddress;
     use tokio::net::UdpSocket;
 
+    use super::super::control::EndpointType;
     use super::super::keys::TailnetState;
     use super::*;
 
@@ -304,6 +291,28 @@ mod tests {
         FINGERPRINT.check(&message).unwrap();
     }
 
+    /// Tailscale's servers answer a request in their format and no other, so a plain binding request gets no reply.
+    #[tokio::test]
+    async fn stun_servers_answer_only_tailscales_format() {
+        let server = SocketAddr::from((Ipv4Addr::LOCALHOST, stun_server(Duration::ZERO).await));
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut plain = Message::new();
+        plain.build(&[Box::new(BINDING_REQUEST), Box::new(TransactionId::new())]).unwrap();
+        socket.send_to(&plain.raw, server).await.unwrap();
+        let mut buffer = vec![0; 1500];
+        assert!(tokio::time::timeout(Duration::from_millis(300), socket.recv_from(&mut buffer)).await.is_err());
+
+        let (tx, raw) = tailnode_binding_request().unwrap();
+        socket.send_to(&raw, server).await.unwrap();
+        let (length, _) = tokio::time::timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+            .await
+            .expect("a request in Tailscale's format is answered")
+            .unwrap();
+        let mut reply = Message::new();
+        reply.unmarshal_binary(&buffer[..length]).unwrap();
+        assert_eq!((reply.typ, reply.transaction_id), (BINDING_SUCCESS, tx));
+    }
+
     #[test]
     fn a_region_counts_its_best_recent_round_trip() {
         let history: VecDeque<_> = [ms(&[(7, 240), (20, 60)]), ms(&[(20, 300)]), ms(&[(7, 55), (20, 70)])].into();
@@ -324,7 +333,7 @@ mod tests {
             "5": { "RegionID": 5, "Nodes": [{ "HostName": "", "IPv4": "" }] }
         }}))
         .unwrap();
-        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), None, None, Vec::new()).unwrap();
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), None, None).unwrap();
         node.lock_overlay().derp_map = map;
         let mut targets = node.stun_targets().await;
         targets.sort_unstable();
@@ -344,7 +353,7 @@ mod tests {
         }}))
         .unwrap();
         let udp4 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), Some(udp4), None, Vec::new()).unwrap();
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), Some(udp4), None).unwrap();
         {
             let mut st = node.lock_overlay();
             st.derp_map = map;
@@ -358,11 +367,32 @@ mod tests {
         })
         .await
         .expect("the home moved to region 7");
-        assert_eq!(node.lock_overlay().our_endpoints, vec![MAPPED]);
+        assert_eq!(node.lock_overlay().mapped, vec![MAPPED]);
+        node.close();
+    }
+
+    /// Leaving a network takes its LAN endpoints and the mappings seen from it. The advertised list has the LAN
+    /// endpoints first, and a mapping that is one of them is listed once.
+    #[tokio::test]
+    async fn a_network_change_forgets_the_mappings_seen_on_the_old_one() {
+        let node = TailnetNode::new(TailnetState::new(None, "netcheck", ""), None, None).unwrap();
+        let v6: SocketAddr = "[2408:8352:611:3fd1::ce2]:2222".parse().unwrap();
+        {
+            let mut st = node.lock_overlay();
+            assert!(st.set_lan(vec![v6]));
+            st.mapped = vec![v6, MAPPED];
+            assert_eq!(st.advertised(), vec![(v6, EndpointType::Local), (MAPPED, EndpointType::Stun)]);
+            assert!(!st.set_lan(vec![v6]));
+            assert_eq!(st.mapped, vec![v6, MAPPED]);
+            assert!(st.set_lan(Vec::new()));
+            assert!(st.mapped.is_empty() && st.advertised().is_empty());
+        }
         node.close();
     }
 
     /// A STUN server on loopback that answers every binding request after `delay`, saying it saw `MAPPED`; its port.
+    /// As Tailscale's DERP servers do, it answers only a request that names its software `tailnode` and ends with a
+    /// fingerprint.
     async fn stun_server(delay: Duration) -> u16 {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let port = socket.local_addr().unwrap().port();
@@ -371,6 +401,12 @@ mod tests {
             while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
                 let mut request = Message::new();
                 if request.unmarshal_binary(&buffer[..length]).is_err() {
+                    continue;
+                }
+                let named =
+                    request.attributes.0.iter().any(|attr| attr.typ == ATTR_SOFTWARE && attr.value == b"tailnode");
+                let fingerprinted = request.attributes.0.last().is_some_and(|attr| attr.typ == ATTR_FINGERPRINT);
+                if !named || !fingerprinted || FINGERPRINT.check(&request).is_err() {
                     continue;
                 }
                 let mut reply = Message::new();

@@ -112,9 +112,9 @@ impl TailnetNode {
         Ok(())
     }
 
-    /// Binds a replacement unspecified UDP socket after iOS NECP (`ENOTCONN`) or interface invalidation, refreshing
-    /// local LAN endpoints and measuring the DERP regions again, which refreshes the STUN mapping, so direct Disco
-    /// paths self-heal without spinning.
+    /// Binds a replacement unspecified UDP socket after iOS NECP (`ENOTCONN`) or interface invalidation. The netcheck
+    /// loop then takes the LAN endpoints of the new socket and measures the DERP regions again, which refreshes the
+    /// STUN mapping, so direct Disco paths self-heal without spinning.
     pub(super) async fn rebind_udp(&self, v6: bool) -> Option<Arc<UdpSocket>> {
         if *self.closed.borrow() {
             return None;
@@ -126,9 +126,6 @@ impl TailnetNode {
         };
         let sock = Arc::new(UdpSocket::bind(bind_addr).await.ok()?);
         self.set_udp_socket(v6, Some(Arc::clone(&sock)));
-        if self.adopt_lan_endpoints(&self.lan_endpoints()) {
-            self.map_update_notify.notify_one();
-        }
         self.netcheck_notify.notify_one();
         Some(sock)
     }

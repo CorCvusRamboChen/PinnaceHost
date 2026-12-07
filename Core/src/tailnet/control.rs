@@ -121,6 +121,15 @@ pub struct LoginResp {
     pub login_name: String,
 }
 
+/// How a node learned one of its endpoints, as `EndpointTypes` in a map request names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EndpointType {
+    /// An address on one of the node's own interfaces.
+    Local = 1,
+    /// The address a STUN server or a peer saw the node at.
+    Stun = 2,
+}
+
 #[derive(Serialize)]
 struct MapReq<'a> {
     #[serde(rename = "Version")]
@@ -691,7 +700,7 @@ impl ControlSession {
     async fn post_map(&self, state: &TailnetState, node_pub: &[u8; 32], disco_pub: &[u8; 32], req: MapParams) -> Result<(u16, RecvStream), Error> {
         let node_key = format_prefixed_key("nodekey", node_pub);
         let disco_key = format_prefixed_key("discokey", disco_pub);
-        let endpoint_types = vec![1i32; req.endpoints.len()];
+        let (endpoints, endpoint_types) = req.endpoints.into_iter().map(|(ep, kind)| (ep, kind as i32)).unzip();
         let map_req = MapReq {
             version: CAPABILITY_VERSION,
             compress: "",
@@ -702,7 +711,7 @@ impl ControlSession {
             omit_peers: req.omit_peers,
             read_only: req.read_only,
             hostinfo: build_hostinfo(state, req.net_info),
-            endpoints: req.endpoints,
+            endpoints,
             endpoint_types,
         };
         let body = serde_json::to_vec(&map_req).map_err(|e| Error::Protocol(e.to_string()))?;
@@ -738,14 +747,14 @@ impl ControlSession {
         Ok(resp)
     }
 
-    /// Sends a non-streaming (`Stream: false, OmitPeers: true`) state update to advertise `DiscoKey`,
-    /// `Endpoints`, and `PreferredDERP` (required for `CapabilityVersion >= 68`).
+    /// Sends a non-streaming (`Stream: false, OmitPeers: true`) state update to advertise `DiscoKey`, `Endpoints` with
+    /// their `EndpointTypes`, and `PreferredDERP` (required for `CapabilityVersion >= 68`).
     pub async fn send_map_update(
         &self,
         state: &TailnetState,
         node_pub: &[u8; 32],
         disco_pub: &[u8; 32],
-        endpoints: &[SocketAddr],
+        endpoints: &[(SocketAddr, EndpointType)],
         preferred_derp: u16,
     ) -> Result<(), Error> {
         let (status, rx) = self
@@ -759,7 +768,7 @@ impl ControlSession {
                     omit_peers: true,
                     read_only: false,
                     net_info: Some(NetInfoReq { working_udp: true, preferred_derp }),
-                    endpoints: endpoints.iter().map(ToString::to_string).collect(),
+                    endpoints: endpoints.iter().map(|(ep, kind)| (ep.to_string(), *kind)).collect(),
                 },
             )
             .await?;
@@ -862,7 +871,7 @@ struct MapParams {
     omit_peers: bool,
     read_only: bool,
     net_info: Option<NetInfoReq>,
-    endpoints: Vec<String>,
+    endpoints: Vec<(String, EndpointType)>,
 }
 
 async fn read_h2_body(mut rx: RecvStream, limit: usize, fail_on_overflow: bool) -> Result<Vec<u8>, Error> {
