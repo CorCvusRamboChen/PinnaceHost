@@ -1235,4 +1235,44 @@ mod tests {
         assert!(ControlRequest::decode(&[0xA1, 0x0C, 0xA2, 0x00, 0x61, 0x61, 0x01, 0x61, 0x61]).is_err());
     }
 
+    #[test]
+    fn text_keeps_its_bytes_and_fields_come_in_order() {
+        // A byte order mark is part of the text, kept rather than stripped, so the text has one form.
+        let bom = [0xA1, 0x00, 0xA1, 0x00, 0xA2, 0x00, 0x63, 0xEF, 0xBB, 0xBF, 0x01, 0x00];
+        assert_eq!(
+            ControlRequest::decode(&bom).unwrap(),
+            ControlRequest::RequestCode { client: ClientInfo { name: "\u{FEFF}".into(), kind: DeviceKind::Iphone } }
+        );
+        assert!(ControlRequest::decode(&[0xA1, 0x08, 0xA1, 0x00, 0xA2, 0x01, 0x19, 0x09, 0xFC, 0x00, 0x19, 0x04, 0x9C]).is_err());
+    }
+
+    #[test]
+    fn an_unknown_field_inside_a_model_is_refused() {
+        let mut hello = vec![0xA1, 0x00, 0xA1, 0x00, 0xA3, 0x00, 0x66];
+        hello.extend_from_slice(b"Studio");
+        hello.extend([0x01, 0x00, 0x02, 0x81, 0x00]);
+        assert_eq!(
+            ControlResponse::decode(&hello).unwrap(),
+            ControlResponse::Hello {
+                host: HostInfo {
+                    computer_name: "Studio".into(),
+                    platform: HostPlatform::Macos,
+                    features: vec![HostFeature::Launcher],
+                    controller: None,
+                    locked: None,
+                    surface_providers: None,
+                },
+            }
+        );
+        let mut unknown = hello.clone();
+        unknown[4] = 0xA4;
+        unknown.extend([0x09, 0x02]);
+        assert!(ControlResponse::decode(&unknown).is_err());
+    }
+
+    #[test]
+    fn an_array_claiming_a_million_items_that_never_come_is_refused() {
+        assert!(ControlRequest::decode(&[0xA1, 0x13, 0xA1, 0x00, 0x9A, 0x00, 0x0F, 0x42, 0x40]).is_err());
+    }
+
 }

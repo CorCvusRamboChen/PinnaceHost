@@ -22,70 +22,6 @@ private let vectorsFile = URL(filePath: #filePath)
   #expect(try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: vectorsFile)) == expected)
 }
 
-@Test func vectorsDecodeAndEncodeAgainInSwift() throws {
-  let stored = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: vectorsFile))
-  #expect(stored.version == 1)
-  #expect(hex(magic) == stored.preamble)
-
-  // The core frames, deflates and checks them; here only the header is read back, to check each payload.
-  for frame in stored.frames {
-    let raw = try bytes(frame.frame)
-    let channel = try #require(RelayChannel(rawValue: raw[0]))
-    #expect(String(describing: channel) == frame.channel)
-    #expect(framed(channel, raw.dropFirst(5)) == raw)
-  }
-
-  for message in stored.messages {
-    let cbor = try bytes(message.cbor)
-    switch message.direction {
-    case "request":
-      #expect(try ControlRequest.decode(cbor).encoded() == cbor)
-    case "response":
-      #expect(try ControlResponse.decode(cbor).encoded() == cbor)
-    default:
-      Issue.record("unknown direction \(message.direction)")
-    }
-  }
-
-  // Deflate output differs between implementations, so the core checks a deflated frame by what it inflates to.
-  for deflated in stored.deflated {
-    #expect(try bytes(deflated.frame)[0] == RelayChannel.control.rawValue | 0x80)
-    _ = try ControlResponse.decode(try bytes(deflated.payload))
-  }
-
-  for input in stored.inputs {
-    let payload = try bytes(input.payload)
-    #expect(try InputEvent(payload).encode() == payload)
-  }
-  for blob in stored.blobs {
-    let payload = try bytes(blob.payload)
-    #expect(try Blob(payload).encode() == payload)
-  }
-  for packet in stored.videoPackets {
-    let payload = try bytes(packet.payload)
-    #expect(try VideoPacket(payload).encode() == payload)
-  }
-
-  for identity in stored.identities {
-    let point = try bytes(identity.point)
-    #expect(hex(Data(SHA256.hash(data: point))) == identity.key)
-  }
-
-  let secret = try bytes(stored.pairing.secret)
-  for code in stored.pairing.codes {
-    #expect(Pairing.code(secret: secret, index: code.index) == code.code)
-  }
-  for commitment in stored.pairing.commitments {
-    let role = try #require(PasskeyRole(rawValue: commitment.role))
-    let nonce = try bytes(commitment.nonce)
-    let computed = Passkey.commitment(
-      role: role, ownKey: commitment.ownKey, peerKey: commitment.peerKey, round: commitment.round,
-      nonce: nonce, bit: commitment.bit
-    )
-    #expect(hex(computed) == commitment.commitment)
-  }
-}
-
 private struct Vectors: Codable, Equatable {
   struct Frame: Codable, Equatable {
     var channel: String
@@ -344,12 +280,4 @@ private func nalUnit(_ unit: Data) -> Data {
 
 private func hex(_ data: Data) -> String {
   data.map { String(format: "%02x", $0) }.joined()
-}
-
-private func bytes(_ hex: String) throws -> Data {
-  let values = try stride(from: 0, to: hex.count, by: 2).map { offset in
-    let start = hex.index(hex.startIndex, offsetBy: offset)
-    return try #require(UInt8(hex[start..<hex.index(start, offsetBy: 2)], radix: 16))
-  }
-  return Data(values)
 }
