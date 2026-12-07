@@ -545,13 +545,14 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  private func beginSession(_ options: SessionOptions, role: SessionRole) {
+  private func beginSession(_ requested: SessionOptions, role: SessionRole) {
     guard let key = peerKey else { return }
     sessionStarted = true
     // What the decoders here play: HEVC video and AAC-ELD sound, the only codecs this Mac encodes.
-    guard options.videoCodecs.contains(.hevc), options.audioCodecs.contains(.aacEld) else {
+    guard requested.videoCodecs.contains(.hevc), requested.audioCodecs.contains(.aacEld) else {
       return sendControl(.sessionFailed(failure: .unsupportedCodecs), closesAfter: true)
     }
+    let options = requested.sentByThisMac
     log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFps ?? 60) fps, 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
     Task { [weak self, onBeginSession] in
       do {
@@ -601,6 +602,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
         enqueue(Frame(channel: .video, payload: data), kind: .video)
       },
       onQuality: { [weak self] in self?.sendControl(.quality($0)) },
+      onFailure: { [weak self] failure in self?.sendControl(.sessionFailed(failure: failure), closesAfter: true) },
       // The core takes a picture on at once and writes it in the background, so most of the backlog is its own.
       backlog: { [weak self] in self.map { $0.pendingVideoBytes + Int($0.connection.videoBacklog()) } ?? 0 }
     )
@@ -697,5 +699,20 @@ nonisolated final class RelaySession: @unchecked Sendable {
     connection.close()
     let wasAdmitted = if case .admitted = admission { true } else { false }
     onFinished(sessionStarted || wasAdmitted)
+  }
+}
+
+private extension SessionOptions {
+  /// What this Mac sends for a request. Intel Macs send SDR 4:2:0 only: VideoToolbox offers no 4:4:4 HEVC there, and
+  /// their 10-bit encoders aren't probed. The display is made SDR too, so the picture and the screen agree.
+  nonisolated var sentByThisMac: SessionOptions {
+    #if arch(x86_64)
+    var sent = self
+    sent.fullChroma = false
+    sent.hdr = false
+    return sent
+    #else
+    return self
+    #endif
   }
 }

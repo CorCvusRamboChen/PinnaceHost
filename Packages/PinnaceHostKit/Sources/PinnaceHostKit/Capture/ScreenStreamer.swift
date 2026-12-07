@@ -36,6 +36,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private let queue: DispatchQueue
   private let send: (RelayChannel, Data) -> Void
   private let onQuality: (StreamQuality) -> Void
+  /// The encoder couldn't be made, so the stream stopped; the session reports it to the phone.
+  private let onFailure: (Failure) -> Void
   /// Video bytes the session has yet to hand to the network.
   private let backlog: () -> Int
   private var stream: SCStream?
@@ -138,6 +140,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     queue: DispatchQueue,
     send: @escaping (RelayChannel, Data) -> Void,
     onQuality: @escaping (StreamQuality) -> Void,
+    onFailure: @escaping (Failure) -> Void,
     backlog: @escaping () -> Int
   ) {
     self.displayID = displayID
@@ -152,6 +155,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.queue = queue
     self.send = send
     self.onQuality = onQuality
+    self.onFailure = onFailure
     self.backlog = backlog
     let start = Self.initialBitrate(for: maxBitrate)
     quality = StreamQuality(bitrate: start, fps: 30, fullChroma: false, scale: 1, hdr: highDynamicRange, size: areaSize)
@@ -326,6 +330,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   // MARK: SCStreamOutput
 
   public func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+    // Frames still queued when the stream stopped, after an encoder failure or `stop()`, go nowhere.
+    guard !isStopped else { return }
     switch type {
     case .screen:
       let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
@@ -454,15 +460,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       pixelFormat: CVPixelBufferGetPixelFormatType(frame)
     )
     if let encoder, encoder.format == format { return encoder.session }
-    var session: VTCompressionSession?
-    let status = VTCompressionSessionCreate(
-      allocator: nil, width: Int32(format.width), height: Int32(format.height), codecType: kCMVideoCodecType_HEVC,
-      encoderSpecification: [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary,
-      imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil,
-      compressionSessionOut: &session
-    )
-    guard status == noErr, let session else {
-      log.error("VTCompressionSessionCreate failed: \(status)")
+    guard let session = makeSession(width: format.width, height: format.height) else {
+      log.error("No HEVC encoder for \(format.width)x\(format.height)")
+      // Without an encoder every frame would be dropped in silence, so the phone is told and the stream stops.
+      onFailure(.other(detail: "The Mac couldn't start its video encoder"))
+      stop()
       return nil
     }
     let fullChroma = format.pixelFormat == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
@@ -491,6 +493,33 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     )
     encoder = (session, format)
     return session
+  }
+
+  /// A session for frames `width` by `height`. Apple silicon takes low-latency rate control. Intel's HEVC refuses it, so
+  /// an Intel Mac runs without it, and asks first for the Intel GPU's encoder: the T2's `hevc.ave` is flaky, its encodes
+  /// failing with `kVTPropertyNotSupportedErr` (crbug 580153607). A Mac with no Intel GPU (the iMac Pro, the Mac Pro)
+  /// has no such encoder, and takes the default one.
+  private func makeSession(width: Int, height: Int) -> VTCompressionSession? {
+    #if arch(x86_64)
+    let intelGPU: [CFString: Any] = [
+      kVTVideoEncoderSpecification_EncoderID: "com.apple.videotoolbox.videoencoder.hevc.gva" as CFString,
+    ]
+    return createSession(width: width, height: height, specification: intelGPU)
+      ?? createSession(width: width, height: height, specification: [:])
+    #else
+    return createSession(width: width, height: height, specification: [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true])
+    #endif
+  }
+
+  private func createSession(width: Int, height: Int, specification: [CFString: Any]) -> VTCompressionSession? {
+    var session: VTCompressionSession?
+    let status = VTCompressionSessionCreate(
+      allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_HEVC,
+      encoderSpecification: specification as CFDictionary,
+      imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil,
+      compressionSessionOut: &session
+    )
+    return status == noErr ? session : nil
   }
 
   // MARK: Quality
