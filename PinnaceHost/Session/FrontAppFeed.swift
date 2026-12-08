@@ -229,8 +229,12 @@ final class FrontAppFeed {
     caretFollow?.cancel()
     caretFollow = Task {
       try? await Task.sleep(for: .milliseconds(30))
-      guard !Task.isCancelled, let location = await focusedText?.locate(), !Task.isCancelled else { return }
-      tellInput(state(of: location), newFocus: false)
+      // Typing never ends focus here, or the keyboard would drop mid-word and stay down until the next click; the input
+      // leaving the stage is for `followFocus` to tell.
+      guard !Task.isCancelled, let location = await focusedText?.locate(), !Task.isCancelled,
+        let state = state(of: location)
+      else { return }
+      tellInput(state, newFocus: false)
     }
   }
 

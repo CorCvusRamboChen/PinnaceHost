@@ -446,7 +446,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
         case .closed:
           sendControl(.authenticationFailed(reason: .pairingClosed), closesAfter: true)
         case .exhausted:
-          sendControl(.authenticationFailed(reason: .tooManyAttempts), closesAfter: true)
+          sendControl(.authenticationFailed(reason: .codesUsedUp), closesAfter: true)
         }
       }
     }
@@ -508,7 +508,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       let exhausted = await trust.codeAttemptFailed(connection: id)
       self?.queue.async { [weak self] in
         guard let self, !stopped, case .checking = admission else { return }
-        if exhausted { return sendControl(.authenticationFailed(reason: .tooManyAttempts), closesAfter: true) }
+        if exhausted { return sendControl(.authenticationFailed(reason: .codesUsedUp), closesAfter: true) }
         admission = .awaitingCode
         sendControl(.codeRejected(reason: .wrong))
       }
@@ -521,10 +521,9 @@ nonisolated final class RelaySession: @unchecked Sendable {
     let sameTailnet = connection.isSameTailnetUser()
     admission = .finishing
     log.info("Client \(self.id.uuidString, privacy: .public) gave the password as \(client.name, privacy: .public) from \(self.source, privacy: .public)")
-    pairingTask = Task { [weak self, trust, source, capabilities] in
+    pairingTask = Task { [weak self, trust, capabilities] in
       let failure = await trust.admit(
-        key: key, source: source, client: client, password: password, paired: paired,
-        sameTailnetAccount: sameTailnet
+        key: key, client: client, password: password, paired: paired, sameTailnetAccount: sameTailnet
       )
       let told = await capabilities(key)
       self?.queue.async { [weak self] in

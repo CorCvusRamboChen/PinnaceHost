@@ -138,9 +138,6 @@ final class DeviceTrust {
   /// How long the window stays open at least after a code passed, or a wrong password, for typing the password.
   private static let passwordTime: TimeInterval = 60
 
-  /// The longest a phone that gave a wrong password is kept waiting to try again; past it, it is turned away.
-  private static let longestPasswordWait = Duration.seconds(60)
-
   var isPairingOpen: Bool {
     pairingWindow.map { $0.end > .now } ?? false
   }
@@ -176,7 +173,9 @@ final class DeviceTrust {
   /// A client asks to type a code; the panel names it. Returns why not, or nil.
   func requestCode(_ client: ClientInfo) -> AuthenticationFailure? {
     guard isPairingOpen, let pairingWindow else { return .pairingClosed }
-    guard pairingWindow.codes.failures < Pairing.CodeSchedule.maxFailures else { return .tooManyAttempts }
+    // The password after the code wouldn't be checked.
+    guard !limiter.isLocked else { return .passwordLocked }
+    guard pairingWindow.codes.failures < Pairing.CodeSchedule.maxFailures else { return .codesUsedUp }
     self.pairingWindow?.typingClient = client
     return nil
   }
@@ -238,36 +237,32 @@ final class DeviceTrust {
   ///
   /// The login password is checked the way the login window checks it, so every wrong one counts toward locking the
   /// account. So a password is checked only for a phone that showed it can see the Mac's screen or shares its iCloud
-  /// account, one at a time, each wrong one makes its phone and its address wait twice as long as the last, and a few
-  /// stop password checks for everyone for a while; see `PairingLimiter`. A phone that gave a wrong one may try again
-  /// in the same connection: it waits out its wait here, if short, rather than being turned away.
+  /// account, one at a time, and a few wrong ones in a row stop password checks for everyone until the Host is
+  /// relaunched; see `PairingLimiter`. A phone that gave a wrong one may try again in the same connection.
   func admit(
-    key: String, source: String, client: ClientInfo, password: String, paired: Bool,
-    sameTailnetAccount: Bool = false
+    key: String, client: ClientInfo, password: String, paired: Bool, sameTailnetAccount: Bool = false
   ) async -> AuthenticationFailure? {
-    let wait = limiter.waitLeft(key: key, source: source)
-    guard wait <= Self.longestPasswordWait else { return .tooManyAttempts }
-    if wait > .zero { try? await Task.sleep(for: wait) }
     if paired, !isPairingOpen { return .pairingClosed }
     if !paired, !sameTailnetAccount, !isOnAccount(key) { return .denied }
-    guard limiter.mayAsk(key: key, source: source) else { return .tooManyAttempts }
     // Another phone's password is being checked: wait for it, a few seconds at most.
     for _ in 0..<50 where limiter.isChecking { try? await Task.sleep(for: .milliseconds(200)) }
-    guard !limiter.isChecking, limiter.mayCheckPassword() else { return .tooManyAttempts }
+    // Looked at after the wait, as the password checked meanwhile may have been the last wrong one.
+    guard !limiter.isLocked else { return .passwordLocked }
+    guard !limiter.isChecking else { return .passwordBusy }
     limiter.isChecking = true
     defer { limiter.isChecking = false }
     awaitingPassword.removeAll { $0.key == key }
     awaitingPassword.append(Approved(key: key, name: client.name, kind: client.kind))
     defer { awaitingPassword.removeAll { $0.key == key } }
     guard await LocalMac.isLoginPassword(password) else {
-      limiter.failed(key: key, source: source)
+      limiter.failed()
       // Said now rather than after the person typed it again.
-      guard limiter.mayCheckPassword() else { return .tooManyAttempts }
+      guard !limiter.isLocked else { return .passwordLocked }
       // Time to type it again.
       if paired, let end = pairingWindow?.end { pairingWindow?.end = max(end, .now + Self.passwordTime) }
       return .wrongPassword
     }
-    limiter.succeeded(key: key, source: source)
+    limiter.succeeded()
     approve(key: key, name: client.name, kind: client.kind)
     // One phone per window: the next one needs the person at the Mac to open it again.
     if paired { closePairingWindow() }

@@ -10,7 +10,7 @@ private let log = Logger.host("FocusedText")
 /// where to keep clear of it. What is typed reaches the input as keys.
 /// `element` is only read, through Accessibility calls, which work from any thread; the struct crosses back to the main actor.
 public struct FocusedText: @unchecked Sendable {
-  public struct Location: Equatable {
+  public struct Location {
     /// The input, in global points with a top-left origin.
     public var frame: CGRect
     /// The insertion point, likewise, when the input tells where it is.

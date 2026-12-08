@@ -139,14 +139,27 @@ private struct Vectors: Codable, Equatable {
       .fetchDockMenu(path: "/Applications/Safari.app"),
       .pressDockMenuItem(path: "/Applications/Safari.app", item: [0, 1]),
       .setTouchBarValue(pid: 501, path: [0, 2], value: 0.5),
-      .fetchSurfaceThreads(provider: nil),
-      .fetchSurfaceThreads(provider: "codex"),
-      .watchSurfaceThread(provider: "codex", id: "thr_1", cursor: 128),
-      .unwatchSurfaceThread(provider: "codex", id: "thr_1"),
-      .performSurfaceAction(provider: "codex", id: "thr_1", action: .send(text: "fix it")),
-      .performSurfaceAction(provider: "codex", id: nil, action: .create(cwd: "/tmp", text: "init")),
-      .performSurfaceAction(provider: "codex", id: "thr_1", action: .approve(approvalId: "call_1", allow: true)),
-      .performSurfaceAction(provider: "codex", id: "thr_1", action: .interrupt),
+      .fetchThreads(provider: nil),
+      .fetchThreads(provider: "codex"),
+      .watchThread(provider: "codex", id: "thr_1"),
+      .unwatchThread(provider: "codex", id: "thr_1"),
+      .startThread(provider: "codex", cwd: "/tmp"),
+      .sendPrompt(provider: "codex", id: "thr_1", text: "fix it", images: [Data([0x89, 0x50]), Data()], settings: AgentSettings(
+        model: "gpt-5", effort: "high", tier: "fast", approval: .onRequest
+      )),
+      .answerRequest(
+        provider: "codex", id: "thr_1", request: "req_1", decision: .allowAlways, text: nil, answers: [["yes"], ["a", "b"]]
+      ),
+      .answerRequest(provider: "codex", id: "thr_1", request: "req_2", decision: .deny, text: "no", answers: []),
+      .interruptThread(provider: "codex", id: "thr_1"),
+      .renameThread(provider: "codex", id: "thr_1", title: "Fix build"),
+      .fetchModels(provider: "codex"),
+      .forkThread(provider: "codex", id: "thr_1"),
+      .revertThread(provider: "codex", id: "thr_1", beforeItem: "item_3"),
+      .compactThread(provider: "codex", id: "thr_1"),
+      .startReview(provider: "codex", id: "thr_1", target: AgentReviewTarget(kind: .branch, text: "main")),
+      .fetchItemImage(provider: "codex", id: "thr_1", path: "/tmp/a.png"),
+      .sendTerminalInput(provider: "codex", id: "thr_1", item: "item_4", text: "y\n"),
     ]
     let responses: [ControlResponse] = [
       .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacEld),
@@ -170,30 +183,74 @@ private struct Vectors: Codable, Equatable {
       .closeButton(rect: WireRect(CGRect(x: 0.025, y: 0.015, width: 0.09, height: 0.02))),
       .closeButton(rect: nil),
       .hello(host: HostInfo(
-        computerName: "Studio", platform: .macos, features: [.launcher, .surfaces], controller: nil, locked: nil,
-        surfaceProviders: ["codex"]
+        computerName: "Studio", platform: .macos, features: [.launcher, .agents], controller: nil, locked: nil,
+        agentProviders: ["codex"]
       )),
-      .surfaceThreads(threads: [
-        SurfaceThread(
+      .threads(threads: [
+        AgentThread(
           provider: "codex", id: "thr_1", title: "Fix build", cwd: "/tmp", updatedAt: 1_700_000_000,
-          status: .running(activity: .running(command: "cargo test")), appPath: "/Applications/ChatGPT.app"
+          appPath: "/Applications/ChatGPT.app", readOnly: false,
+          settings: AgentSettings(model: "gpt-5", effort: "high", tier: nil, approval: .never),
+          status: AgentStatus(
+            state: .running,
+            current: AgentItem(id: "item_2", kind: .command, state: .running, text: "cargo test", files: [], images: [], todos: []),
+            requests: []
+          )
         )
       ]),
-      .surfaceUpdate(
-        provider: "codex", id: "thr_1", cursor: 512, reset: false,
-        blocks: [
-          SurfaceBlock(id: "b1", body: .input(text: "hi")),
-          SurfaceBlock(id: "b2", body: .markdown(text: "done")),
-          SurfaceBlock(id: "b3", body: .thought(text: "checking")),
-          SurfaceBlock(
-            id: "b4",
-            body: .command(command: "swift test", cwd: nil, output: "ok", exitCode: 0, isRunning: false)
+      .threadStarted(thread: AgentThread(
+        provider: "codex", id: "thr_2", title: "New", updatedAt: 1_700_000_100, readOnly: true,
+        settings: AgentSettings(), status: AgentStatus(state: .idle, requests: [])
+      )),
+      .models(provider: "codex", models: [
+        AgentModel(id: "gpt-5", name: "GPT-5", isDefault: true, efforts: ["low", "high"], defaultEffort: "high", tiers: [
+          AgentTier(id: "fast", name: "Fast"),
+        ]),
+      ]),
+      .threadUpdate(
+        thread: AgentThread(
+          provider: "codex", id: "thr_1", title: "Fix build", cwd: "/tmp", updatedAt: 1_700_000_000, readOnly: false,
+          settings: AgentSettings(model: "gpt-5", effort: "high", tier: "fast", approval: .onRequest),
+          status: AgentStatus(
+            state: .waiting,
+            requests: [
+              AgentRequest(
+                id: "call_1", kind: .command, itemId: "item_4", text: "rm -rf build", targets: ["/tmp/build"],
+                decisions: [.allow, .allowSession, .deny], questions: []
+              ),
+              AgentRequest(
+                id: "req_3", kind: .question, text: "Which target?", targets: [], decisions: [.allow, .cancel],
+                questions: [AgentQuestion(
+                  kind: .choice, header: "Target", text: "Which target?",
+                  options: [AgentChoice(label: "Debug", value: "debug")],
+                  multiple: false, other: true, secret: false, required: true
+                )]
+              ),
+            ],
+            usage: AgentUsage(used: 1_200, window: 200_000),
+            goal: AgentGoal(objective: "Ship", status: "active", tokensUsed: 10)
+          )
+        ),
+        reset: false,
+        items: [
+          AgentItem(id: "u", kind: .user, state: .done, text: "hi", files: [], images: [], todos: []),
+          AgentItem(id: "a", kind: .assistant, state: .done, text: "done", files: [], images: [], todos: []),
+          AgentItem(id: "r", kind: .reasoning, state: .running, text: "checking", files: [], images: [], todos: []),
+          AgentItem(
+            id: "c", kind: .command, state: .done, text: "swift test", detail: "/tmp", output: "ok", files: [],
+            images: [], exitCode: 0, todos: []
           ),
-          SurfaceBlock(id: "b5", body: .patch(files: ["App.swift"], diff: "+ok")),
-        ],
-        status: .awaitingApproval(id: "call_1", command: "rm -rf build", reason: nil)
+          AgentItem(
+            id: "e", kind: .edit, state: .done, text: "Edit", files: ["App.swift"], images: ["/tmp/a.png"], todos: []
+          ),
+          AgentItem(
+            id: "p", kind: .todo, state: .done, text: "Plan", files: [], images: [],
+            todos: [AgentTodo(text: "Build", state: .done)]
+          ),
+        ]
       ),
-      .surfaceActionFailed(failure: .appNotInstalled(app: "Codex")),
+      .threadError(provider: "codex", id: "thr_1", failure: .readOnly),
+      .threadError(provider: "claude", id: nil, failure: .requestGone),
     ]
     let messages = requests.map { Message(direction: "request", cbor: hex($0.encoded())) }
       + responses.map { Message(direction: "response", cbor: hex($0.encoded())) }
@@ -217,6 +274,7 @@ private struct Vectors: Codable, Equatable {
       .windowThumbnail(id: 4242, jpeg: Data([0xFF, 0xD8])),
       .preview(jpeg: Data()),
       .touchBarPreview(title: "新标签页", jpeg: Data([0xFF])),
+      .agentImage(path: "/tmp/a.png", data: Data([0x89, 0x50])),
     ]
 
     let codes = [0, 1, 1_000_000].map { UInt64($0) }
