@@ -16,7 +16,7 @@ import Testing
   #expect(ControlRequest.unwatchThread(provider: "codex", id: "1").phases == [.admitted, .session])
   #expect(ControlRequest.interruptThread(provider: "codex", id: "1").phases == [.admitted, .session])
   #expect(ControlRequest.resizeDisplay(DisplaySize(width: 1, height: 1)).phases == [.session])
-  #expect(ControlRequest.unlock(password: "pw").phases == [.session])
+  #expect(ControlRequest.unlock(password: "pw", target: .screen).phases == [.session])
   #expect(ControlRequest.setAudio(on: true).phases == [.session])
   #expect(ControlRequest.captureFailed(reason: .denied).phases == [.session])
 }

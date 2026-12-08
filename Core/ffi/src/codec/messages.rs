@@ -116,9 +116,10 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u32>,
     },
-    /// Unlocks the host's screen with its login password, typed into the lock screen once the host checked it. Answered
-    /// with `screenUnlocked`, or `unlockFailed`.
-    Unlock { password: String },
+    /// Types the Mac's login password into the lock screen or into the Mac's authentication prompt (the one that offers
+    /// the password in place of Touch ID), once the host has checked it. Answered with `screenUnlocked` for the screen,
+    /// with the prompt going away (`authPrompt` without text) for the prompt, or with `unlockFailed`.
+    Unlock { password: String, target: UnlockTarget },
     /// Changes `SessionOptions.audio` while the session runs, as the client mutes the host or stops showing the
     /// session.
     SetAudio { on: bool },
@@ -278,7 +279,7 @@ pub enum ControlResponse {
     ScreenLocked { user: MacUser },
     /// The Mac's screen unlocked, at the Mac or answering `unlock`.
     ScreenUnlocked {},
-    /// `unlock` didn't unlock the screen.
+    /// `unlock` didn't type its password, so the screen or the prompt is as it was.
     UnlockFailed { reason: UnlockFailure },
     /// What the host wants from the phone's camera now, nil when nothing; sent again whenever it changes. The phone
     /// answers with `captureState`, or `captureFailed`, and sends its camera's pictures on `video` meanwhile.
@@ -311,6 +312,12 @@ pub enum ControlResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         failure: Failure,
+    },
+    /// The Mac's authentication prompt the phone can answer, as the text it shows, or nothing once it is gone. Sent to the
+    /// operating phone as it changes, and when it takes control.
+    AuthPrompt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
 }
 
@@ -362,13 +369,24 @@ pub enum AuthenticationFailure {
     PasswordBusy,
 }
 
-/// Why `ControlRequest.unlock` left the Mac locked.
+/// What `ControlRequest.unlock` types its password into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum UnlockTarget {
+    /// The Mac's lock screen.
+    Screen,
+    /// The Mac's authentication prompt, the one that offers the password in place of Touch ID.
+    Prompt,
+}
+
+/// Why `ControlRequest.unlock` didn't type its password: the screen stays locked, or the prompt stays up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 pub enum UnlockFailure {
     /// The password isn't the Mac's login password; nothing was typed.
     WrongPassword,
     /// Too many wrong passwords from this phone: this one wasn't checked, and the phone has to wait before the next.
     TooManyAttempts,
+    /// The target is the prompt, which is gone or shows no password field to type into; nothing was typed.
+    PromptGone,
 }
 
 /// Why the host couldn't do what a request asked, for the `…Failed` responses and `LauncherContents.notice`. It says
@@ -1305,7 +1323,8 @@ mod tests {
             ControlRequest::ShowWindow { id: 42 },
             ControlRequest::CloseWindow { id: Some(42) },
             ControlRequest::CloseWindow { id: None },
-            ControlRequest::Unlock { password: "hunter2".into() },
+            ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Screen },
+            ControlRequest::Unlock { password: "hunter2".into(), target: UnlockTarget::Prompt },
             ControlRequest::SetAudio { on: false },
             ControlRequest::CaptureFailed { reason: CaptureFailure::Denied },
             ControlRequest::CaptureFailed { reason: CaptureFailure::Background },
@@ -1486,6 +1505,7 @@ mod tests {
             ControlResponse::ScreenUnlocked {},
             ControlResponse::UnlockFailed { reason: UnlockFailure::WrongPassword },
             ControlResponse::UnlockFailed { reason: UnlockFailure::TooManyAttempts },
+            ControlResponse::UnlockFailed { reason: UnlockFailure::PromptGone },
             ControlResponse::CaptureWanted {
                 camera: Some(CameraWant {
                     size: size(1280, 720),
@@ -1541,6 +1561,8 @@ mod tests {
                 failure: Failure::ReadOnly {},
             },
             ControlResponse::ThreadError { provider: "claude".into(), id: None, failure: Failure::RequestGone {} },
+            ControlResponse::AuthPrompt { text: Some("“Safari”正在尝试自动填充密码。".into()) },
+            ControlResponse::AuthPrompt { text: None },
         ]
     }
 

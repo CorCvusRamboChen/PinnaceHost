@@ -36,6 +36,8 @@ final class HostModel {
   @ObservationIgnored private var windows: StageWindows!
   /// The frontmost app's menu bar, Touch Bar and text input, for the phones; made while a display session runs.
   @ObservationIgnored private var frontApp: FrontAppFeed?
+  /// Tells the operating phone of the Mac's authentication prompt, which it can answer in place of the Mac.
+  @ObservationIgnored private var authPrompt: AuthPromptFeed?
   /// Makes `stage` while sessions begin without one; they all wait for it.
   private var stageMaking: Task<Void, Never>?
   /// Sessions waiting for `stage`, which leave the set if their phone goes meanwhile.
@@ -225,6 +227,7 @@ final class HostModel {
     tellController(.closeButton(rect: windows.closeButton))
     // The new one's keyboard follows the input focus is in, which it has not been told of.
     frontApp?.handOverTextInput()
+    authPrompt?.handOver()
   }
 
   private func announceController() {
@@ -315,6 +318,7 @@ final class HostModel {
       ),
       tellController: { [weak self] in self?.tellController($0) }
     )
+    authPrompt = AuthPromptFeed(tellController: { [weak self] in self?.tellController($0) })
     focusWatcher.start()
   }
 
@@ -323,13 +327,16 @@ final class HostModel {
     // A cold-launched app comes forward before its menus can be read, so its finished launch is read again.
     case .app:
       frontApp?.followFrontmostApp()
+      authPrompt?.scheduleLook()
       Task { await self.windows.focusChanged() }
     case .window:
+      authPrompt?.scheduleLook()
       Task { await self.windows.focusChanged() }
       frontApp?.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
     case .title:
       frontApp?.scheduleTouchBarSync(delay: .milliseconds(300), capturePreview: true)
     case .focus:
+      authPrompt?.scheduleLook()
       frontApp?.followFocus()
       frontApp?.scheduleTouchBarSync(delay: .milliseconds(90))
     case .uiChanged:
@@ -344,6 +351,8 @@ final class HostModel {
   private func stopFrontWatch() -> Task<Void, Never> {
     frontApp?.stop()
     frontApp = nil
+    authPrompt?.stop()
+    authPrompt = nil
     return focusWatcher.stop()
   }
 
@@ -429,17 +438,23 @@ final class HostModel {
       } catch {
         reply(.closeFailed(failure: Failure(error)))
       }
-    case .unlock(let password):
-      // Checked first, so a wrong password is never typed and the lock screen doesn't shake at the Mac, and only as
-      // often as a new phone's is.
+    case .unlock(let password, let target):
+      // Checked first, so a wrong password is never typed into the lock screen or the Mac's prompt, and only as often as a
+      // new phone's is.
       guard let key = viewers[id]?.key, let isRight = await trust?.unlockPassword(password, isRightFrom: key) else {
         return reply(.unlockFailed(reason: .tooManyAttempts))
       }
       guard isRight else { return reply(.unlockFailed(reason: .wrongPassword)) }
-      // Typed, the screen's own unlock goes out to every phone as `screenUnlocked`, however long the Mac takes. Only one
-      // that wasn't locked any more is answered here, which no notification would tell.
-      guard await ScreenLock.unlock(typing: password) else { return }
-      reply(.screenUnlocked)
+      switch target {
+      case .screen:
+        // Typed, the screen's own unlock goes out to every phone as `screenUnlocked`, however long the Mac takes. Only one
+        // that wasn't locked any more is answered here, which no notification would tell.
+        guard await ScreenLock.unlock(typing: password) else { return }
+        reply(.screenUnlocked)
+      case .prompt:
+        // Typed in, the prompt going away is the answer: `AuthPromptFeed` tells the phone when it does.
+        guard await AuthPromptDialog.enterPassword(password) else { return reply(.unlockFailed(reason: .promptGone)) }
+      }
     case .fetchDockMenu(let path):
       do throws(MenuBarError) {
         reply(.dockMenu(path: path, items: try await DockMenuReader().items(ofAppAt: path)))

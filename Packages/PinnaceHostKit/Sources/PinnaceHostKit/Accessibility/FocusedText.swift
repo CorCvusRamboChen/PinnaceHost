@@ -87,7 +87,7 @@ extension FocusedText: Equatable {
 
 extension AXUIElement {
   /// What is inside, `depth` levels down; a page's insides are left out, being large and never what is looked for.
-  fileprivate func descendants(depth: Int) -> [AXUIElement] {
+  func descendants(depth: Int) -> [AXUIElement] {
     guard depth > 0, value(kAXRoleAttribute) as? String != "AXWebArea",
       let children = value(kAXChildrenAttribute) as? [AXUIElement]
     else { return [] }

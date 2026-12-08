@@ -151,6 +151,7 @@ private func makeObserver(
     kAXFocusedWindowChangedNotification, kAXWindowCreatedNotification, kAXTitleChangedNotification,
     kAXFocusedUIElementChangedNotification, kAXValueChangedNotification, kAXSelectedTextChangedNotification,
     kAXLayoutChangedNotification, kAXSelectedChildrenChangedNotification, kAXUIElementDestroyedNotification,
+    kAXSheetCreatedNotification,
   ].forEach {
     AXObserverAddNotification(created, app, $0 as CFString, context.pointer)
   }
