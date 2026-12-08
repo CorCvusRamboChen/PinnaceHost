@@ -199,7 +199,9 @@ final class FrontAppFeed {
     MenuBar(
       pid: app.processIdentifier,
       appName: app.localizedName,
-      titles: try await menuReader.titles(of: app.processIdentifier)
+      // The login window, in front while the Mac is locked, has no menu bar: it is not read, so no failure is reported.
+      titles: try await app.bundleIdentifier == "com.apple.loginwindow"
+        ? [] : menuReader.titles(of: app.processIdentifier)
     )
   }
 
