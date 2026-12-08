@@ -24,11 +24,9 @@ public final class FocusWatcher {
   /// Making the observer of the app now in front, which waits for that app, until another app comes forward.
   private var registration: Task<Void, Never>?
   private var notifications: [Task<Void, Never>] = []
-  /// The apps whose Accessibility trees are on, which `stop` turns off again.
-  private var followed: Set<pid_t> = []
-  /// Each app's last write to its Accessibility tree. The next write waits for it, so the last write made is the one that
-  /// stands, even when an app takes long to answer one of them.
-  private var treeWrites: [pid_t: Task<Void, Never>] = [:]
+  /// Each app's last write to its Accessibility tree, and whether it turned the tree on, for `stop` to turn off again. The
+  /// next write waits for it, so the last write made is the one that stands, even when an app takes long to answer one.
+  private var trees: [pid_t: (on: Bool, write: Task<Void, Never>)] = [:]
 
   public init(onEvent: @escaping @MainActor (Event) -> Void) {
     self.onEvent = onEvent
@@ -56,14 +54,13 @@ public final class FocusWatcher {
 
   /// Stops reporting, and turns the apps' Accessibility trees off again: an Electron app keeps building its tree while on.
   /// VoiceOver and Switch Control read those trees, and turning one off takes it from them too, so with either running the
-  /// trees stay on and the apps stay followed, to be turned off by the first stop that finds neither running. The returned
-  /// task finishes once the trees are off.
+  /// trees stay on, to be turned off by the first stop that finds neither running. The returned task finishes once they
+  /// are off.
   public func stop() -> Task<Void, Never> {
     notifications.forEach { $0.cancel() }
     stopObserving()
     guard !(NSWorkspace.shared.isVoiceOverEnabled || NSWorkspace.shared.isSwitchControlEnabled) else { return Task {} }
-    let writes = followed.map { turnTree(of: $0, on: false) }
-    followed = []
+    let writes = trees.filter { $0.value.on }.keys.map { turnTree(of: $0, on: false) }
     return Task { for write in writes { await write.value } }
   }
 
@@ -72,7 +69,6 @@ public final class FocusWatcher {
   private func watch(_ processIdentifier: pid_t?) {
     stopObserving()
     guard let processIdentifier else { return }
-    followed.insert(processIdentifier)
     // Written on every watch, since an app still launching may not take it the first time.
     turnTree(of: processIdentifier, on: true)
     // Accessibility reports focus moving from now on, not where it already is when the app comes forward, so it is read now.
@@ -118,12 +114,12 @@ public final class FocusWatcher {
   /// Turns `processIdentifier`'s Accessibility tree on or off, after the writes made to it before.
   @discardableResult
   private func turnTree(of processIdentifier: pid_t, on: Bool) -> Task<Void, Never> {
-    let previous = treeWrites[processIdentifier]
+    let previous = trees[processIdentifier]?.write
     let write = Task {
       await previous?.value
       await setManualAccessibility(of: processIdentifier, to: on)
     }
-    treeWrites[processIdentifier] = write
+    trees[processIdentifier] = (on, write)
     return write
   }
 }
