@@ -208,13 +208,16 @@ final class RemoteAccess {
   }
 
   /// This Mac's TURN servers with credentials from its TURN key lasting 24 hours, their UDP URLs only (v1.md section
-  /// 11).
+  /// 11). Cloudflare's UDP port 443 is left out: nothing answers there, so an allocation on it never gets a relay
+  /// address and holds ICE gathering open until its retransmissions run out.
   private func turnServers(for key: RemoteAccount.TurnKey) async throws -> [IceServerEntry] {
     let made = try await IceServers.generate(key: key.uid, secret: key.secret, ttl: .seconds(86_400))
     return made.iceServers
       .map { server in
         IceServerEntry(
-          urls: server.urls.filter { $0.hasPrefix("turn:") && $0.contains("transport=udp") },
+          urls: server.urls.filter {
+            $0.hasPrefix("turn:") && $0.contains("transport=udp") && !$0.contains(":443?")
+          },
           username: server.username, credential: server.credential
         )
       }
