@@ -43,7 +43,7 @@ public actor CodexPlugin: SurfacePlugin {
   }
 
   public func threads() async throws -> [SurfaceThread] {
-    try await server.call("thread/list", ["limit": 60, "sortKey": "updated_at"], as: Page<CodexThread>.self).data.map {
+    try await allThreads().map {
       SurfaceThread(
         provider: provider,
         id: $0.id,
@@ -54,6 +54,25 @@ public actor CodexPlugin: SurfacePlugin {
         appPath: Self.appPath
       )
     }
+  }
+
+  /// The daemon pages its list and repeats threads, within a page and across them: one entry per thread, the latest.
+  private func allThreads() async throws -> [CodexThread] {
+    var latest: [String: CodexThread] = [:]
+    var cursor: String?
+    for _ in 0 ..< 10 {
+      let page = try await server.call(
+        "thread/list",
+        ["limit": 60, "sortKey": "updated_at", "cursor": cursor.map(JSON.string) ?? .null],
+        as: ThreadPage.self
+      )
+      for thread in page.data where latest[thread.id].map({ $0.updatedAt <= thread.updatedAt }) ?? true {
+        latest[thread.id] = thread
+      }
+      guard let next = page.nextCursor else { break }
+      cursor = next
+    }
+    return latest.values.sorted { $0.updatedAt > $1.updatedAt }
   }
 
   public nonisolated func watch(id: String) -> AsyncThrowingStream<SurfaceSnapshot, Error> {
@@ -455,6 +474,11 @@ private extension SurfaceBlockBody {
 
 private struct Page<Element: Decodable & Sendable>: Decodable, Sendable {
   let data: [Element]
+}
+
+private struct ThreadPage: Decodable, Sendable {
+  let data: [CodexThread]
+  let nextCursor: String?
 }
 
 private struct CodexThread: Decodable, Sendable {

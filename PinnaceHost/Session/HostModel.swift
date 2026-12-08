@@ -250,8 +250,8 @@ final class HostModel {
     controller = id
     announceController()
     tellController(.closeButton(rect: windows.closeButton))
-    // The new one's keyboard follows the input focus is in.
-    frontApp.followFocus()
+    // The new one's keyboard follows the input focus is in, which it has not been told of.
+    frontApp.handOverTextInput()
   }
 
   private func announceController() {
@@ -469,7 +469,10 @@ final class HostModel {
     switch input {
     case .event(.pointer(let x, let y, let buttons)):
       guard let area = stage?.area else { return }
-      pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons)
+      // A click doesn't always move focus in a way Accessibility tells, so each click looks again.
+      if let tap = pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons) {
+        frontApp.followFocus(tapped: tap)
+      }
     case .event(.scroll(let x, let y, let dx, let dy, let phase)):
       guard let stage else { return }
       pointer.scroll(x: x, y: y, dx: dx, dy: dy, phase: phase, on: stage)

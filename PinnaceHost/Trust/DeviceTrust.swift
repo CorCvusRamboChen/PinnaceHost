@@ -1,5 +1,8 @@
+import AppKit
+import CloudKit
 import CryptoKit
 import Foundation
+import Network
 import Observation
 import os
 import PinnaceHostKit
@@ -60,6 +63,8 @@ final class DeviceTrust {
   private(set) var accountDevices: [DeviceDirectory.Entry] = []
   /// Why the iCloud account's devices can't be read; nil once they have been.
   private(set) var accountFailure: LocalizedStringResource?
+  /// When this Mac was last listed on the iCloud account, which the panel shows; nil until it has been.
+  private(set) var accountPublished: Date?
   /// This Mac's own key.
   let identity: DeviceIdentity
   /// The signed CloudKit container identifier, or nil in an open-source build without iCloud entitlements.
@@ -80,6 +85,11 @@ final class DeviceTrust {
   /// Coalesced in-flight `syncAccount()` task so view disappearance doesn't cancel an active CloudKit request.
   @ObservationIgnored private var syncTask: Task<Void, Never>?
   @ObservationIgnored private var needsResync = false
+  /// How many looks in a row at iCloud have failed, and the retry waiting for the next one.
+  @ObservationIgnored private var failedLooks = 0
+  @ObservationIgnored private var retryTask: Task<Void, Never>?
+  /// How long after each failed look the next one waits; the last applies from then on.
+  private static let retryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(60), .seconds(300)]
 
   init(identity: DeviceIdentity) {
     self.identity = identity
@@ -93,6 +103,7 @@ final class DeviceTrust {
     directory = containerIdentifier.map(DeviceDirectory.init(containerIdentifier:))
     accountFailure = directory == nil ? LocalizedStringResource.Devices.noICloudInBuild : nil
     Task { await syncAccount() }
+    watchForChanges()
   }
 
   /// What the phone with `key` has to do to connect. A key neither approved nor on the account looks at iCloud again
@@ -375,19 +386,69 @@ final class DeviceTrust {
           key: identity.key, role: .host, name: LocalMac.name, addresses: LocalMac.addresses, kind: .mac
         )
         do {
-          accountDevices = try await directory.sync(publishing: own)
+          let listed = try await directory.sync(publishing: own)
+          accountDevices = listed.entries
+          accountPublished = listed.publishedAt
           accountFailure = nil
+          failedLooks = 0
           log.info("iCloud lists \(self.accountDevices.count) devices")
         } catch where error.isCloudKitCancellation {
           break
         } catch {
           accountFailure = .Devices.iCloudFailed(detail: error.localizedDescription)
           log.error("iCloud sync failed: \(String(describing: error), privacy: .public)")
+          retryAccountLater()
         }
       } while needsResync && !Task.isCancelled
       syncTask = nil
     }
     syncTask = task
     await task.value
+  }
+
+  /// Looks at iCloud again after a failed look: after 5, 15 and 60 seconds, then every 5 minutes, until one succeeds. A
+  /// Mac that couldn't reach iCloud as it launched (no network yet, or iCloud still signing in) would otherwise stay
+  /// unlisted until its next launch.
+  private func retryAccountLater() {
+    let delay = Self.retryDelays[min(failedLooks, Self.retryDelays.count - 1)]
+    failedLooks += 1
+    retryTask?.cancel()
+    retryTask = Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      guard !Task.isCancelled else { return }
+      await self?.syncAccount()
+    }
+  }
+
+  /// Looks at iCloud again when the network changes, the Mac wakes, or the iCloud account changes. A look that failed
+  /// can succeed then, and a Mac that moved to another network has new addresses to list.
+  private func watchForChanges() {
+    guard directory != nil else { return }
+    Task { [weak self] in
+      for await _ in Self.networkChanges() { await self?.syncAccount() }
+    }
+    Task { [weak self] in
+      for await _ in NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didWakeNotification) {
+        await self?.syncAccount()
+      }
+    }
+    Task { [weak self] in
+      for await _ in NotificationCenter.default.notifications(named: .CKAccountChanged) {
+        await self?.syncAccount()
+      }
+    }
+  }
+
+  /// A value each time the network path is usable, from a path monitor that runs as long as the app does.
+  private static func networkChanges() -> AsyncStream<Void> {
+    AsyncStream { continuation in
+      let monitor = NWPathMonitor()
+      monitor.pathUpdateHandler = { path in
+        if path.status == .satisfied { continuation.yield() }
+      }
+      monitor.start(queue: .global())
+      // Held by the stream, so the monitor lives as long as anyone is listening.
+      continuation.onTermination = { _ in monitor.cancel() }
+    }
   }
 }
