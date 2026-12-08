@@ -37,11 +37,22 @@ final class FrontAppFeed {
   private var sentState: TextInputState?
   /// Coalesces the burst of value and selection notifications one keystroke sets off.
   private var caretFollow: Task<Void, Never>?
+  /// The app that came forward, read once it has settled.
+  private var appFollow: Task<Void, Never>?
+  /// Set when the session ends: a request still in flight then schedules no Touch Bar read after it.
+  private var stopped = false
 
   init(stageArea: @escaping () -> CGRect?, broadcast: Reply, tellController: @escaping (ControlResponse) -> Void) {
     self.stageArea = stageArea
     self.broadcast = broadcast
     self.tellController = tellController
+  }
+
+  /// Ends following with the session: what it was reading or sending stops, and the Touch Bar session ends.
+  func stop() {
+    stopped = true
+    [touchBarSync, focusFollow, caretFollow, appFollow].forEach { $0?.cancel() }
+    touchBarReader?.invalidate()
   }
 
   /// Answers `fetchTouchBar` with the frontmost app's Touch Bar and every tab preview kept for it.
@@ -117,26 +128,33 @@ final class FrontAppFeed {
     }
   }
 
-  func followFrontmostApp() async {
+  /// Follows the app that came forward: its menu bar and Touch Bar go to the phones once it has settled. Another app coming
+  /// forward before that cancels this.
+  func followFrontmostApp() {
     guard let app = TargetApp.frontmost else { return }
     target = app
-    touchBarSync?.cancel()
-    try? await Task.sleep(for: .milliseconds(80))
-    guard target == app else { return }
-    touchBarSync?.cancel()
-    let menuBar = (try? await menuBar(of: app))
-      ?? MenuBar(pid: app.processIdentifier, appName: app.localizedName, titles: [])
-    broadcast(.menuBar(menuBar))
-    let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: false)
-    lastSentTouchBar = (app.processIdentifier, snapshot.items)
-    broadcast(.touchBar(pid: app.processIdentifier, items: snapshot.items))
-    snapshot.previews.forEach(broadcast.blob)
-    // Cold-launched or heavy apps finish populating their Touch Bar and window content shortly after activation.
-    scheduleTouchBarSync(delay: .milliseconds(380), capturePreview: true)
+    appFollow?.cancel()
+    appFollow = Task {
+      try? await Task.sleep(for: .milliseconds(80))
+      guard !Task.isCancelled else { return }
+      touchBarSync?.cancel()
+      let menuBar = (try? await menuBar(of: app))
+        ?? MenuBar(pid: app.processIdentifier, appName: app.localizedName, titles: [])
+      guard !Task.isCancelled else { return }
+      broadcast(.menuBar(menuBar))
+      let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: false)
+      guard !Task.isCancelled else { return }
+      lastSentTouchBar = (app.processIdentifier, snapshot.items)
+      broadcast(.touchBar(pid: app.processIdentifier, items: snapshot.items))
+      snapshot.previews.forEach(broadcast.blob)
+      // Cold-launched or heavy apps finish populating their Touch Bar and window content shortly after activation.
+      scheduleTouchBarSync(delay: .milliseconds(380), capturePreview: true)
+    }
   }
 
   /// Debounces Touch Bar reads across focus, UI, and title notifications, broadcasting only when items or previews change.
   func scheduleTouchBarSync(delay: Duration = .milliseconds(80), capturePreview: Bool = false) {
+    guard !stopped else { return }
     touchBarSync?.cancel()
     touchBarSync = Task {
       try? await Task.sleep(for: delay)

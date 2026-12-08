@@ -63,7 +63,9 @@ final class HostModel {
   /// Keeps the Mac off its input methods while any phone is connected: the phone types with its own.
   @ObservationIgnored private var keyboardLayout: KeyboardLayoutHold?
   @ObservationIgnored private var dock: DockHold?
-  @ObservationIgnored private var focusWatcher: FocusWatcher?
+  /// Reports the frontmost app's changes while a display session runs. Made once, so its Accessibility tree writes stay in
+  /// order from one session to the next.
+  @ObservationIgnored private var focusWatcher: FocusWatcher!
   private var relayServer: RelayServer?
   @ObservationIgnored private var afarResponder: AfarResponder?
   /// Connecting from afar on the same iCloud account via CloudKit + silent APNs pushes; nil in builds without iCloud.
@@ -78,6 +80,7 @@ final class HostModel {
   init() {
     trust = DeviceIdentity.load(tag: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
       .map(DeviceTrust.init(identity:))
+    focusWatcher = FocusWatcher { [weak self] in self?.handleFocus($0) }
     windows = StageWindows(
       stage: { [weak self] in self?.stage },
       tellController: { [weak self] in self?.tellController($0) },
@@ -292,8 +295,10 @@ final class HostModel {
     }
     pointerHome = nil
     sessionLog.notice("Session \(id.uuidString, privacy: .public) ended; Mac uncovered in \(ContinuousClock.now - start, privacy: .public)")
-    await stopFrontWatch()
+    // Before the windows go back, so a hung app's tree write doesn't hold them up; it is awaited after them.
+    let releasing = stopFrontWatch()
     let restored = await windows.restoreAll(offStage: CGDisplayBounds(stage.id))
+    await releasing.value
     guard restored > 0 else { return }
     sessionLog.notice("Session \(id.uuidString, privacy: .public) \(restored) windows restored in \(ContinuousClock.now - start, privacy: .public)")
   }
@@ -310,35 +315,36 @@ final class HostModel {
       ),
       tellController: { [weak self] in self?.tellController($0) }
     )
-    focusWatcher = FocusWatcher { [weak self] event in
-      guard let self else { return }
-      switch event {
-      // A cold-launched app comes forward before its menus can be read, so its finished launch is read again.
-      case .app:
-        Task { await self.frontApp?.followFrontmostApp() }
-        Task { await self.windows.focusChanged() }
-      case .window:
-        Task { await self.windows.focusChanged() }
-        frontApp?.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
-      case .title:
-        frontApp?.scheduleTouchBarSync(delay: .milliseconds(300), capturePreview: true)
-      case .focus:
-        frontApp?.followFocus()
-        frontApp?.scheduleTouchBarSync(delay: .milliseconds(90))
-      case .uiChanged:
-        windows.scheduleControlsSync()
-        frontApp?.scheduleTouchBarSync(delay: .milliseconds(90))
-      case .text(let element):
-        frontApp?.textChanged(in: element)
-      }
+    focusWatcher.start()
+  }
+
+  private func handleFocus(_ event: FocusWatcher.Event) {
+    switch event {
+    // A cold-launched app comes forward before its menus can be read, so its finished launch is read again.
+    case .app:
+      frontApp?.followFrontmostApp()
+      Task { await self.windows.focusChanged() }
+    case .window:
+      Task { await self.windows.focusChanged() }
+      frontApp?.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
+    case .title:
+      frontApp?.scheduleTouchBarSync(delay: .milliseconds(300), capturePreview: true)
+    case .focus:
+      frontApp?.followFocus()
+      frontApp?.scheduleTouchBarSync(delay: .milliseconds(90))
+    case .uiChanged:
+      windows.scheduleControlsSync()
+      frontApp?.scheduleTouchBarSync(delay: .milliseconds(90))
+    case .text(let element):
+      frontApp?.textChanged(in: element)
     }
   }
 
-  private func stopFrontWatch() async {
-    let watcher = focusWatcher
-    focusWatcher = nil
+  /// Stops following the frontmost app. The returned task finishes once the apps' Accessibility trees are off again.
+  private func stopFrontWatch() -> Task<Void, Never> {
+    frontApp?.stop()
     frontApp = nil
-    await watcher?.stop()
+    return focusWatcher.stop()
   }
 
   /// Keeps `display` `spareTime` for the phone to come back to, then lets the displays sleep if no session is left.

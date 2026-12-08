@@ -24,11 +24,22 @@ public final class FocusWatcher {
   /// Making the observer of the app now in front, which waits for that app, until another app comes forward.
   private var registration: Task<Void, Never>?
   private var notifications: [Task<Void, Never>] = []
-  /// The apps followed, whose Accessibility trees `makeObserver` turns on; `stop` turns them off again.
+  /// The apps whose Accessibility trees are on, which `stop` turns off again.
   private var followed: Set<pid_t> = []
+  /// Each app's last write to its Accessibility tree. The next write waits for it, so the last write made is the one that
+  /// stands, even when an app takes long to answer one of them.
+  private var treeWrites: [pid_t: Task<Void, Never>] = [:]
 
   public init(onEvent: @escaping @MainActor (Event) -> Void) {
     self.onEvent = onEvent
+  }
+
+  isolated deinit {
+    stopObserving()
+  }
+
+  /// Starts reporting, from the frontmost app on.
+  public func start() {
     // An app comes forward before it has finished launching, when Accessibility can't observe it yet and its first window
     // may not be open. Its finished launch counts as coming forward again.
     notifications = [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didLaunchApplicationNotification].map { name in
@@ -43,15 +54,17 @@ public final class FocusWatcher {
     watch(TargetApp.frontmost?.processIdentifier)
   }
 
-  isolated deinit {
-    stopObserving()
-  }
-
   /// Stops reporting, and turns the apps' Accessibility trees off again: an Electron app keeps building its tree while on.
-  public func stop() async {
+  /// VoiceOver and Switch Control read those trees, and turning one off takes it from them too, so with either running the
+  /// trees stay on and the apps stay followed, to be turned off by the first stop that finds neither running. The returned
+  /// task finishes once the trees are off.
+  public func stop() -> Task<Void, Never> {
     notifications.forEach { $0.cancel() }
     stopObserving()
-    await turnOffManualAccessibility(followed)
+    guard !(NSWorkspace.shared.isVoiceOverEnabled || NSWorkspace.shared.isSwitchControlEnabled) else { return Task {} }
+    let writes = followed.map { turnTree(of: $0, on: false) }
+    followed = []
+    return Task { for write in writes { await write.value } }
   }
 
   /// Follows `processIdentifier`, the app now in front, instead of the one before. Registering with it waits for the app,
@@ -60,7 +73,9 @@ public final class FocusWatcher {
     stopObserving()
     guard let processIdentifier else { return }
     followed.insert(processIdentifier)
-    // Focus moving within the app is reported from now on, but where it already is when the app comes forward is not.
+    // Written on every watch, since an app still launching may not take it the first time.
+    turnTree(of: processIdentifier, on: true)
+    // Accessibility reports focus moving from now on, not where it already is when the app comes forward, so it is read now.
     onEvent(.focus)
     // A C function pointer that captures nothing, which the main run loop calls, where `assumeIsolated` checks it is.
     nonisolated(unsafe) let callback: AXObserverCallback = { _, element, notification, context in
@@ -99,6 +114,18 @@ public final class FocusWatcher {
     CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
     self.observer = nil
   }
+
+  /// Turns `processIdentifier`'s Accessibility tree on or off, after the writes made to it before.
+  @discardableResult
+  private func turnTree(of processIdentifier: pid_t, on: Bool) -> Task<Void, Never> {
+    let previous = treeWrites[processIdentifier]
+    let write = Task {
+      await previous?.value
+      await setManualAccessibility(of: processIdentifier, to: on)
+    }
+    treeWrites[processIdentifier] = write
+    return write
+  }
 }
 
 /// A FocusWatcher's address for the callbacks of observers made off the main actor. The watcher outlives them: it stops
@@ -119,10 +146,6 @@ private func makeObserver(
   var created: AXObserver?
   guard AXObserverCreate(processIdentifier, callback, &created) == .success, let created else { return nil }
   let app = AXUIElementCreateApplication(processIdentifier)
-  // Chromium and Electron apps build their whole Accessibility tree only for a client that asks, text inputs included.
-  // Native apps don't implement this and ignore it, where AXEnhancedUserInterface would change how they animate the
-  // window moves the host makes.
-  app.set("AXManualAccessibility", kCFBooleanTrue)
   // A cold-launched app's first window may arrive already focused, so its creation counts too.
   [
     kAXFocusedWindowChangedNotification, kAXWindowCreatedNotification, kAXTitleChangedNotification,
@@ -134,8 +157,10 @@ private func makeObserver(
   return created
 }
 
-/// Turns `processIdentifiers`' Accessibility trees off again, as `makeObserver` turned them on.
+/// Turns `processIdentifier`'s Accessibility tree on or off. Chromium and Electron apps build their whole tree only for a
+/// client that asks, text inputs included. Native apps don't implement this and ignore it, where AXEnhancedUserInterface
+/// would change how they animate the window moves the host makes.
 @concurrent
-private func turnOffManualAccessibility(_ processIdentifiers: Set<pid_t>) async {
-  processIdentifiers.forEach { AXUIElementCreateApplication($0).set("AXManualAccessibility", kCFBooleanFalse) }
+private func setManualAccessibility(of processIdentifier: pid_t, to on: Bool) async {
+  AXUIElementCreateApplication(processIdentifier).set("AXManualAccessibility", on ? kCFBooleanTrue : kCFBooleanFalse)
 }

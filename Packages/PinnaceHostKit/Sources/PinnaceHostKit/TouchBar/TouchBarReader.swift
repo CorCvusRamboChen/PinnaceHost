@@ -25,7 +25,8 @@ public final class TouchBarReader: @unchecked Sendable {
     invalidateSimulator = unsafeBitCast(invalidateSymbol, to: (@convention(c) (AnyObject) -> Void).self)
   }
 
-  deinit {
+  /// Ends the virtual Touch Bar session, once, when the apps' Touch Bars are no longer followed.
+  public func invalidate() {
     invalidateSimulator(simulator)
   }
 
