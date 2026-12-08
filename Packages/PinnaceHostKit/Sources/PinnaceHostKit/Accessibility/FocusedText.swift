@@ -22,7 +22,12 @@ public struct FocusedText: @unchecked Sendable {
   /// The element keyboard focus is in now, in whichever app, or nil when no app shows any.
   @concurrent
   public static func focusedElement() async -> AXUIElement? {
+    // The system-wide element can lose track of which app is focused and answer nothing, as it did for VS Code and
+    // Claude with the Mac operated from a phone, while the frontmost app still tells its own focus.
     AXUIElementCreateSystemWide().element(kAXFocusedUIElementAttribute)
+      ?? TargetApp.frontmost.flatMap {
+        AXUIElementCreateApplication($0.processIdentifier).element(kAXFocusedUIElementAttribute)
+      }
   }
 
   /// Where the pointer is, when it shows an I-beam where no app shows keyboard focus at all, as over WeChat, which draws
