@@ -15,7 +15,7 @@ private let log = Logger.host("ScreenStreamer")
 /// sharp as the link allows. The phone's most is the target: the phone sets it to its level's ceiling on a network
 /// whose data costs nothing, and to its floor on a metered one. The bitrate starts at `initialBitrate` and climbs
 /// rapidly until a queue or slow frame shows the link's ceiling, so a LAN reaches the ceiling within half a second
-/// without swamping a slower link. It holds while the screen is still, drops in one step to the link's measured speed
+/// without swamping a slower link. It holds while the screen is still, drops in one step to what the phone received
 /// once frames queue, and climbs back whenever a large frame or steady motion shows room. The frame rate follows the
 /// bitrate; the video's size and chroma only step down once it has stayed low. For a phone with an HDR screen the video
 /// is 10-bit Display P3 with HLG throughout, from ScreenCaptureKit's canonical HDR capture. Everything runs on `queue`,
@@ -111,6 +111,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// Why the frame in `pending` wasn't encoded when it last could have been. A newer frame replaces it, and the log
   /// counts it under this.
   private var held = Skip.pacing
+  /// Frames replaced while held for the backlog since the last report; see `report`.
+  private var skippedForBacklog = 0
 
   /// Why a captured frame never reached the phone.
   private enum Skip: String, CaseIterable {
@@ -295,6 +297,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public func report(_ report: ReceiverReport) {
     let now = ContinuousClock.now
     let link = report.capacity.map { $0 * 7 / 10 }
+    // Read before the guard below, so frames replaced during a restart don't carry into the next report.
+    let skipped = skippedForBacklog
+    skippedForBacklog = 0
     second.delay = report.queueDelay
     second.link = report.capacity ?? second.link
     // The frames the capture's restart held up arrive late without the network being at fault, and a few small frames
@@ -319,18 +324,32 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       measured = true
       return
     }
+    // Video waiting on the Mac is a queue the phone's reports don't show, so their delay can read zero while frames are
+    // held back. The allowed burst (`burstLimit`) replaces frames too, so only a link that carried less than the bitrate
+    // is cut. The backlog takes a moment to drain after a cut, hence a second between cuts.
+    // What the phone received in this report's window is the link's real speed. The bytes the Mac has handed to the
+    // network overstate it, as they wait in the network's buffers.
+    let delivered = report.bytes * 8000 / max(report.milliseconds, 1)
+    if skipped > 1, now - lastCut > .seconds(1), delivered < quality.bitrate {
+      lastCut = now
+      measured = true
+      return change(
+        bitrate: max(delivered, quality.bitrate / 2),
+        because: "\(skipped) frames skipped behind video waiting on the Mac; the phone received \(delivered / 1000) kbps"
+      )
+    }
     guard rise < 10, now - lastCut > .seconds(2) else {
       return change(bitrate: quality.bitrate, because: "holding after a cut or a rising delay")
     }
     // Motion that kept arriving without a queue building shows room too, though not how much: a link too fast for any
     // frame to take measurably long, as on a LAN (where frames finish in < 1.5 ms so `capacity` is nil), shows it only
-    // this way. Before any queue or slow frame has been seen (`!measured`), double each 250 ms report so a fast scroll
-    // reaches the ceiling within half a second; once a ceiling has been felt (`measured`), probe gently at +25%.
-    let flowing = report.bytes * 8000 / max(report.milliseconds, 1) >= quality.bitrate / 10
-    let blindClimb = measured ? quality.bitrate * 5 / 4 : quality.bitrate * 2
-    let target = link ?? (flowing ? blindClimb : quality.bitrate)
+    // this way. Before any link speed or queue has been seen, double each 250 ms report so a fast scroll reaches the
+    // ceiling within half a second. After that every climb probes at +25% a report, link-shown ones too: a burst can
+    // show far more than the link carries (202 Mbps one second, about 6 Mbps two seconds later).
+    let flowing = delivered >= quality.bitrate / 10
+    let target = link ?? (flowing ? quality.bitrate * 2 : quality.bitrate)
     change(
-      bitrate: measured ? max(target, quality.bitrate) : target,
+      bitrate: measured || link != nil ? min(max(target, quality.bitrate), quality.bitrate * 5 / 4) : target,
       because: link.map { "the link showed \($0 / 1000) kbps" } ?? (flowing ? "video flowing without a queue" : "nothing to go by")
     )
     measured = measured || link != nil
@@ -348,7 +367,10 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       // Frames that only say nothing changed carry no picture.
       guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue, let frame = sample.imageBuffer
       else { return }
-      if pending != nil { second.skipped[held, default: 0] += 1 }
+      if pending != nil {
+        second.skipped[held, default: 0] += 1
+        if held == .backlog { skippedForBacklog += 1 }
+      }
       pending = frame
       encodePending()
       wake()
@@ -410,11 +432,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let waiting = backlog()
     second.backlog = max(second.backlog, waiting)
     // At the capture's full 60 fps `SCStream` already paces frames at 1/60 s, so gating again at 13.3 ms only turns
-    // slight compositor jitter into beat-frequency holds. Also give `backlog` ~31 ms (~2 frames) of headroom so QUIC's
-    // 10 ms delayed ACKs don't falsely skip scroll frames on an idle LAN.
+    // slight compositor jitter into beat-frequency holds. Also give `backlog` ~31 ms (`bitrate / 256` bytes, ~2 frames)
+    // of headroom so QUIC's 10 ms delayed ACKs don't falsely skip scroll frames on an idle LAN.
     let hold: Skip? = if quality.fps < 60 && now - lastEncode < .seconds(0.8 / Double(quality.fps)) { .pacing }
       else if encoding >= 2 { .encoder }
-      else if waiting >= max(256 << 10, quality.bitrate / 32) { .backlog }
+      else if waiting >= max(256 << 10, quality.bitrate / 256) { .backlog }
       else { nil }
     if let hold {
       held = hold
