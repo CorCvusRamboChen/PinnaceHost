@@ -28,6 +28,21 @@ public struct Mailbox: Codable, Sendable {
     return rows.filter { $0.recipient == recipient }.sorted { $0.id < $1.id }.compactMap(\.envelope)
   }
 
+  /// Takes the answer to `attempt` out of the mailbox for `recipient`, if one is there. Only that answer goes: attempts
+  /// that wait together share the recipient, and taking every signal would drop the answers to the others. Signals
+  /// older than `SignalBody.lifetime` go too, as in `takeSignals`.
+  public func takeAnswer(to attempt: String, for recipient: String, api: CloudflareAPI) async throws -> SignalBody.Ice? {
+    let rows: [SignalRow] = try await api.query(
+      "DELETE FROM signal WHERE (recipient = ?1 AND json_extract(body, '$.attempt') = ?2) "
+        + "OR created < unixepoch() - \(SignalBody.lifetime) RETURNING id, sender, recipient, body",
+      [recipient, attempt], in: database, of: account
+    )
+    return rows.compactMap(\.envelope).compactMap { envelope in
+      if case .answer(let answer) = envelope.body, answer.attempt == attempt { return answer }
+      return nil
+    }.first
+  }
+
   /// Leaves `body` in the mailbox for `recipient`, both ends named by their device keys.
   public func send(_ body: SignalBody, from sender: String, to recipient: String, api: CloudflareAPI) async throws {
     let _: [NoRow] = try await api.query(
