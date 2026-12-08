@@ -24,9 +24,9 @@ public final class FocusWatcher {
   /// Making the observer of the app now in front, which waits for that app, until another app comes forward.
   private var registration: Task<Void, Never>?
   private var notifications: [Task<Void, Never>] = []
-  /// Each app's last write to its Accessibility tree, and whether it turned the tree on, for `stop` to turn off again. The
-  /// next write waits for it, so the last write made is the one that stands, even when an app takes long to answer one.
-  private var trees: [pid_t: (on: Bool, write: Task<Void, Never>)] = [:]
+  /// Whether each app's Accessibility tree is on by our writes, as its last write left it. The next write waits for it, so the
+  /// last write made is the one that stands, even when an app takes long to answer one.
+  private var trees: [pid_t: Task<Bool, Never>] = [:]
 
   public init(onEvent: @escaping @MainActor (Event) -> Void) {
     self.onEvent = onEvent
@@ -52,16 +52,17 @@ public final class FocusWatcher {
     watch(TargetApp.frontmost?.processIdentifier)
   }
 
-  /// Stops reporting, and turns the apps' Accessibility trees off again: an Electron app keeps building its tree while on.
-  /// VoiceOver and Switch Control read those trees, and turning one off takes it from them too, so with either running the
-  /// trees stay on, to be turned off by the first stop that finds neither running. The returned task finishes once they
-  /// are off.
+  /// Stops reporting, and turns off the Accessibility trees our writes turned on: an Electron app keeps building its tree
+  /// while on. VoiceOver and Switch Control read those trees, and turning one off takes it from them too, so with either
+  /// running the trees stay on, to be turned off by the first stop that finds neither running. The returned task finishes
+  /// once they are off. Electron's flag reads off even while its tree is on, so a tree another client turned on before us
+  /// looks like ours and goes off with them.
   public func stop() -> Task<Void, Never> {
     notifications.forEach { $0.cancel() }
     stopObserving()
     guard !(NSWorkspace.shared.isVoiceOverEnabled || NSWorkspace.shared.isSwitchControlEnabled) else { return Task {} }
-    let writes = trees.filter { $0.value.on }.keys.map { turnTree(of: $0, on: false) }
-    return Task { for write in writes { await write.value } }
+    let writes = trees.keys.map { turnTree(of: $0, on: false) }
+    return Task { for write in writes { _ = await write.value } }
   }
 
   /// Follows `processIdentifier`, the app now in front, instead of the one before. Registering with it waits for the app,
@@ -69,7 +70,7 @@ public final class FocusWatcher {
   private func watch(_ processIdentifier: pid_t?) {
     stopObserving()
     guard let processIdentifier else { return }
-    // Written on every watch, since an app still launching may not take it the first time.
+    // Written on every watch until one is accepted, since an app still launching may not take it the first time.
     turnTree(of: processIdentifier, on: true)
     // Accessibility reports focus moving from now on, not where it already is when the app comes forward, so it is read now.
     onEvent(.focus)
@@ -111,15 +112,18 @@ public final class FocusWatcher {
     self.observer = nil
   }
 
-  /// Turns `processIdentifier`'s Accessibility tree on or off, after the writes made to it before.
+  /// Turns `processIdentifier`'s Accessibility tree on or off after the writes made to it before, and only where that changes
+  /// it. Electron counts each on-write, and an off-write takes one count away, so a second on-write would keep the tree on
+  /// through the off-write meant to turn it off.
   @discardableResult
-  private func turnTree(of processIdentifier: pid_t, on: Bool) -> Task<Void, Never> {
-    let previous = trees[processIdentifier]?.write
+  private func turnTree(of processIdentifier: pid_t, on: Bool) -> Task<Bool, Never> {
+    let previous = trees[processIdentifier]
     let write = Task {
-      await previous?.value
-      await setManualAccessibility(of: processIdentifier, to: on)
+      let held = await previous?.value == true
+      guard held != on else { return held }
+      return await setManualAccessibility(of: processIdentifier, to: on) == .success ? on : held
     }
-    trees[processIdentifier] = (on, write)
+    trees[processIdentifier] = write
     return write
   }
 }
@@ -157,6 +161,6 @@ private func makeObserver(
 /// client that asks, text inputs included. Native apps don't implement this and ignore it, where AXEnhancedUserInterface
 /// would change how they animate the window moves the host makes.
 @concurrent
-private func setManualAccessibility(of processIdentifier: pid_t, to on: Bool) async {
+private func setManualAccessibility(of processIdentifier: pid_t, to on: Bool) async -> AXError {
   AXUIElementCreateApplication(processIdentifier).set("AXManualAccessibility", on ? kCFBooleanTrue : kCFBooleanFalse)
 }
