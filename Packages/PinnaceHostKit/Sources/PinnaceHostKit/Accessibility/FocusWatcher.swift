@@ -4,7 +4,9 @@ import AppKit
 @MainActor
 public final class FocusWatcher {
   public enum Event {
-    /// The focused window may have changed: an app came forward, or a window of the frontmost app opened or took focus.
+    /// An app came forward, or finished launching.
+    case app
+    /// The focused window may have changed: a window of the frontmost app opened or took focus.
     case window
     /// A title changed, as a browser's window does when another tab is shown.
     case title
@@ -22,6 +24,8 @@ public final class FocusWatcher {
   /// Making the observer of the app now in front, which waits for that app, until another app comes forward.
   private var registration: Task<Void, Never>?
   private var notifications: [Task<Void, Never>] = []
+  /// The apps followed, whose Accessibility trees `makeObserver` turns on; `stop` turns them off again.
+  private var followed: Set<pid_t> = []
 
   public init(onEvent: @escaping @MainActor (Event) -> Void) {
     self.onEvent = onEvent
@@ -32,7 +36,7 @@ public final class FocusWatcher {
         for await _ in NSWorkspace.shared.notificationCenter.notifications(named: name) {
           guard let self else { return }
           watch(TargetApp.frontmost?.processIdentifier)
-          onEvent(.window)
+          onEvent(.app)
         }
       }
     }
@@ -40,8 +44,14 @@ public final class FocusWatcher {
   }
 
   isolated deinit {
+    stopObserving()
+  }
+
+  /// Stops reporting, and turns the apps' Accessibility trees off again: an Electron app keeps building its tree while on.
+  public func stop() async {
     notifications.forEach { $0.cancel() }
     stopObserving()
+    await turnOffManualAccessibility(followed)
   }
 
   /// Follows `processIdentifier`, the app now in front, instead of the one before. Registering with it waits for the app,
@@ -49,6 +59,7 @@ public final class FocusWatcher {
   private func watch(_ processIdentifier: pid_t?) {
     stopObserving()
     guard let processIdentifier else { return }
+    followed.insert(processIdentifier)
     // Focus moving within the app is reported from now on, but where it already is when the app comes forward is not.
     onEvent(.focus)
     // A C function pointer that captures nothing, which the main run loop calls, where `assumeIsolated` checks it is.
@@ -121,4 +132,10 @@ private func makeObserver(
     AXObserverAddNotification(created, app, $0 as CFString, context.pointer)
   }
   return created
+}
+
+/// Turns `processIdentifiers`' Accessibility trees off again, as `makeObserver` turned them on.
+@concurrent
+private func turnOffManualAccessibility(_ processIdentifiers: Set<pid_t>) async {
+  processIdentifiers.forEach { AXUIElementCreateApplication($0).set("AXManualAccessibility", kCFBooleanFalse) }
 }

@@ -13,7 +13,6 @@ final class FrontAppFeed {
   private let menuReader = MenuBarReader()
   /// The stage's area, while there is a stage; only an input on it is told to the phone.
   private let stageArea: () -> CGRect?
-  private let hasSessions: () -> Bool
   /// Sends to every session.
   private let broadcast: Reply
   /// Sends to the session operating the Mac.
@@ -39,12 +38,8 @@ final class FrontAppFeed {
   /// Coalesces the burst of value and selection notifications one keystroke sets off.
   private var caretFollow: Task<Void, Never>?
 
-  init(
-    stageArea: @escaping () -> CGRect?, hasSessions: @escaping () -> Bool,
-    broadcast: Reply, tellController: @escaping (ControlResponse) -> Void
-  ) {
+  init(stageArea: @escaping () -> CGRect?, broadcast: Reply, tellController: @escaping (ControlResponse) -> Void) {
     self.stageArea = stageArea
-    self.hasSessions = hasSessions
     self.broadcast = broadcast
     self.tellController = tellController
   }
@@ -142,7 +137,6 @@ final class FrontAppFeed {
 
   /// Debounces Touch Bar reads across focus, UI, and title notifications, broadcasting only when items or previews change.
   func scheduleTouchBarSync(delay: Duration = .milliseconds(80), capturePreview: Bool = false) {
-    guard hasSessions() else { return }
     touchBarSync?.cancel()
     touchBarSync = Task {
       try? await Task.sleep(for: delay)

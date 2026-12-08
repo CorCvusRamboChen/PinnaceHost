@@ -34,8 +34,8 @@ final class HostModel {
   private var stage: VirtualDisplay?
   /// The windows shown on the stage.
   @ObservationIgnored private var windows: StageWindows!
-  /// The frontmost app's menu bar, Touch Bar and text input, for the phones.
-  @ObservationIgnored private var frontApp: FrontAppFeed!
+  /// The frontmost app's menu bar, Touch Bar and text input, for the phones; made while a display session runs.
+  @ObservationIgnored private var frontApp: FrontAppFeed?
   /// Makes `stage` while sessions begin without one; they all wait for it.
   private var stageMaking: Task<Void, Never>?
   /// Sessions waiting for `stage`, which leave the set if their phone goes meanwhile.
@@ -84,19 +84,9 @@ final class HostModel {
       onDisplayChanged: { [weak self] in
         guard let self, let stage else { return }
         relayServer?.areaChanged(to: stage.areaSize)
-        frontApp.followFocus()
+        frontApp?.followFocus()
       },
-      onPlaced: { [weak self] in self?.frontApp.followFocus() }
-    )
-    frontApp = FrontAppFeed(
-      stageArea: { [weak self] in self?.stage?.area },
-      hasSessions: { [weak self] in self?.viewers.isEmpty == false },
-      // Every caller of these replies runs on the main actor, so the sends stay in the order they were made.
-      broadcast: Reply(
-        control: { [weak self] response in MainActor.assumeIsolated { self?.relayServer?.broadcast(response) } },
-        blob: { [weak self] blob in MainActor.assumeIsolated { self?.relayServer?.broadcast(blob) } }
-      ),
-      tellController: { [weak self] in self?.tellController($0) }
+      onPlaced: { [weak self] in self?.frontApp?.followFocus() }
     )
     Task { [weak self] in
       await self?.agents.setSender { [weak self] response in
@@ -153,37 +143,11 @@ final class HostModel {
         relayServer?.broadcast(.screenUnlocked)
       }
     }
-    // A cold-launched app comes forward before its menus can be read, so its finished launch is read again.
-    [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didLaunchApplicationNotification].forEach { name in
-      Task {
-        for await _ in NSWorkspace.shared.notificationCenter.notifications(named: name) {
-          await frontApp.followFrontmostApp()
-        }
-      }
-    }
-    focusWatcher = FocusWatcher { [weak self] event in
-      guard let self else { return }
-      switch event {
-      case .window:
-        Task { await self.windows.focusChanged() }
-        frontApp.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
-      case .title:
-        frontApp.scheduleTouchBarSync(delay: .milliseconds(300), capturePreview: true)
-      case .focus:
-        frontApp.followFocus()
-        frontApp.scheduleTouchBarSync(delay: .milliseconds(90))
-      case .uiChanged:
-        windows.scheduleControlsSync()
-        frontApp.scheduleTouchBarSync(delay: .milliseconds(90))
-      case .text(let element):
-        frontApp.textChanged(in: element)
-      }
-    }
     // Quitting takes the stage with it, and the windows on it would land wherever macOS puts them, the Mac left
-    // unlocked and its pointer on a display gone: the sessions end as if their phones had left.
+    // unlocked and its pointer on a display gone: the sessions end as if their phones had left, starting ones too.
     HostAppDelegate.beforeQuit = { [weak self] in
       guard let self else { return }
-      for id in viewers.keys { await endSession(id: id) }
+      for id in startingSessions.union(viewers.keys) { await endSession(id: id) }
     }
   }
 
@@ -233,6 +197,7 @@ final class HostModel {
     if viewers.isEmpty {
       pointerHome = CGEvent(source: nil)?.location
       relocks = ScreenLock.isLocked
+      startFrontWatch()
     }
     viewers[id] = (key, trust?.displayName(for: key, fallback: "") ?? "")
     activeSessionCount = viewers.count
@@ -256,7 +221,7 @@ final class HostModel {
     announceController()
     tellController(.closeButton(rect: windows.closeButton))
     // The new one's keyboard follows the input focus is in, which it has not been told of.
-    frontApp.handOverTextInput()
+    frontApp?.handOverTextInput()
   }
 
   private func announceController() {
@@ -289,7 +254,7 @@ final class HostModel {
       guard pendingResize == nil else { continue }
       await windows.stageResized()
       relayServer?.displayResized(to: stage.viewport, areaSize: stage.areaSize)
-      frontApp.followFocus()
+      frontApp?.followFocus()
     }
   }
 
@@ -327,9 +292,53 @@ final class HostModel {
     }
     pointerHome = nil
     sessionLog.notice("Session \(id.uuidString, privacy: .public) ended; Mac uncovered in \(ContinuousClock.now - start, privacy: .public)")
+    await stopFrontWatch()
     let restored = await windows.restoreAll(offStage: CGDisplayBounds(stage.id))
     guard restored > 0 else { return }
     sessionLog.notice("Session \(id.uuidString, privacy: .public) \(restored) windows restored in \(ContinuousClock.now - start, privacy: .public)")
+  }
+
+  /// Follows the frontmost app while a display session runs, so an idle Mac runs no Touch Bar simulator and turns no app's
+  /// Accessibility tree on.
+  private func startFrontWatch() {
+    frontApp = FrontAppFeed(
+      stageArea: { [weak self] in self?.stage?.area },
+      // Every caller of these replies runs on the main actor, so the sends stay in the order they were made.
+      broadcast: Reply(
+        control: { [weak self] response in MainActor.assumeIsolated { self?.relayServer?.broadcast(response) } },
+        blob: { [weak self] blob in MainActor.assumeIsolated { self?.relayServer?.broadcast(blob) } }
+      ),
+      tellController: { [weak self] in self?.tellController($0) }
+    )
+    focusWatcher = FocusWatcher { [weak self] event in
+      guard let self else { return }
+      switch event {
+      // A cold-launched app comes forward before its menus can be read, so its finished launch is read again.
+      case .app:
+        Task { await self.frontApp?.followFrontmostApp() }
+        Task { await self.windows.focusChanged() }
+      case .window:
+        Task { await self.windows.focusChanged() }
+        frontApp?.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
+      case .title:
+        frontApp?.scheduleTouchBarSync(delay: .milliseconds(300), capturePreview: true)
+      case .focus:
+        frontApp?.followFocus()
+        frontApp?.scheduleTouchBarSync(delay: .milliseconds(90))
+      case .uiChanged:
+        windows.scheduleControlsSync()
+        frontApp?.scheduleTouchBarSync(delay: .milliseconds(90))
+      case .text(let element):
+        frontApp?.textChanged(in: element)
+      }
+    }
+  }
+
+  private func stopFrontWatch() async {
+    let watcher = focusWatcher
+    focusWatcher = nil
+    frontApp = nil
+    await watcher?.stop()
   }
 
   /// Keeps `display` `spareTime` for the phone to come back to, then lets the displays sleep if no session is left.
@@ -397,7 +406,7 @@ final class HostModel {
       await launcher.thumbnails(contents.windows.map(\.id)) { reply.blob(.windowThumbnail(id: $0, jpeg: $1)) }
       log.notice("Launcher sent window previews by \(ContinuousClock.now - start, privacy: .public)")
     case .leaveTextInput:
-      await frontApp.leaveTextInput()
+      await frontApp?.leaveTextInput()
     case .openApp(let path):
       await windows.open(appAt: path, reply: reply.control)
     case .showWindow(let windowID):
@@ -434,11 +443,11 @@ final class HostModel {
     case .pressDockMenuItem(let path, let item):
       await windows.pressDockMenuItem(item, ofAppAt: path, reply: reply.control)
     case .fetchTouchBar:
-      await frontApp.fetchTouchBar(reply: reply)
+      await frontApp?.fetchTouchBar(reply: reply)
     case .pressTouchBarItem(let processIdentifier, let path):
-      await frontApp.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
+      await frontApp?.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
     case .setTouchBarValue(let processIdentifier, let path, let value):
-      await frontApp.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
+      await frontApp?.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
     case .fetchThreads(let provider):
       let listed = await agents.threads(provider: provider)
       reply(.threads(threads: listed.threads))
@@ -492,7 +501,7 @@ final class HostModel {
         reply.blob(.agentImage(path: path, data: try await $0.image(threadID, path: path)))
       }
     default:
-      guard let response = await frontApp.menuResponse(to: request) else { return }
+      guard let response = await frontApp?.menuResponse(to: request) else { return }
       reply(response)
     }
   }
@@ -517,7 +526,7 @@ final class HostModel {
       guard let area = stage?.area else { return }
       // A click doesn't always move focus in a way Accessibility tells, so each click looks again.
       if let tap = pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons) {
-        frontApp.followFocus(tapped: tap)
+        frontApp?.followFocus(tapped: tap)
       }
     case .event(.scroll(let x, let y, let dx, let dy, let phase)):
       guard let stage else { return }
