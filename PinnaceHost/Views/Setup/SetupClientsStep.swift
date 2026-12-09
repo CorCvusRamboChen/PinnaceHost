@@ -26,6 +26,7 @@ struct SetupClientsStep: View {
         isOn: Binding(get: { permissions.launchesAtLogin }, set: { permissions.setLaunchesAtLogin($0) })
       )
     }
+    .onAppear { permissions.refreshLoginItem() }
   }
 
   private var download: some View {

@@ -26,13 +26,11 @@ struct HostPanel: View {
   let model: HostModel
   let permissions: HostPermissions
   let updater: HostUpdater
+  let state: HostPanelState
 
   @State private var tab = Tab.connections
-  @State private var didSetInitialTab = false
+  @State private var didOpenOnce = false
   @State private var expanded: Channel?
-  @State private var lanIPs = LocalMac.ips
-  @State private var localName = LocalMac.localName
-  @State private var hiddenIPs = LocalMac.hiddenIPs
   @State private var lastPairingWindow: DeviceTrust.PairingWindow?
 
   var body: some View {
@@ -66,11 +64,22 @@ struct HostPanel: View {
       .frame(width: 332)
     }
     .frame(width: 332)
-    .onAppear {
-      refreshLAN()
-      if !didSetInitialTab {
-        didSetInitialTab = true
+    .onChange(of: state.isShown, initial: true) { _, isShown in
+      guard isShown else { return }
+      if !didOpenOnce {
+        didOpenOnce = true
         if !permissions.allGranted { tab = .settings }
+      }
+      if tab == .devices, let trust = model.trust {
+        Task { await trust.syncAccount() }
+      }
+      if expanded == .cloudflare {
+        model.remote?.refreshUsage()
+      }
+    }
+    .onChange(of: tab) { _, newTab in
+      if newTab == .devices, state.isShown, let trust = model.trust {
+        Task { await trust.syncAccount() }
       }
     }
     .onChange(of: model.trust?.isPairingOpen, initial: true) { _, isOpen in
@@ -78,22 +87,6 @@ struct HostPanel: View {
         lastPairingWindow = currentWindow
       }
     }
-    .task { await permissions.watch() }
-    .task {
-      while !Task.isCancelled {
-        try? await Task.sleep(for: .seconds(2))
-        refreshLAN()
-      }
-    }
-  }
-
-  private func refreshLAN() {
-    let latestIPs = LocalMac.ips
-    if latestIPs != lanIPs { lanIPs = latestIPs }
-    let latestName = LocalMac.localName
-    if latestName != localName { localName = latestName }
-    let latestHidden = LocalMac.hiddenIPs
-    if latestHidden != hiddenIPs { hiddenIPs = latestHidden }
   }
 
   // MARK: - Header & Alert
@@ -213,10 +206,10 @@ struct HostPanel: View {
   }
 
   private var lanRow: some View {
-    let activeIPs = lanIPs.filter { !hiddenIPs.contains($0) }
-    let primary = activeIPs.first ?? localName
+    let activeIPs = state.lanIPs.filter { !state.hiddenIPs.contains($0) }
+    let primary = activeIPs.first ?? state.localName
     let summary: Text = switch activeIPs.count {
-    case 0: localName.map { Text(verbatim: $0) } ?? Text(.Panel.notConnected)
+    case 0: state.localName.map { Text(verbatim: $0) } ?? Text(.Panel.notConnected)
     case 1: Text(verbatim: activeIPs[0])
     default: Text(verbatim: "\(activeIPs[0]) +\(activeIPs.count - 1)")
     }
@@ -234,16 +227,16 @@ struct HostPanel: View {
       }
     } detail: {
       VStack(alignment: .leading, spacing: 5) {
-        if lanIPs.isEmpty {
+        if state.lanIPs.isEmpty {
           Text(.Panel.noLocalNetwork)
             .font(.caption)
             .foregroundStyle(.secondary)
         } else {
-          ForEach(lanIPs, id: \.self) { ip in
+          ForEach(state.lanIPs, id: \.self) { ip in
             HStack {
               Toggle(
                 isOn: Binding(
-                  get: { !hiddenIPs.contains(ip) },
+                  get: { !state.hiddenIPs.contains(ip) },
                   set: { setIPVisible(ip, $0) }
                 )
               ) {
@@ -257,8 +250,8 @@ struct HostPanel: View {
             }
           }
         }
-        if let localName {
-          if !lanIPs.isEmpty { Divider() }
+        if let localName = state.localName {
+          if !state.lanIPs.isEmpty { Divider() }
           HStack {
             Text(localName)
               .font(.system(size: 11, design: .monospaced))
@@ -273,8 +266,8 @@ struct HostPanel: View {
   }
 
   private func setIPVisible(_ ip: String, _ visible: Bool) {
-    if visible { hiddenIPs.remove(ip) } else { hiddenIPs.insert(ip) }
-    LocalMac.hiddenIPs = hiddenIPs
+    if visible { state.hiddenIPs.remove(ip) } else { state.hiddenIPs.insert(ip) }
+    LocalMac.hiddenIPs = state.hiddenIPs
     model.remote?.relist()
     if let trust = model.trust {
       Task { await trust.syncAccount() }
@@ -476,9 +469,6 @@ struct HostPanel: View {
             }
           }
         }
-      }
-      .task {
-        await trust.syncAccount()
       }
     } else {
       EmptyGroupRow(text: .Panel.keyUnreadable)
@@ -867,7 +857,7 @@ private struct CopyIconButton: View {
         .frame(width: 24, height: 24)
         .background(hovered ? AnyShapeStyle(.quaternary.opacity(0.45)) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 5))
         .contentShape(.rect)
-    }
+      }
     .buttonStyle(.plain)
     .onHover { hovered = $0 }
     .help(Text(.Panel.copyValue(value: text)))
