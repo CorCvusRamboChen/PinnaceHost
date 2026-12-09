@@ -10,6 +10,7 @@ import Testing
     display: DisplaySize(width: 1, height: 1), maxBitrate: 1, fullChroma: false,
     hdr: false, maxFps: nil, fitsContent: false, videoCodecs: [.h264], audioCodecs: [.opus], audio: false
   ), role: .control).phases == [.admitted])
+  #expect(ControlRequest.leave.phases == [.admitted, .starting, .session])
   #expect(ControlRequest.fetchPreview.phases == [.admitted, .session])
   #expect(ControlRequest.fetchThreads(provider: nil).phases == [.admitted, .session])
   #expect(ControlRequest.watchThread(provider: "codex", id: "1").phases == [.admitted, .session])

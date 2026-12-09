@@ -7,6 +7,8 @@ extension ControlRequest {
     case .requestCode, .passkeyCommit, .passkeyReveal, .authenticate: [.admission]
     case .requestPairing: [.admission, .admitted]
     case .beginSession: [.admitted]
+    // Sent before `sessionReady` too, as a client may leave while its session starts.
+    case .leave: [.admitted, .starting, .session]
     case .fetchPreview, .fetchThreads, .watchThread, .unwatchThread, .startThread, .sendPrompt, .answerRequest,
       .interruptThread, .renameThread, .fetchModels, .forkThread, .revertThread, .compactThread, .startReview,
       .fetchItemImage, .sendTerminalInput:

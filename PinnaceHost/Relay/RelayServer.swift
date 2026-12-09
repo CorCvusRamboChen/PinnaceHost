@@ -46,7 +46,8 @@ final class RelayServer {
   private let onBeginSession: @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart
   /// Resizes the display; `displayResized(to:)` tells every session.
   private let onResize: @MainActor (UUID, DisplaySize) async -> Void
-  private let onEndSession: @MainActor (UUID) async -> Void
+  /// Ends a session; `deliberate` when the phone left on purpose rather than dropping.
+  private let onEndSession: @MainActor (UUID, Bool) async -> Void
   private let onInput: @MainActor (UUID, RelayInput) async -> Void
   private let onControl: @MainActor (UUID, ControlRequest, Reply) async -> Void
   private let onStateChange: (UInt16?, RelayFailure?) -> Void
@@ -62,7 +63,7 @@ final class RelayServer {
     capabilities: @escaping @MainActor @Sendable (String) async -> HostInfo,
     onBeginSession: @escaping @MainActor (UUID, SessionOptions, SessionRole, String) async throws -> SessionStart,
     onResize: @escaping @MainActor (UUID, DisplaySize) async -> Void,
-    onEndSession: @escaping @MainActor (UUID) async -> Void,
+    onEndSession: @escaping @MainActor (UUID, Bool) async -> Void,
     onInput: @escaping @MainActor (UUID, RelayInput) async -> Void,
     onControl: @escaping @MainActor (UUID, ControlRequest, Reply) async -> Void,
     onStateChange: @escaping (UInt16?, RelayFailure?) -> Void
@@ -206,12 +207,12 @@ final class RelayServer {
       onAdmitted: { [weak self] in
         Task { @MainActor [weak self] in self?.unadmitted.removeAll { $0.id == id } }
       },
-      onFinished: { [weak self] started in
+      onFinished: { [weak self] started, deliberate in
         Task { @MainActor [weak self] in
           guard let self else { return }
           self.unadmitted.removeAll { $0.id == id }
           self.sessions.removeValue(forKey: id)
-          if started { await self.onEndSession(id) }
+          if started { await self.onEndSession(id, deliberate) }
         }
       }
     )

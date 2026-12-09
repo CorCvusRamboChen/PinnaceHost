@@ -68,7 +68,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private let onControl: @MainActor @Sendable (ControlRequest, Reply) async -> Void
   /// Called once the phone is let in, when it stops counting toward `Relay.maxUnadmitted`.
   private let onAdmitted: @Sendable () -> Void
-  private let onFinished: @Sendable (Bool) -> Void
+  /// Called once the session is over, with whether it was let in or began, and whether the phone left on purpose.
+  private let onFinished: @Sendable (Bool, Bool) -> Void
   /// Input is handed on by a single task, in the order it came, so a press never overtakes the move before it, nor an
   /// edit the one before it; a slow request like the launcher's never holds it up.
   private let input: AsyncStream<RelayInput>.Continuation
@@ -79,6 +80,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private var peerKey: String?
   private var pairingTask: Task<Void, Never>?
   private var sessionStarted = false
+  /// Set when the phone sends `leave`: its end gives the Mac back at once, rather than holding it for the phone.
+  private var leftDeliberately = false
   /// Set once `sessionReady` is sent: the client reads the handshake strictly in order, so nothing else may come first.
   private var sessionReady = false
   /// When a refusal that closes the connection was queued: what the phone sends after it is ignored, and the
@@ -108,7 +111,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     onInput: @escaping @MainActor @Sendable (RelayInput) async -> Void,
     onControl: @escaping @MainActor @Sendable (ControlRequest, Reply) async -> Void,
     onAdmitted: @escaping @Sendable () -> Void,
-    onFinished: @escaping @Sendable (Bool) -> Void
+    onFinished: @escaping @Sendable (Bool, Bool) -> Void
   ) {
     self.id = id
     queue = DispatchQueue(label: "PinnaceHost.relay.\(id.uuidString.prefix(8))", qos: .userInteractive)
@@ -346,6 +349,9 @@ nonisolated final class RelaySession: @unchecked Sendable {
       input.yield(.text(text))
     case .captureFailed(let reason):
       log.notice("Client \(self.id.uuidString, privacy: .public) can't send its camera: \(String(describing: reason), privacy: .public)")
+    case .leave:
+      leftDeliberately = true
+      stop()
     default:
       let reply = Reply(
         control: { [weak self] in self?.sendAdmitted($0) },
@@ -697,7 +703,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     CameraFeed.shared.leave(id)
     connection.close()
     let wasAdmitted = if case .admitted = admission { true } else { false }
-    onFinished(sessionStarted || wasAdmitted)
+    onFinished(sessionStarted || wasAdmitted, leftDeliberately)
   }
 }
 

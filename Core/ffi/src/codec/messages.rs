@@ -189,6 +189,9 @@ pub enum ControlRequest {
     FetchItemImage { provider: String, id: String, path: String },
     /// Writes `text` to the command item `item` of thread `id` that waits for input.
     SendTerminalInput { provider: String, id: String, item: String, text: String },
+    /// Ends the session on purpose, as leaving it in the app does: the host locks the Mac at once. A dropped connection
+    /// leaves the Mac unlocked for a while, in case the client comes back. Heard from `admitted` on.
+    Leave {},
 }
 
 /// Host → client control messages, the CBOR on `RelayChannel.control` (`Host/Protocol/v1.md`, section 5.2). Pictures of
@@ -1386,6 +1389,7 @@ mod tests {
                 item: "cmd_1".into(),
                 text: "y\n".into(),
             },
+            ControlRequest::Leave {},
         ]
     }
 
@@ -1587,8 +1591,10 @@ mod tests {
     #[test]
     fn fieldless_messages_are_an_index_and_an_empty_map() {
         assert_eq!(ControlRequest::TakeControl {}.encode().unwrap(), [0xA1, 0x07, 0xA0]);
+        assert_eq!(ControlRequest::Leave {}.encode().unwrap(), [0xA1, 0x18, 0x2C, 0xA0]);
         assert_eq!(ControlResponse::ScreenUnlocked {}.encode().unwrap(), [0xA1, 0x18, 0x1D, 0xA0]);
         assert_eq!(ControlRequest::decode(&[0xA1, 0x07, 0xA0]).unwrap(), ControlRequest::TakeControl {});
+        assert_eq!(ControlRequest::decode(&[0xA1, 0x18, 0x2C, 0xA0]).unwrap(), ControlRequest::Leave {});
     }
 
     #[test]

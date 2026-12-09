@@ -161,6 +161,7 @@ private struct Vectors: Codable, Equatable {
       .startReview(provider: "codex", id: "thr_1", target: AgentReviewTarget(kind: .branch, text: "main")),
       .fetchItemImage(provider: "codex", id: "thr_1", path: "/tmp/a.png"),
       .sendTerminalInput(provider: "codex", id: "thr_1", item: "item_4", text: "y\n"),
+      .leave,
     ]
     let responses: [ControlResponse] = [
       .sessionReady(display: DisplaySize(width: 1180, height: 2556), videoCodec: .hevc, audioCodec: .aacEld),

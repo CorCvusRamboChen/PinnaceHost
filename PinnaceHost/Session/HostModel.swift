@@ -58,6 +58,13 @@ final class HostModel {
   private var pointerHome: CGPoint?
   /// Whether the screen was locked when the first session began, so it is locked again when the last one ends.
   private var relocks = false
+  /// The phone whose dropped session keeps the Mac unlocked for it to come back to: its key, and the timer ending the hold.
+  /// Only while `relocks`, and no viewers; see `startHold`.
+  private var held: (key: String, timer: Task<Void, Never>)?
+  /// Whether a phone has the stage: a session runs, or a dropped one is held.
+  private var hasSessions: Bool { !viewers.isEmpty || held != nil }
+  /// Putting the stage away, which the next session waits for: it locks the Mac before the next one reads `relocks`.
+  private var teardown: Task<Void, Never>?
   /// Keeps the Mac's displays awake while any phone is connected, a sleeping Mac drawing nothing to capture, and until
   /// the spare display is gone, since WindowServer puts off taking a display away while they sleep: one let go then
   /// would stay until someone woke the Mac. The privacy screen keeps them black meanwhile.
@@ -114,13 +121,13 @@ final class HostModel {
         cloudKitChannel = CloudKitSignalChannel(
           containerIdentifier: container,
           deviceKey: trust.identity.key,
-          hasSessions: { [weak self] in (self?.activeSessionCount ?? 0) > 0 },
+          hasSessions: { [weak self] in self?.hasSessions ?? false },
           responder: responder
         )
       }
       remote = RemoteAccess(
         deviceKey: trust.identity.key,
-        hasSessions: { [weak self] in (self?.activeSessionCount ?? 0) > 0 },
+        hasSessions: { [weak self] in self?.hasSessions ?? false },
         responder: responder
       )
     }
@@ -141,6 +148,8 @@ final class HostModel {
     Task {
       for await _ in DistributedNotificationCenter.default().notifications(named: ScreenLock.didLock) {
         relayServer?.broadcast(.screenLocked(user: await LocalMac.user()))
+        // A lock that isn't ours, by the user or the screen saver, ends a hold; the Mac is locked already.
+        endHold(because: "screen locked")
       }
     }
     Task {
@@ -148,11 +157,19 @@ final class HostModel {
         relayServer?.broadcast(.screenUnlocked)
       }
     }
+    Task {
+      for await _ in NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.willSleepNotification) {
+        endHold(because: "sleep")
+      }
+    }
     // Quitting takes the stage with it, and the windows on it would land wherever macOS puts them, the Mac left
-    // unlocked and its pointer on a display gone: the sessions end as if their phones had left, starting ones too.
+    // unlocked and its pointer on a display gone: the sessions end as if their phones had left, starting ones too, and a
+    // hold ends with the stage.
     HostAppDelegate.beforeQuit = { [weak self] in
       guard let self else { return }
-      for id in startingSessions.union(viewers.keys) { await endSession(id: id) }
+      for id in startingSessions.union(viewers.keys) { await endSession(id: id, deliberate: true) }
+      endHold(because: "quit")
+      await teardown?.value
     }
   }
 
@@ -160,6 +177,12 @@ final class HostModel {
   /// Mac's displays out. With `.control` the session operates the Mac from now on, and the one that did watches.
   func beginSession(id: UUID, options: SessionOptions, role: SessionRole, key: String) async throws -> RelayServer.SessionStart {
     guard CGPreflightScreenCaptureAccess() else { throw HostFailure.screenRecording }
+    startingSessions.insert(id)
+    defer { startingSessions.remove(id) }
+    // Another phone's hold ends first, locking the Mac: a phone that didn't hold it has to unlock it.
+    if let held, held.key != key { endHold(because: "another phone") }
+    // A stage being put away is waited for, so `relocks` is read only once its lock is done.
+    await teardown?.value
     spareRelease?.cancel()
     var activity: IOPMAssertionID = 0
     IOPMAssertionDeclareUserActivity("Pinnace" as CFString, kIOPMUserActiveLocal, &activity)
@@ -169,8 +192,6 @@ final class HostModel {
         "Pinnace" as CFString, &displayAwake
       )
     }
-    startingSessions.insert(id)
-    defer { startingSessions.remove(id) }
     if stage == nil {
       let making = stageMaking ?? Task {
         defer { stageMaking = nil }
@@ -192,18 +213,21 @@ final class HostModel {
     // The session ended while the stage was made, and `endSession` found nothing to end: left in, the stage would keep
     // the privacy screen up for good, if no other session shows it.
     guard startingSessions.contains(id) else {
-      if viewers.isEmpty, startingSessions.isEmpty {
+      // A stage a hold keeps stays up for the phone that held it.
+      if !hasSessions, startingSessions.isEmpty {
         self.stage = nil
         keepSpare(stage)
         applyPrivacyScreen()
       }
       throw CancellationError()
     }
-    if viewers.isEmpty {
+    if !hasSessions {
       pointerHome = CGEvent(source: nil)?.location
       relocks = ScreenLock.isLocked
       startFrontWatch()
     }
+    // The phone held for is back: the Mac stays as it is, and its hold ends here, without a lock.
+    releaseHold()
     viewers[id] = (key, trust?.displayName(for: key, fallback: "") ?? "")
     activeSessionCount = viewers.count
     // Told to the others now, and to this one with `sessionReady`.
@@ -264,11 +288,11 @@ final class HostModel {
     }
   }
 
-  /// Once the last session ends, puts back the windows shown while the privacy cover is up, then locks the Mac if a phone
-  /// unlocked it, and gives it back. Keeps the stage `spareTime` for the phone to come back to.
-  func endSession(id: UUID) async {
+  /// Ends session `id`. When the last one ends, its stage is put away: the windows back, and the Mac locked if a phone had
+  /// unlocked it. A phone that dropped rather than left (not `deliberate`) holds that Mac for `holdTime` instead.
+  func endSession(id: UUID, deliberate: Bool) async {
     await agents.endSession(id)
-    guard viewers.removeValue(forKey: id) != nil else {
+    guard let viewer = viewers.removeValue(forKey: id) else {
       startingSessions.remove(id)
       return
     }
@@ -281,7 +305,18 @@ final class HostModel {
       keys.releaseModifiers()
       announceController()
     }
-    guard viewers.isEmpty, let stage else { return }
+    guard viewers.isEmpty, stage != nil else { return }
+    if relocks, !deliberate, !ScreenLock.isLocked {
+      startHold(key: viewer.key)
+      return
+    }
+    putStageAway(because: deliberate ? "left" : "dropped")
+  }
+
+  /// Takes the stage off the Mac's displays now and the windows back to the Mac's own. The privacy cover stays up until
+  /// they are back. `teardown` is what the next session waits for, and it locks the Mac if a phone had unlocked it.
+  private func putStageAway(because reason: String) {
+    guard let stage else { return }
     let start = ContinuousClock.now
     self.stage = nil
     windows.stageClosed()
@@ -295,15 +330,60 @@ final class HostModel {
     // Under the privacy cover and before the lock, since a locked Mac lists no windows to Accessibility. The focus watch
     // stops first, so a hung app's tree write doesn't hold the windows up; it is awaited after them.
     let releasing = stopFrontWatch()
-    let restored = await windows.restoreAll(offStage: CGDisplayBounds(stage.id))
-    // Before the cover comes off, so the Mac a phone unlocked is never left open at the desk. A phone that connected during
-    // the restore has reset `relocks` in `beginSession`, as the Mac was unlocked then.
-    if relocks, !ScreenLock.isLocked { ScreenLock.lock() }
-    // Kept as the spare only once the windows are back: its five seconds would otherwise run out during a slow restore.
-    keepSpare(stage)
-    applyPrivacyScreen()
-    sessionLog.notice("Session \(id.uuidString, privacy: .public) ended, \(restored) windows restored; Mac uncovered in \(ContinuousClock.now - start, privacy: .public)")
-    await releasing.value
+    teardown = Task {
+      defer { teardown = nil }
+      let restored = await windows.restoreAll(offStage: CGDisplayBounds(stage.id))
+      // Before the cover comes off, so the Mac a phone unlocked is never left open at the desk.
+      if relocks, !ScreenLock.isLocked {
+        ScreenLock.lock()
+        // Asked for, not yet shown: a session that begins meanwhile reads `relocks` only once the lock is.
+        for _ in 0..<20 where !ScreenLock.isLocked { try? await Task.sleep(for: .milliseconds(100)) }
+      }
+      // Kept as the spare only once the windows are back: its five seconds would otherwise run out during a slow restore.
+      keepSpare(stage)
+      applyPrivacyScreen()
+      sessionLog.notice("Stage put away (\(reason, privacy: .public)): \(restored) windows restored; Mac uncovered in \(ContinuousClock.now - start, privacy: .public)")
+      await releasing.value
+    }
+  }
+
+  /// Keeps the stage for `key`'s phone to come back to, as after a dropped connection, with the cover up, for `holdTime`.
+  /// The Mac's own keyboard, pointer or trackpad ends it sooner, locking the Mac. That input is noticed, not stopped: what
+  /// is typed before the lock shows reaches the stage's front app.
+  private func startHold(key: String) {
+    let timer = Task { @MainActor [weak self] in
+      let start = ContinuousClock.now
+      // kCGAnyInputEventType, which Swift doesn't import.
+      let anyInput = CGEventType(rawValue: ~0)!
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(250))
+        guard let self else { return }
+        let elapsed = ContinuousClock.now - start
+        // The Mac's devices last used since the hold began.
+        if .seconds(CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)) < elapsed {
+          self.endHold(because: "local input")
+          return
+        }
+        if elapsed >= Self.holdTime {
+          self.endHold(because: "hold expired")
+          return
+        }
+      }
+    }
+    held = (key, timer)
+  }
+
+  /// Ends a hold for good: the stage is put away, and the Mac locks again if it was locked for the phone.
+  private func endHold(because reason: String) {
+    guard held != nil else { return }
+    releaseHold()
+    putStageAway(because: reason)
+  }
+
+  /// Stops the hold's timer, leaving the stage up.
+  private func releaseHold() {
+    held?.timer.cancel()
+    held = nil
   }
 
   /// Follows the frontmost app while a display session runs, so an idle Mac runs no Touch Bar simulator and turns no app's
@@ -373,9 +453,12 @@ final class HostModel {
 
   private static let spareTime = Duration.seconds(5)
 
-  /// Covers the Mac's own displays, the pointer clear over them, while any session runs.
+  /// How long a phone that dropped has to come back before the Mac is locked.
+  private static let holdTime = Duration.seconds(60)
+
+  /// Covers the Mac's own displays, the pointer clear over them, while any session or hold runs.
   private func applyPrivacyScreen() {
-    guard !viewers.isEmpty else {
+    guard hasSessions else {
       privacyScreen.uncover()
       keyboardLayout?.release()
       keyboardLayout = nil
@@ -583,7 +666,7 @@ final class HostModel {
         return try await self.beginSession(id: id, options: options, role: role, key: key)
       },
       onResize: { [weak self] id, geometry in await self?.resize(session: id, to: geometry) },
-      onEndSession: { [weak self] id in await self?.endSession(id: id) },
+      onEndSession: { [weak self] id, deliberate in await self?.endSession(id: id, deliberate: deliberate) },
       onInput: { [weak self] id, input in self?.handleInput(input, from: id) },
       onControl: { [weak self] id, request, reply in await self?.handleControl(request, from: id, reply: reply) },
       onStateChange: { [weak self] port, failure in
