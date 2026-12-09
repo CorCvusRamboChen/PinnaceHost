@@ -13,6 +13,11 @@ enum PasswordTyping {
         event?.post(tap: .cghidEventTap)
       }
     }
+    pressReturn()
+  }
+
+  static func pressReturn() {
+    let source = CGEventSource(stateID: .hidSystemState)
     [true, false].forEach { CGEvent(keyboardEventSource: source, virtualKey: 0x24, keyDown: $0)?.post(tap: .cghidEventTap) }
   }
 }

@@ -1,12 +1,11 @@
 import AppKit
 import ApplicationServices
 
-/// The Mac's authentication prompt, as Touch ID and Safari's autofill raise it: the system's own dialog, or the sheet
-/// autofill puts over the app's window. Found by the identifiers the system gives it, which are the same in every language,
-/// so a phone can answer it. The password typed is the one the phone checked; nothing here reads or keeps it.
+/// The Mac's authentication prompt, as Touch ID and Safari's autofill raise it. Found by the identifiers the system gives it,
+/// or by the marks of the unnamed sheet over Safari's Passwords sheet, which are the same in every language. Nothing here
+/// reads or keeps the password typed into it.
 public enum AuthPromptDialog {
-  /// What the prompt in front asks, its first line; nil when none is up. The lines below it say how the Mac's own Touch ID
-  /// or password answers it, which a phone answering it says its own way.
+  /// What the prompt in front asks, its first line; nil when none is up.
   @concurrent
   public static func text() async -> String? {
     promptParts().map { parts in
@@ -22,11 +21,11 @@ public enum AuthPromptDialog {
   @concurrent
   public static func enterPassword(_ password: String) async -> Bool {
     guard let parts = promptParts() else { return false }
-    // The first button offers the password: Cancel comes last, and Accessibility names neither. Not with Cancel alone, nor
-    // once the password field shows, whose buttons are others.
+    // Return offers the password, as the prompt's default button does. Not with Cancel alone, nor once the password field
+    // shows.
     let buttons = parts.filter { $0.value(kAXRoleAttribute) as? String == kAXButtonRole }
     if buttons.count > 1, !parts.contains(where: isPasswordField) {
-      AXUIElementPerformAction(buttons[0], kAXPressAction as CFString)
+      PasswordTyping.pressReturn()
     }
     for _ in 0..<40 {
       // Looked for again: the system's dialog shows its password field in a window of its own.
@@ -44,9 +43,12 @@ public enum AuthPromptDialog {
     guard let app = TargetApp.frontmost else { return nil }
     let windows = AXUIElementCreateApplication(app.processIdentifier).value(kAXWindowsAttribute) as? [AXUIElement] ?? []
     let prompt = windows.lazy.compactMap { window -> AXUIElement? in
+      let parts = window.descendants(depth: 1)
       // The system names the window, the sheet over it, or the group that fills it.
-      guard let named = ([window] + window.descendants(depth: 1)).first(where: isNamed) else { return nil }
-      return named.value(kAXRoleAttribute) as? String == kAXSheetRole ? named : window
+      if let named = ([window] + parts).first(where: isNamed) { return isSheet(named) ? named : window }
+      // The prompt over Safari's Passwords sheet, a sheet of that sheet, goes unnamed.
+      return parts.lazy.filter(isSheet).flatMap { $0.descendants(depth: 1) }
+        .first { isSheet($0) && $0.descendants(depth: 3).contains(where: isMark) }
     }.first
     return prompt?.descendants(depth: 4)
   }
@@ -56,6 +58,15 @@ public enum AuthPromptDialog {
   private static func isNamed(_ element: AXUIElement) -> Bool {
     ["authentication_ui", "com.apple.LocalAuthentication.PasscodeDialog", "AutoFillAuthenticationSheet"]
       .contains(element.value(kAXIdentifierAttribute) as? String)
+  }
+
+  /// Marked as the unnamed prompt is: with Touch ID's mark, then with a lock once it asks for the password.
+  private static func isMark(_ element: AXUIElement) -> Bool {
+    ["touchid", "lock.fill"].contains(element.value(kAXIdentifierAttribute) as? String)
+  }
+
+  private static func isSheet(_ element: AXUIElement) -> Bool {
+    element.value(kAXRoleAttribute) as? String == kAXSheetRole
   }
 
   private static func isPasswordField(_ element: AXUIElement) -> Bool {
