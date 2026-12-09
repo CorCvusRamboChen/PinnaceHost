@@ -264,8 +264,8 @@ final class HostModel {
     }
   }
 
-  /// Once the last session ends, gives the Mac back at once, then puts back the windows shown, and keeps the stage
-  /// `spareTime` for the phone to come back to.
+  /// Once the last session ends, puts back the windows shown while the privacy cover is up, then locks the Mac if a phone
+  /// unlocked it, and gives it back. Keeps the stage `spareTime` for the phone to come back to.
   func endSession(id: UUID) async {
     await agents.endSession(id)
     guard viewers.removeValue(forKey: id) != nil else {
@@ -283,13 +283,8 @@ final class HostModel {
     }
     guard viewers.isEmpty, let stage else { return }
     let start = ContinuousClock.now
-    // Before the cover comes off, so the Mac a phone unlocked is never left open at the desk.
-    if relocks, !ScreenLock.isLocked { ScreenLock.lock() }
     self.stage = nil
     windows.stageClosed()
-    keepSpare(stage)
-    // Before the window goes back, which takes seconds: the cover takes every click and the pointer stays hidden.
-    applyPrivacyScreen()
     // Left on the stage, kept as the spare, the pointer would keep the Mac's attention on a display nobody sees: the
     // menu bar, the Dock and the windows of apps brought up next would go there. A posted move, unlike a warp, also
     // moves that attention.
@@ -297,13 +292,18 @@ final class HostModel {
       pointer.move(to: pointerHome)
     }
     pointerHome = nil
-    sessionLog.notice("Session \(id.uuidString, privacy: .public) ended; Mac uncovered in \(ContinuousClock.now - start, privacy: .public)")
-    // Before the windows go back, so a hung app's tree write doesn't hold them up; it is awaited after them.
+    // Under the privacy cover and before the lock, since a locked Mac lists no windows to Accessibility. The focus watch
+    // stops first, so a hung app's tree write doesn't hold the windows up; it is awaited after them.
     let releasing = stopFrontWatch()
     let restored = await windows.restoreAll(offStage: CGDisplayBounds(stage.id))
+    // Before the cover comes off, so the Mac a phone unlocked is never left open at the desk. A phone that connected during
+    // the restore has reset `relocks` in `beginSession`, as the Mac was unlocked then.
+    if relocks, !ScreenLock.isLocked { ScreenLock.lock() }
+    // Kept as the spare only once the windows are back: its five seconds would otherwise run out during a slow restore.
+    keepSpare(stage)
+    applyPrivacyScreen()
+    sessionLog.notice("Session \(id.uuidString, privacy: .public) ended, \(restored) windows restored; Mac uncovered in \(ContinuousClock.now - start, privacy: .public)")
     await releasing.value
-    guard restored > 0 else { return }
-    sessionLog.notice("Session \(id.uuidString, privacy: .public) \(restored) windows restored in \(ContinuousClock.now - start, privacy: .public)")
   }
 
   /// Follows the frontmost app while a display session runs, so an idle Mac runs no Touch Bar simulator and turns no app's
