@@ -27,7 +27,7 @@ final class AuthPromptFeed {
     look = Task {
       try? await Task.sleep(for: .milliseconds(60))
       guard !Task.isCancelled else { return }
-      let text = await AuthPromptDialog.find()?.text
+      let text = await AuthPromptDialog.text()
       guard !Task.isCancelled, text != shown else { return }
       tell(text)
     }
@@ -36,7 +36,7 @@ final class AuthPromptFeed {
   /// A phone taking control may have been told of a prompt that is gone since, so it is told of the prompt now, or of none.
   func handOver() {
     look?.cancel()
-    look = Task { tell(await AuthPromptDialog.find()?.text) }
+    look = Task { tell(await AuthPromptDialog.text()) }
   }
 
   private func tell(_ text: String?) {
