@@ -34,6 +34,16 @@ pub struct Approved {
     pub kind: u8,
     /// Seconds since 1970.
     pub added_at: u64,
+    /// The name the person at the PC gave it, shown in place of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
+}
+
+impl Approved {
+    /// Its name as the PC shows it: the one given it here, else its own.
+    pub fn shown_name(&self) -> &str {
+        self.custom_name.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +315,17 @@ impl Trust {
         removed
     }
 
+    /// Names the device `key` as the PC shows it; an empty name or its own puts back its own.
+    pub fn rename(&self, key: &str, name: &str) {
+        let mut state = self.state();
+        let Some(device) = state.approved.iter_mut().find(|approved| approved.key == key) else { return };
+        let name = name.trim();
+        device.custom_name = (!name.is_empty() && name != device.name).then(|| name.to_owned());
+        if self.persists {
+            persist(&state.approved);
+        }
+    }
+
     pub fn subscribe_open(&self) -> watch::Receiver<bool> {
         self.open.subscribe()
     }
@@ -503,7 +524,13 @@ impl Trust {
         state.limiter.succeeded(key, source);
         state.approved.retain(|approved| approved.key != key);
         let added_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-        state.approved.push(Approved { key: key.to_owned(), name: client.name.clone(), kind: client.kind as u8, added_at });
+        state.approved.push(Approved {
+            key: key.to_owned(),
+            name: client.name.clone(),
+            kind: client.kind as u8,
+            added_at,
+            custom_name: None,
+        });
         if self.persists {
             persist(&state.approved);
         }

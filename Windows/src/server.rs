@@ -9,6 +9,7 @@ use std::time::Instant;
 use pinnace_ffi::{Connection, Listener, PinnaceError};
 use tokio::sync::watch;
 
+use crate::hub::Hub;
 use crate::session;
 use crate::trust::Trust;
 
@@ -40,6 +41,8 @@ pub struct Host {
     pub trust: Arc<Trust>,
     pub computer_name: String,
     pub user_name: String,
+    /// The stage every session shows, and who operates the PC.
+    pub hub: Arc<Hub>,
     connections: Mutex<HashMap<u64, Entry>>,
     next_id: AtomicU64,
 }
@@ -51,6 +54,7 @@ impl Host {
             trust,
             computer_name,
             user_name,
+            hub: Hub::new(),
             connections: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         })

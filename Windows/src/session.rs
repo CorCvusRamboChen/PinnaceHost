@@ -3,7 +3,7 @@
 //! walks it through admission and pairing (section 6), and runs its session: the screen out, input in.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use pinnace_core::wire::Channel;
@@ -18,12 +18,13 @@ use rand::RngCore;
 use tokio::sync::{mpsc, watch};
 
 use crate::audio::Audio;
-use crate::capture::{self, Stage};
+use crate::capture::Stage;
 use crate::desk::{self, Desk};
 use crate::input::Injector;
 use crate::server::Host;
 use crate::stream::{self, Streamer};
 use crate::trust::{CodeAttempt, Standing};
+use crate::hub::{Joined, Told};
 
 /// How long a host waits for the phone to be let in.
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(300);
@@ -83,8 +84,11 @@ fn name(request: &ControlRequest) -> String {
 /// What finished off the session's own threads, back on its task.
 enum Event {
     Admitted { failure: Option<AuthenticationFailure>, paired: bool },
-    /// The session's monitor, and the video codec chosen for it: `None` when the phone offers none this PC encodes.
-    StageReady { stage: Result<Stage, String>, video: Option<VideoCodec>, options: SessionOptions, role: SessionRole },
+    /// The stage every session shows, and the video codec chosen for it: `None` when the phone offers none this PC
+    /// encodes.
+    StageReady { joined: Result<Joined, String>, video: Option<VideoCodec>, options: SessionOptions },
+    /// What the hub tells every session: the stage moved or changed shape, or another phone operates the PC.
+    Hub(Told),
     Preview(Vec<u8>),
     /// What the desktop or the launcher tells the phone.
     Tell(ControlResponse),
@@ -112,6 +116,8 @@ struct Session {
     video: mpsc::Sender<Frame>,
     /// Video bytes queued here that the core hasn't taken yet.
     pending_video: Arc<AtomicUsize>,
+    /// The next video packet's `sequence`, which counts on across the streamers a session starts one after another.
+    video_sequence: Arc<AtomicU32>,
     events: mpsc::UnboundedSender<Event>,
     stage: Option<Stage>,
     observing: bool,
@@ -121,6 +127,13 @@ struct Session {
     desk: Option<Desk>,
     /// The buttons the phone's pointer last held, to tell a press.
     buttons: u8,
+    /// What the video was started with, to start it again on another stage.
+    video_codec: Option<VideoCodec>,
+    max_bitrate: i64,
+    max_fps: i64,
+    /// What the hub said before `sessionReady`, for the session to start with.
+    held_stage: Option<Stage>,
+    held_controller: Option<Controller>,
 }
 
 pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill: watch::Receiver<bool>) {
@@ -174,6 +187,7 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         control,
         video,
         pending_video,
+        video_sequence: Arc::new(AtomicU32::new(0)),
         events,
         stage: None,
         observing: false,
@@ -182,6 +196,11 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         audio: None,
         desk: None,
         buttons: 0,
+        video_codec: None,
+        max_bitrate: 0,
+        max_fps: 60,
+        held_stage: None,
+        held_controller: None,
     };
     log::info!(
         "Client {id} connected from {} over {:?}, key {}",
@@ -269,13 +288,15 @@ impl Session {
                     return self.unreadable("input before the session");
                 }
                 let Some(event) = decode_input(frame.payload) else { return self.unreadable("unreadable input") };
-                if let InputEvent::Pointer { buttons, .. } = event {
-                    if buttons != 0 && self.buttons == 0 {
-                        if let Some(desk) = &self.desk {
-                            desk.request(desk::Request::Clicked);
+                match event {
+                    InputEvent::Pointer { buttons, .. } => {
+                        if buttons != 0 && self.buttons == 0 {
+                            self.tell_desk(desk::Request::Clicked);
                         }
+                        self.buttons = buttons;
                     }
-                    self.buttons = buttons;
+                    InputEvent::Key { down: true, .. } => self.tell_desk(desk::Request::Acted),
+                    _ => {}
                 }
                 if let Some(injector) = &self.injector {
                     injector.event(event);
@@ -362,9 +383,11 @@ impl Session {
                     let _ = events.send(Event::Preview(crate::preview::jpeg().unwrap_or_default()));
                 });
             }
-            ControlRequest::ResizeDisplay(_) => {
-                // The display is the PC's own monitor, which keeps its size: the phone hears it as it is.
-                if let Some(stage) = self.stage {
+            ControlRequest::ResizeDisplay(size) => {
+                // Only the operating phone reshapes the stage, and every phone hears the new one. The PC's own monitor
+                // keeps its size: the phone hears it as it is.
+                let fps = self.max_fps.clamp(30, 240) as u32;
+                if let Some(stage) = self.host.hub.resize(self.id, size, fps) {
                     self.send_control(ControlResponse::Display(stage.points()), false);
                 }
             }
@@ -374,6 +397,7 @@ impl Session {
                 }
             }
             ControlRequest::SetMaxBitrate { bitrate } => {
+                self.max_bitrate = bitrate.0;
                 if let Some(streamer) = &self.streamer {
                     streamer.set_max_bitrate(bitrate.0);
                 }
@@ -381,18 +405,11 @@ impl Session {
             ControlRequest::Text(text) => {
                 if let (Some(injector), false) = (&self.injector, self.observing) {
                     injector.text(text);
+                    self.tell_desk(desk::Request::Acted);
                 }
             }
-            ControlRequest::TakeControl {} => {
-                self.observing = false;
-                if self.injector.is_none() {
-                    if let Some(stage) = self.stage {
-                        self.injector = Some(Injector::start(stage));
-                    }
-                }
-                self.tell_desk(desk::Request::Controlling(true));
-                self.send_control(ControlResponse::Controller { controller: Controller::You {}, shows_window: false }, false);
-            }
+            // Every session hears who operates now, this one through `Told::Controller`.
+            ControlRequest::TakeControl {} => self.host.hub.take_control(self.id),
             ControlRequest::SetAudio { on } => {
                 if let Some(audio) = &self.audio {
                     audio.set_on(on);
@@ -465,7 +482,7 @@ impl Session {
             computer_name: self.host.computer_name.clone(),
             platform: HostPlatform::Windows,
             features: vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TextInput, HostFeature::Audio],
-            controller: None,
+            controller: self.host.hub.operating_name(&self.peer_key),
             locked: crate::system::screen_locked().then(|| self.user()),
             surface_providers: None,
         };
@@ -694,34 +711,57 @@ impl Session {
         }
         let events = self.events.clone();
         let id = self.id;
-        tokio::task::spawn_blocking(move || {
-            let stage = capture::primary_stage().map_err(|error| error.to_string());
-            let started = std::time::Instant::now();
-            let video = crate::encode::choose_codec(&options.video_codecs);
-            match &video {
-                Some((codec, encoder)) => log::info!(
-                    "Client {id} gets {codec:?} from {encoder} (chosen in {} ms)",
-                    started.elapsed().as_millis()
-                ),
-                None => log::error!("Client {id} offers no video codec this PC encodes: {:?}", options.video_codecs),
-            }
-            let video = video.map(|(codec, _)| codec);
-            let _ = events.send(Event::StageReady { stage, video, options, role });
+        let hub = Arc::clone(&self.host.hub);
+        let key = self.peer_key.clone();
+        let name = self
+            .host
+            .trust
+            .approved()
+            .into_iter()
+            .find(|device| device.key == self.peer_key)
+            .map_or_else(|| "Another device".to_owned(), |device| device.shown_name().to_owned());
+        let fps = options.max_fps.map_or(60, |fps| fps.0).clamp(30, 240) as u32;
+        let operate = role == SessionRole::Control;
+        let tell_events = self.events.clone();
+        tokio::spawn(async move {
+            let tell = Box::new(move |told| {
+                let _ = tell_events.send(Event::Hub(told));
+            });
+            let joined = hub.join(id, &key, &name, options.display, fps, operate, tell).await;
+            let codecs = options.video_codecs.clone();
+            let video = tokio::task::spawn_blocking(move || {
+                let started = std::time::Instant::now();
+                let video = crate::encode::choose_codec(&codecs);
+                match &video {
+                    Some((codec, encoder)) => log::info!(
+                        "Client {id} gets {codec:?} from {encoder} (chosen in {} ms)",
+                        started.elapsed().as_millis()
+                    ),
+                    None => log::error!("Client {id} offers no video codec this PC encodes: {codecs:?}"),
+                }
+                video.map(|(codec, _)| codec)
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = events.send(Event::StageReady { joined, video, options });
         });
     }
 
-    fn start_session(&mut self, stage: Stage, video_codec: VideoCodec, options: SessionOptions, role: SessionRole) {
+    fn start_session(&mut self, joined: Joined, video_codec: VideoCodec, options: SessionOptions) {
         self.connection.enter_session();
         self.session_ready = true;
+        // What changed since the hub answered came as `Told`s, which were held off until now.
+        let stage = self.held_stage.take().unwrap_or(joined.stage);
+        let controller = self.held_controller.take().unwrap_or(joined.controller);
         self.stage = Some(stage);
-        self.observing = role == SessionRole::Observe;
+        self.observing = controller != Controller::You {};
         let audio_codec =
             if options.audio_codecs.contains(&AudioCodec::Opus) { AudioCodec::Opus } else { AudioCodec::AacEld };
         self.send_control(
             ControlResponse::SessionReady { display: stage.points(), video_codec, audio_codec },
             false,
         );
-        let controller = if self.observing { Controller::Nobody {} } else { Controller::You {} };
         self.send_control(ControlResponse::Controller { controller, shows_window: false }, false);
         // Whether the screen is locked now; the desktop tells each change from here on.
         let lock = if crate::system::screen_locked() {
@@ -746,15 +786,25 @@ impl Session {
                 let _ = events.send(Event::Tell(response));
             }),
         ));
+        self.video_codec = Some(video_codec);
+        self.max_bitrate = options.max_bitrate.0;
+        self.max_fps = options.max_fps.map_or(60, |fps| fps.0);
+        self.start_streaming(stage);
+    }
+
+    /// Streams `stage`'s pictures, as `sessionReady` said.
+    fn start_streaming(&mut self, stage: Stage) {
+        let Some(codec) = self.video_codec else { return };
         let events = self.events.clone();
         let control = self.control.clone();
         self.streamer = Some(stream::start(stream::Config {
             stage,
-            codec: video_codec,
-            max_bitrate: options.max_bitrate.0,
-            max_fps: options.max_fps.map_or(60, |fps| fps.0),
+            codec,
+            max_bitrate: self.max_bitrate,
+            max_fps: self.max_fps,
             video: self.video.clone(),
             pending_video: Arc::clone(&self.pending_video),
+            sequence: Arc::clone(&self.video_sequence),
             connection: Arc::clone(&self.connection),
             on_quality: Box::new(move |quality| {
                 let _ = control.send(control_frame(ControlResponse::Quality(quality)));
@@ -771,13 +821,14 @@ impl Session {
         }
         match event {
             Event::Admitted { failure, paired } => self.on_admitted(failure, paired),
-            Event::StageReady { stage: Ok(stage), video: Some(codec), options, role } => {
-                self.start_session(stage, codec, options, role)
+            Event::StageReady { joined: Ok(joined), video: Some(codec), options } => {
+                self.start_session(joined, codec, options)
             }
-            Event::StageReady { stage: Ok(_), video: None, .. } => {
+            Event::Hub(told) => self.told(told),
+            Event::StageReady { joined: Ok(_), video: None, .. } => {
                 self.refuse(ControlResponse::SessionFailed { failure: Failure::UnsupportedCodecs {} });
             }
-            Event::StageReady { stage: Err(error), .. } => {
+            Event::StageReady { joined: Err(error), .. } => {
                 log::error!("No screen to stream for client {}: {error}", self.id);
                 self.refuse(ControlResponse::SessionFailed { failure: Failure::Other { detail: error } });
             }
@@ -820,6 +871,57 @@ impl Session {
     fn tell_desk(&self, request: desk::Request) {
         if let Some(desk) = &self.desk {
             desk.request(request);
+        }
+    }
+
+    /// Streams, injects and places windows on `stage` from now on.
+    fn move_stage(&mut self, stage: Stage) {
+        self.stage = Some(stage);
+        if let Some(streamer) = self.streamer.take() {
+            streamer.stop();
+        }
+        if let Some(injector) = self.injector.take() {
+            injector.stop();
+            self.injector = Some(Injector::start(stage));
+        }
+        self.tell_desk(desk::Request::Restage(stage));
+        self.start_streaming(stage);
+    }
+
+    /// What the hub says: the stage moved or changed shape, or who operates the PC changed.
+    fn told(&mut self, told: Told) {
+        if self.phase() != Phase::Session {
+            // Before `sessionReady`, kept for it: the phone reads the handshake strictly in order.
+            match told {
+                Told::Stage { stage, .. } => self.held_stage = Some(stage),
+                Told::Controller(controller) => self.held_controller = Some(controller),
+            }
+            return;
+        }
+        match told {
+            Told::Stage { stage, resized } => {
+                if self.stage != Some(stage) {
+                    self.move_stage(stage);
+                }
+                if resized {
+                    self.send_control(ControlResponse::Display(stage.points()), false);
+                }
+            }
+            Told::Controller(controller) => {
+                let operating = controller == Controller::You {};
+                if operating != !self.observing {
+                    self.observing = !operating;
+                    match (operating, self.injector.take(), self.stage) {
+                        (true, _, Some(stage)) => self.injector = Some(Injector::start(stage)),
+                        // Whatever it held is let go, so it isn't held under the new one's fingers.
+                        (false, Some(injector), _) => injector.stop(),
+                        _ => {}
+                    }
+                    self.tell_desk(desk::Request::Controlling(operating));
+                }
+                let shows_window = self.desk.as_ref().is_some_and(Desk::shows_window);
+                self.send_control(ControlResponse::Controller { controller, shows_window }, false);
+            }
         }
     }
 
@@ -916,7 +1018,11 @@ impl Session {
             injector.stop();
         }
         self.audio = None;
+        // The desktop puts the windows it moved back as its thread ends; the stage stays a while as the spare.
         self.desk = None;
+        if self.session_started {
+            self.host.hub.leave(self.id);
+        }
         self.connection.close();
         log::info!("Client {} closed", self.id);
     }

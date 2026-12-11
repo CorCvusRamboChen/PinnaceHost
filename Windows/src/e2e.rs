@@ -44,6 +44,19 @@ async fn next(connection: &Connection) -> Frame {
     }
 }
 
+/// The first control message `wanted` takes, past video and the rest.
+async fn until(connection: &Connection, wanted: impl Fn(&ControlResponse) -> bool) -> ControlResponse {
+    loop {
+        let frame = next(connection).await;
+        if frame.channel == Channel::Control {
+            let response = decode_response(frame.payload).expect("a message the spec has");
+            if wanted(&response) {
+                return response;
+            }
+        }
+    }
+}
+
 async fn reply(connection: &Connection) -> ControlResponse {
     let frame = next(connection).await;
     assert_eq!(frame.channel, Channel::Control, "a control message, not {:?}", frame.channel);
@@ -136,7 +149,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
         audio_codecs: vec![AudioCodec::AacEld, AudioCodec::Opus],
         audio: false,
     };
-    send(&connection, ControlRequest::BeginSession { options, role: SessionRole::Control }).await;
+    send(&connection, ControlRequest::BeginSession { options: options.clone(), role: SessionRole::Control }).await;
     let ControlResponse::SessionReady { display, video_codec, audio_codec } = reply(&connection).await else {
         panic!("the session is ready")
     };
@@ -167,6 +180,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
                     matches!(
                         told,
                         ControlResponse::Quality(_)
+                            | ControlResponse::CloseButton { .. }
                             | ControlResponse::MenuBar(_)
                             | ControlResponse::TextInputFocus { .. }
                             | ControlResponse::TextInputMoved { .. }
@@ -176,8 +190,10 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
             }
             Channel::Video => {
                 let header = decode_video_header(frame.payload[..13].to_vec()).expect("a video header");
-                assert_eq!(header.sequence, expected_sequence, "pictures come in order");
-                expected_sequence += 1;
+                // On QUIC a keyframe that finishes first is handed on at once and the pictures before it dropped
+                // (section 9), so the count may skip ahead, never back.
+                assert!(header.sequence >= expected_sequence, "pictures come in order: {} after {expected_sequence}", header.sequence);
+                expected_sequence = header.sequence + 1;
                 let units = crate::encode::units(&frame.payload[13..]).expect("units that fill the packet");
                 if pictures == 0 {
                     assert!(header.keyframe, "the first picture is a keyframe");
@@ -201,6 +217,26 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
     if let Some(path) = std::env::var_os("PINNACE_E2E_DUMP") {
         std::fs::write(path, &annex_b).unwrap();
     }
+
+    // Another connection watches the same stage, as a second phone would, and then takes over: each hears who
+    // operates the PC.
+    let watcher = connect(Arc::clone(&phone), "127.0.0.1".into(), port, Some(host_key.clone())).await.unwrap();
+    let ControlResponse::Hello { host } = reply(&watcher).await else { panic!("the watcher is let in") };
+    assert_eq!(host.controller, None, "the same device operating is no other");
+    send(&watcher, ControlRequest::BeginSession { options, role: SessionRole::Observe }).await;
+    let ControlResponse::SessionReady { display: watched, .. } = reply(&watcher).await else {
+        panic!("the watcher's session is ready")
+    };
+    assert_eq!(watched, display, "one stage for both");
+    assert!(matches!(
+        reply(&watcher).await,
+        ControlResponse::Controller { controller: Controller::Other { .. }, .. }
+    ));
+    send(&watcher, ControlRequest::TakeControl {}).await;
+    until(&watcher, |told| matches!(told, ControlResponse::Controller { controller: Controller::You {}, .. })).await;
+    until(&connection, |told| matches!(told, ControlResponse::Controller { controller: Controller::Other { .. }, .. }))
+        .await;
+    watcher.close();
     connection.close();
 
     // Back again: an approved phone is let in at once.

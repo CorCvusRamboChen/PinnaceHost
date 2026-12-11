@@ -369,6 +369,18 @@ impl VideoEncoder {
         }
     }
 
+    pub fn is_hardware(&self) -> bool {
+        matches!(self.engine, Engine::Hardware(_))
+    }
+
+    /// Sends at `bitrate` from now on, on the GPU's encoder, which changes it on the go.
+    pub fn set_bitrate(&mut self, bitrate: u32) -> anyhow::Result<()> {
+        let Engine::Hardware(encoder) = &mut self.engine else { anyhow::bail!("OpenH264 keeps its bitrate") };
+        anyhow::ensure!(encoder.set_bitrate(bitrate), "the GPU's encoder won't take {bitrate} bps");
+        self.bitrate = bitrate;
+        Ok(())
+    }
+
     /// Follows the most the phone now allows. The GPU's encoder changes its bitrate on the go; OpenH264 starts over,
     /// so the next picture must be a keyframe, and then this says `true`.
     pub fn set_max_bitrate(&mut self, max_bitrate: i64) -> anyhow::Result<bool> {

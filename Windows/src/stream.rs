@@ -2,8 +2,8 @@
 //! its own. Like the Mac's `ScreenStreamer`, it sends nothing while the screen stands still, re-sends the last picture
 //! as a keyframe when asked, and holds pictures back while the network is behind rather than queueing them.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 
 use crate::capture::{Duplicator, Next, Picture, Stage};
 use crate::encode::{VideoEncoder, Wanted};
+use crate::rate::{self, RateControl};
 
 /// The clock a video packet's `sentAt` is on (section 7): microseconds since the host started.
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -28,6 +29,9 @@ pub struct Config {
     pub max_fps: i64,
     pub video: mpsc::Sender<Frame>,
     pub pending_video: Arc<AtomicUsize>,
+    /// The next video packet's `sequence`: one count for the whole session (section 7), as a phone on QUIC drops a
+    /// picture numbered before one it has had, and a streamer that counted from 0 again would freeze its picture.
+    pub sequence: Arc<AtomicU32>,
     pub connection: Arc<Connection>,
     pub on_quality: Box<dyn Fn(StreamQuality) + Send>,
     pub on_failure: Box<dyn FnOnce(String) + Send>,
@@ -37,6 +41,8 @@ struct Shared {
     stopped: AtomicBool,
     keyframe: AtomicBool,
     max_bitrate: AtomicI64,
+    /// The phone's reports since the thread last looked.
+    reports: Mutex<Vec<ReceiverReport>>,
 }
 
 pub struct Streamer {
@@ -55,6 +61,7 @@ pub fn start(config: Config) -> Streamer {
         stopped: AtomicBool::new(false),
         keyframe: AtomicBool::new(true),
         max_bitrate: AtomicI64::new(config.max_bitrate),
+        reports: Mutex::new(Vec::new()),
     });
     let thread = std::thread::Builder::new()
         .name("pinnace-stream".into())
@@ -76,9 +83,7 @@ impl Streamer {
         self.shared.max_bitrate.store(bitrate, Ordering::Relaxed);
     }
 
-    /// The phone's report of how video arrived. The bitrate keeps to `SessionOptions.maxBitrate` for now; following
-    /// the link, as the Mac's streamer does, is still to come: the GPU's encoder can change its bitrate without a
-    /// keyframe, so it needs only the policy.
+    /// The phone's report of how video arrived, which the bitrate follows (`rate`).
     pub fn report(&self, report: &ReceiverReport) {
         log::trace!(
             "Report: {} bytes in {} ms, queue {} ms, capacity {:?}",
@@ -87,6 +92,10 @@ impl Streamer {
             report.queue_delay.0,
             report.capacity.map(|capacity| capacity.0)
         );
+        let mut reports = self.shared.reports.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if reports.len() < 64 {
+            reports.push(report.clone());
+        }
     }
 
     /// Tells the thread to end, without waiting for it: it may be waiting for room in the video queue, which ends once
@@ -96,6 +105,10 @@ impl Streamer {
         drop(self.thread.take());
     }
 }
+
+/// How often a still screen's picture is encoded in all, and how long after the last time each pass waits.
+const STILL_PASSES: u32 = 3;
+const STILL_AFTER: Duration = Duration::from_millis(200);
 
 fn run(config: Config, shared: &Shared) {
     let stage = config.stage;
@@ -111,11 +124,16 @@ fn run(config: Config, shared: &Shared) {
         Err(error) => return (config.on_failure)(format!("the {:?} encoder won't start: {error}", config.codec)),
     };
     let (width, height) = encoder.size();
-    let fps = i64::from(encoder.fps());
-    let interval = Duration::from_secs_f64(1.0 / fps as f64);
-    let quality = |bitrate: u32| StreamQuality {
+    let max_fps = encoder.fps();
+    // The GPU's encoder changes its bitrate on the go, so it follows the link; OpenH264 would start over each time.
+    let mut rate = encoder
+        .is_hardware()
+        .then(|| RateControl::new(i64::from(encoder.bitrate()), max_bitrate, Instant::now()));
+    let mut fps = rate.as_ref().map_or(max_fps, |rate| rate::fps_for(rate.bitrate(), max_fps));
+    let mut interval = Duration::from_secs_f64(1.0 / f64::from(fps));
+    let quality = |bitrate: u32, fps: u32| StreamQuality {
         bitrate: Integer(i64::from(bitrate)),
-        fps: Integer(fps),
+        fps: Integer(i64::from(fps)),
         full_chroma: false,
         scale: 1.0,
         hdr: false,
@@ -131,7 +149,7 @@ fn run(config: Config, shared: &Shared) {
         encoder.bitrate() / 1000,
         encoder.describe()
     );
-    (config.on_quality)(quality(encoder.bitrate()));
+    (config.on_quality)(quality(encoder.bitrate(), fps));
 
     let mut picture = encoder.picture();
     let mut has_picture = false;
@@ -140,14 +158,20 @@ fn run(config: Config, shared: &Shared) {
     let mut duplicator: Option<Duplicator> = None;
     let mut unavailable_since: Option<Instant> = None;
     let mut next_due = Instant::now();
-    let mut sequence: u32 = 0;
     let mut sent = (Instant::now(), 0usize, 0u32);
+    // How often the newest picture was encoded, and when last: a still screen gets it again, as the Mac host does, and
+    // the encoder spends those frames on its detail.
+    let mut passes = 0u32;
+    let mut encoded_at = Instant::now();
 
     while !shared.stopped.load(Ordering::Relaxed) {
         let Some(screen) = duplicator.as_mut() else {
             match Duplicator::new(stage) {
                 Ok(new) => {
                     duplicator = Some(new);
+                    if let Some(rate) = rate.as_mut() {
+                        rate.restarted(Instant::now());
+                    }
                     unavailable_since = None;
                     // A duplication gives nothing until the screen changes, so the opening picture is a screenshot,
                     // taken after the duplication began so that no change falls between the two. The phone gets it as
@@ -183,6 +207,7 @@ fn run(config: Config, shared: &Shared) {
             Ok(true) => {
                 has_picture = true;
                 dirty = true;
+                passes = 0;
             }
             Ok(false) => {}
             Err(error) => {
@@ -193,7 +218,29 @@ fn run(config: Config, shared: &Shared) {
         }
 
         let latest_max = shared.max_bitrate.load(Ordering::Relaxed);
-        if latest_max != max_bitrate {
+        let reports = std::mem::take(&mut *shared.reports.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        if let Some(rate) = rate.as_mut() {
+            let now = Instant::now();
+            let mut changed = None;
+            if latest_max != max_bitrate {
+                max_bitrate = latest_max;
+                changed = rate.set_max(max_bitrate).or(changed);
+            }
+            for report in &reports {
+                changed = rate.report(report, now).or(changed);
+            }
+            if let Some(bitrate) = changed {
+                match encoder.set_bitrate(bitrate as u32) {
+                    Ok(()) => {
+                        fps = rate::fps_for(bitrate, max_fps);
+                        interval = Duration::from_secs_f64(1.0 / f64::from(fps));
+                        log::debug!("Bitrate {} kbps at {fps} fps", bitrate / 1000);
+                        (config.on_quality)(quality(encoder.bitrate(), fps));
+                    }
+                    Err(error) => log::error!("The encoder won't take {bitrate} bps: {error}"),
+                }
+            }
+        } else if latest_max != max_bitrate {
             max_bitrate = latest_max;
             let before = encoder.bitrate();
             match encoder.set_max_bitrate(max_bitrate) {
@@ -203,13 +250,16 @@ fn run(config: Config, shared: &Shared) {
                     }
                     if encoder.bitrate() != before {
                         log::info!("Bitrate {} kbps, as the phone allows {max_bitrate} bps", encoder.bitrate() / 1000);
-                        (config.on_quality)(quality(encoder.bitrate()));
+                        (config.on_quality)(quality(encoder.bitrate(), fps));
                     }
                 }
                 Err(error) => log::error!("The encoder won't follow {max_bitrate} bps: {error}"),
             }
         }
 
+        if has_picture && !dirty && (1..STILL_PASSES).contains(&passes) && encoded_at.elapsed() >= STILL_AFTER {
+            dirty = true;
+        }
         let wants_keyframe = shared.keyframe.load(Ordering::Relaxed);
         if !has_picture || !(dirty || wants_keyframe) || Instant::now() < next_due {
             continue;
@@ -234,16 +284,22 @@ fn run(config: Config, shared: &Shared) {
             }
             Err(error) => return (config.on_failure)(format!("encoding failed: {error}")),
         };
+        passes += 1;
+        encoded_at = Instant::now();
         // Each app checks a packet's units itself (section 7), this one too before it sends its own.
         if crate::encode::units(&encoded.units).is_none() {
             return (config.on_failure)("the encoder wrote units that don't parse".into());
         }
+        // A streamer stopped for another, which may already be sending, numbers nothing more: its picture would come
+        // between the new one's.
+        if shared.stopped.load(Ordering::Relaxed) {
+            return;
+        }
         let header = VideoHeader {
             keyframe: encoded.keyframe,
-            sequence,
+            sequence: config.sequence.fetch_add(1, Ordering::Relaxed),
             sent_at: EPOCH.elapsed().as_micros() as u64,
         };
-        sequence = sequence.wrapping_add(1);
         let mut payload = encode_video_header(header);
         payload.extend_from_slice(&encoded.units);
         let length = payload.len();

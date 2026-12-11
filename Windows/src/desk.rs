@@ -3,14 +3,18 @@
 //! the text input focus is in, so the phone brings up its keyboard; whether the screen is locked; and windows opened,
 //! brought forward and closed from the launcher.
 //!
-//! The stage is the PC's own monitor, with every window on it, so a window shown on the phone is the PC's window
-//! maximized there, not one moved to a display of the phone's own.
+//! The stage is the phone's own display (`vdisplay`) when it has one, else the PC's monitor. A window shown on the
+//! phone is moved onto the stage and maximized there; one brought over from another monitor goes back where it was
+//! when the session ends, as the Mac host's `WindowPlacement` does.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use pinnace_ffi::codec::{ControlResponse, Failure, Integer, MacUser, MenuBar, TextInputState, CgRect, WireRect};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow,
 };
@@ -21,14 +25,16 @@ use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArr
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern2, IUIAutomationValuePattern,
-    TextUnit_Character, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPattern2Id, UIA_ValuePatternId,
+    TextUnit_Character, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_PaneControlTypeId, UIA_TextPattern2Id,
+    UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GA_ROOTOWNER, GUITHREADINFO, GWL_STYLE, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    PostMessageW, SC_CLOSE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WM_SYSCOMMAND, WS_MAXIMIZEBOX,
+    GetWindowLongW, GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    PostMessageW, SC_CLOSE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow,
+    WINDOWPLACEMENT, WM_SYSCOMMAND, WS_MAXIMIZEBOX,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR};
 
@@ -42,6 +48,9 @@ const POLL: Duration = Duration::from_millis(150);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a window gets to close after `closeWindow`, as on the Mac.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long after the phone's own touch or key another window coming forward is taken to be the phone's doing, and
+/// comes onto the stage: one coming forward otherwise is the PC's own user's, and stays where it is.
+const FOLLOWS_INPUT: Duration = Duration::from_secs(3);
 
 pub enum Request {
     FetchMenuBar,
@@ -53,32 +62,46 @@ pub enum Request {
     CloseWindow(Option<u32>),
     /// The phone pressed a button: a press into an input the phone left takes it back in.
     Clicked,
+    /// The phone touched, pressed a key or typed: a window coming forward soon after is its doing.
+    Acted,
     /// This session operates the PC now, or no longer.
     Controlling(bool),
+    /// The stage is another display now, as when the phone turned: the windows moved onto the old one move over.
+    Restage(Stage),
 }
 
 /// One session's desktop thread, which ends when this is dropped.
 pub struct Desk {
     requests: mpsc::Sender<Request>,
+    shows_window: Arc<AtomicBool>,
 }
 
 impl Desk {
     /// `send` takes what the desktop tells the phone; `user` is whose password unlocks the PC.
     pub fn start(stage: Stage, controlling: bool, user: MacUser, send: Box<dyn Fn(ControlResponse) + Send>) -> Desk {
         let (requests, received) = mpsc::channel();
+        let shows_window = Arc::new(AtomicBool::new(false));
+        let shown = Arc::clone(&shows_window);
         std::thread::Builder::new()
             .name("pinnace-desk".into())
             .spawn(move || {
                 // SAFETY: COM for this thread, undone when it ends, after every object of it is gone.
                 let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-                Worker::new(stage, controlling, user, send).run(&received);
+                let mut worker = Worker::new(stage, controlling, user, send);
+                worker.shows_window = shown;
+                worker.run(&received);
                 if com {
                     // SAFETY: as above.
                     unsafe { CoUninitialize() };
                 }
             })
             .expect("a thread for the desktop");
-        Desk { requests }
+        Desk { requests, shows_window }
+    }
+
+    /// Whether the stage shows a window the phone put there, as `controller` tells.
+    pub fn shows_window(&self) -> bool {
+        self.shows_window.load(Ordering::Relaxed)
     }
 
     pub fn request(&self, request: Request) {
@@ -102,6 +125,15 @@ struct Worker {
     dismissed: bool,
     /// The window the phone opened or brought forward, which it hears of when it closes.
     placed: Option<isize>,
+    /// The windows brought onto the stage from another monitor, with where they were, to put back at the end.
+    moved: Vec<(isize, WINDOWPLACEMENT)>,
+    /// The windows shown before `placed`, still on the stage behind it: the last of them comes forward when it closes.
+    kept: Vec<isize>,
+    /// When the phone last touched or typed.
+    acted: Option<Instant>,
+    /// Where the shown window's caption buttons are, as the phone was last told.
+    buttons: Option<Option<CgRect>>,
+    shows_window: Arc<AtomicBool>,
     locked: bool,
     last_lock_check: Instant,
 }
@@ -123,6 +155,11 @@ impl Worker {
             told: None,
             dismissed: false,
             placed: None,
+            moved: Vec::new(),
+            kept: Vec::new(),
+            acted: None,
+            buttons: None,
+            shows_window: Arc::default(),
             locked: crate::system::screen_locked(),
             last_lock_check: Instant::now(),
         }
@@ -134,7 +171,7 @@ impl Worker {
             match requests.recv_timeout(POLL.saturating_sub(last_poll.elapsed())) {
                 Ok(request) => self.handle(request),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return self.put_windows_back(),
             }
             if last_poll.elapsed() >= POLL {
                 last_poll = Instant::now();
@@ -191,17 +228,24 @@ impl Worker {
                 }
             }
             Request::LeaveTextInput => {
-                if self.input.is_some() {
+                if let Some(input) = self.input.clone() {
                     self.dismissed = true;
+                    self.leave_input(&input);
                 }
             }
-            Request::Clicked => self.dismissed = false,
+            Request::Clicked => {
+                self.dismissed = false;
+                self.acted = Some(Instant::now());
+            }
+            Request::Acted => self.acted = Some(Instant::now()),
             Request::Controlling(controlling) => {
                 self.controlling = controlling;
                 self.told = None;
                 self.input = None;
+                self.buttons = None;
             }
             Request::OpenApp(path) => self.open(&path),
+            Request::Restage(stage) => self.restage(stage),
             Request::ShowWindow(id) => {
                 let response = match self.show(HWND(id as usize as *mut _)) {
                     Ok(()) => ControlResponse::Launched {},
@@ -219,9 +263,16 @@ impl Worker {
                 (self.send)(response);
             }
             Request::CloseWindow(None) => {
-                // The window in front, as its close button does; nothing answers.
-                if let Some(front) = front_window().filter(|window| launcher::is_app_window(*window)) {
-                    close(front, false);
+                // The window shown on the stage, as its close button does; nothing answers. Without one, the window in
+                // front when it is on the stage, never one on the PC's own monitor.
+                let placed = self.placed.map(|placed| HWND(placed as *mut _));
+                // SAFETY: a plain query on a window that may be gone.
+                let shown = placed.filter(|window| unsafe { IsWindow(Some(*window)).as_bool() });
+                let window = shown.or_else(|| {
+                    front_window().filter(|window| launcher::is_app_window(*window) && self.is_on_stage(*window))
+                });
+                if let Some(window) = window {
+                    close(window, false);
                 }
             }
         }
@@ -232,8 +283,10 @@ impl Worker {
     fn poll(&mut self) {
         self.follow_front_app();
         if self.controlling {
+            self.follow_front_window();
             self.follow_focus();
             self.follow_placed();
+            self.tell_buttons();
         }
         if self.last_lock_check.elapsed() >= Duration::from_secs(1) {
             self.last_lock_check = Instant::now();
@@ -327,26 +380,8 @@ impl Worker {
             let frame = element.CurrentBoundingRectangle().ok()?;
             (element, kind, frame)
         };
-        let read_only = || {
-            // SAFETY: COM calls on this thread's apartment.
-            unsafe {
-                element
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .ok()
-                    .and_then(|value| value.CurrentIsReadOnly().ok())
-                    .map(|read_only| read_only.as_bool())
-            }
-        };
-        // A text field takes typing unless it says it doesn't; a document only when it says it does, as a web page
-        // in a browser is a document too.
-        let editable = if kind == UIA_EditControlTypeId {
-            read_only() != Some(true)
-        } else if kind == UIA_DocumentControlTypeId {
-            read_only() == Some(false)
-        } else {
-            false
-        };
-        if !editable {
+        let _ = kind;
+        if !is_editable(&element) {
             return None;
         }
         let frame = rect(&frame);
@@ -371,7 +406,37 @@ impl Worker {
         Some(CgRect(WireRect { x: x / width, y: y / height, width: rect.width / width, height: rect.height / height }))
     }
 
-    /// Tells the phone when the window it showed is gone.
+    /// Brings onto the stage a window the phone's touch brought forward, as a link opening the browser does, or an app
+    /// opening a window of its own: within the same app at once, another app's after `awaitingWindow`.
+    fn follow_front_window(&mut self) {
+        let Some(placed) = self.placed else { return };
+        if !self.acted.is_some_and(|acted| acted.elapsed() < FOLLOWS_INPUT) {
+            return;
+        }
+        let Some(front) = front_window() else { return };
+        if front.0 as isize == placed || !launcher::is_app_window(front) {
+            return;
+        }
+        let (pid, path) = launcher::window_app(front);
+        // A Store app's frame, before the app's own window is in it: it comes once it is.
+        // SAFETY: a plain query.
+        if pid == 0 || pid == unsafe { GetCurrentProcessId() } || path.as_deref().is_some_and(launcher::is_app_frame) {
+            return;
+        }
+        if pid != launcher::window_app(HWND(placed as *mut _)).0 {
+            let name = path.as_deref().map(launcher::program_name).unwrap_or_default();
+            log::info!("{name} came forward at the phone's touch; showing it there");
+            (self.send)(ControlResponse::AwaitingWindow { app_name: name });
+        }
+        let response = match self.show(front) {
+            Ok(()) => ControlResponse::Launched {},
+            Err(failure) => ControlResponse::LaunchFailed { failure },
+        };
+        (self.send)(response);
+    }
+
+    /// Tells the phone when the window it showed is gone: the window shown before it comes forward when it is still on
+    /// the stage, else the phone hears `windowClosed`.
     fn follow_placed(&mut self) {
         let Some(placed) = self.placed else { return };
         let window = HWND(placed as *mut _);
@@ -381,8 +446,85 @@ impl Worker {
         }
         log::info!("The window the phone showed closed");
         self.placed = None;
+        self.shows_window.store(false, Ordering::Relaxed);
+        while let Some(underlying) = self.kept.pop() {
+            let window = HWND(underlying as *mut _);
+            // SAFETY: plain queries on a window that may be gone.
+            let showing = unsafe {
+                IsWindow(Some(window)).as_bool() && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool()
+            };
+            if showing && self.is_on_stage(window) && self.show(window).is_ok() {
+                log::info!("The window under it comes forward");
+                return (self.send)(ControlResponse::Launched {});
+            }
+        }
         (self.send)(ControlResponse::WindowClosed {});
     }
+
+    /// Tells the phone where the shown window's caption buttons are, for its close control, when that changes.
+    fn tell_buttons(&mut self) {
+        let buttons = self.placed.and_then(|placed| self.caption_buttons(HWND(placed as *mut _)));
+        if self.buttons == Some(buttons) {
+            return;
+        }
+        self.buttons = Some(buttons);
+        (self.send)(ControlResponse::CloseButton { rect: buttons.map(|rect| rect.0) });
+    }
+
+    /// The minimize, maximize and close buttons of `window`, in fractions of the stage.
+    fn caption_buttons(&self, window: HWND) -> Option<CgRect> {
+        let mut frame = RECT::default();
+        let mut buttons = RECT::default();
+        let mut outer = RECT::default();
+        // SAFETY: each attribute is a RECT, written into one.
+        unsafe {
+            DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut frame).cast(), size_of::<RECT>() as u32)
+                .ok()?;
+            DwmGetWindowAttribute(window, DWMWA_CAPTION_BUTTON_BOUNDS, (&raw mut buttons).cast(), size_of::<RECT>() as u32)
+                .ok()?;
+            windows::Win32::UI::WindowsAndMessaging::GetWindowRect(window, &mut outer).ok()?;
+        }
+        if buttons.right <= buttons.left || buttons.bottom <= buttons.top {
+            return None;
+        }
+        // The buttons' bounds are from the window's own top-left, shadow and all; the frame is without the shadow.
+        let on_screen = WireRect {
+            x: f64::from(outer.left + buttons.left),
+            y: f64::from(outer.top + buttons.top).max(f64::from(frame.top)),
+            width: f64::from(buttons.right - buttons.left),
+            height: f64::from(buttons.bottom - buttons.top),
+        };
+        self.on_stage(on_screen)
+    }
+
+    /// Takes the keyboard focus out of `input`, to the nearest thing around it that takes focus and isn't itself typed
+    /// into, as the page or list it is on, as the Mac host's `FocusedText.leave` does.
+    fn leave_input(&self, input: &IUIAutomationElement) {
+        let Some(automation) = &self.automation else { return };
+        // SAFETY: COM calls on this thread's apartment.
+        unsafe {
+            let Ok(walker) = automation.ControlViewWalker() else { return };
+            let mut element = input.clone();
+            for _ in 0..12 {
+                let Ok(parent) = walker.GetParentElement(&element) else { return };
+                let focusable = parent.CurrentIsKeyboardFocusable().is_ok_and(|focusable| focusable.as_bool());
+                if focusable && !is_editable(&parent) && parent.SetFocus().is_ok() {
+                    log::debug!("Focus left the text input");
+                    return;
+                }
+                // Past a window's own pane is another window.
+                let kind = parent.CurrentControlType().unwrap_or_default();
+                if kind == UIA_WindowControlTypeId
+                    || (kind == UIA_PaneControlTypeId
+                        && parent.CurrentNativeWindowHandle().is_ok_and(|window| !window.is_invalid()))
+                {
+                    return;
+                }
+                element = parent;
+            }
+        }
+    }
+
 
     // MARK: Windows
 
@@ -436,13 +578,42 @@ impl Worker {
             if !IsWindow(Some(window)).as_bool() {
                 return Err(Failure::WindowGone {});
             }
+            if !self.is_on_stage(window) && !self.moved.iter().any(|(moved, _)| *moved == window.0 as isize) {
+                let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                if GetWindowPlacement(window, &mut placement).is_ok() {
+                    self.moved.push((window.0 as isize, placement));
+                }
+            }
             if IsIconic(window).as_bool() {
                 let _ = ShowWindow(window, SW_RESTORE);
             }
-            // A window on another monitor comes over to the stage first.
+            self.put_on_stage(window, true);
+            bring_forward(window);
+        }
+        let shown = window.0 as isize;
+        if let Some(before) = self.placed.filter(|before| *before != shown) {
+            self.kept.retain(|kept| *kept != before && *kept != shown);
+            self.kept.push(before);
+        }
+        self.placed = Some(shown);
+        self.shows_window.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn is_on_stage(&self, window: HWND) -> bool {
+        // SAFETY: plain queries.
+        unsafe {
             let stage_monitor =
                 MonitorFromPoint(POINT { x: self.stage.left + 1, y: self.stage.top + 1 }, MONITOR_DEFAULTTONEAREST);
-            if MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) != stage_monitor {
+            MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == stage_monitor
+        }
+    }
+
+    /// Moves `window` onto the stage, if it is on another monitor, and maximizes it when it can be.
+    fn put_on_stage(&self, window: HWND, activate: bool) {
+        // SAFETY: plain calls on a window that may be gone, which then do nothing.
+        unsafe {
+            if !self.is_on_stage(window) {
                 if IsZoomed(window).as_bool() {
                     let _ = ShowWindow(window, SW_RESTORE);
                 }
@@ -457,11 +628,67 @@ impl Worker {
                 );
             }
             let resizable = GetWindowLongW(window, GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 != 0;
-            let _ = ShowWindow(window, if resizable { SW_MAXIMIZE } else { SW_SHOW });
+            let show = match (resizable, activate) {
+                (true, true) => SW_MAXIMIZE,
+                (true, false) => SW_SHOWMAXIMIZED,
+                (false, true) => SW_SHOW,
+                (false, false) => SW_SHOWNA,
+            };
+            let _ = ShowWindow(window, show);
+        }
+    }
+
+    /// The stage moved to another display: the windows brought onto the old one follow, the phone's in front.
+    fn restage(&mut self, stage: Stage) {
+        let old = self.stage;
+        self.stage = stage;
+        self.moved.retain(|(window, _)| unsafe { IsWindow(Some(HWND(*window as *mut _))).as_bool() });
+        for (window, _) in &self.moved {
+            let window = HWND(*window as *mut _);
+            if Some(window.0 as isize) != self.placed {
+                self.put_on_stage(window, false);
+            }
+        }
+        if let Some(placed) = self.placed {
+            let window = HWND(placed as *mut _);
+            self.put_on_stage(window, true);
             bring_forward(window);
         }
-        self.placed = Some(window.0 as isize);
-        Ok(())
+        log::debug!("The stage moved from {}x{} to {}x{}", old.width, old.height, stage.width, stage.height);
+    }
+
+    /// Puts the windows brought onto the stage back where they were, as the session ends.
+    fn put_windows_back(&mut self) {
+        for (window, placement) in self.moved.drain(..) {
+            let window = HWND(window as *mut _);
+            // SAFETY: plain calls on a window that may be gone, which then do nothing.
+            unsafe {
+                if IsWindow(Some(window)).as_bool() {
+                    let _ = SetWindowPlacement(window, &placement);
+                }
+            }
+        }
+    }
+}
+
+/// Whether `element` is typed into: a text field takes typing unless it says it doesn't; a document only when it says
+/// it does, as a web page in a browser is a document too.
+fn is_editable(element: &IUIAutomationElement) -> bool {
+    // SAFETY: COM calls on this thread's apartment.
+    unsafe {
+        let Ok(kind) = element.CurrentControlType() else { return false };
+        let read_only = element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()
+            .and_then(|value| value.CurrentIsReadOnly().ok())
+            .map(|read_only| read_only.as_bool());
+        if kind == UIA_EditControlTypeId {
+            read_only != Some(true)
+        } else if kind == UIA_DocumentControlTypeId {
+            read_only == Some(false)
+        } else {
+            false
+        }
     }
 }
 
@@ -611,6 +838,11 @@ mod tests {
             told: None,
             dismissed: false,
             placed: None,
+            moved: Vec::new(),
+            kept: Vec::new(),
+            acted: None,
+            buttons: None,
+            shows_window: Arc::default(),
             locked: false,
             last_lock_check: Instant::now(),
         }

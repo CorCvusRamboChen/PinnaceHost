@@ -95,6 +95,15 @@ pub fn primary_stage() -> anyhow::Result<Stage> {
     Ok(stage_of(&primary.2))
 }
 
+/// The monitor whose GDI name is `name`, such as `\\.\DISPLAY5`, once it is on the desktop.
+pub fn stage_named(name: &str) -> Option<Stage> {
+    outputs().ok()?.into_iter().find_map(|(_, _, description)| {
+        let units = &description.DeviceName;
+        let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+        (String::from_utf16_lossy(&units[..end]).eq_ignore_ascii_case(name)).then(|| stage_of(&description))
+    })
+}
+
 /// A picture the compositor made, mapped for reading: BGRA rows `pitch` bytes apart.
 pub struct Picture<'a> {
     pub bgra: &'a [u8],
