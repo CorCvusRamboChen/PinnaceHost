@@ -3,7 +3,7 @@
 //! screen or the client's camera; audio and pointer moves that hold the same buttons go as datagrams.
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -17,8 +17,8 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::{
-    Carrier, Connection, Error, Link, QUEUE, READ_AHEAD, Received, Sender, Tasks, client_preamble, host_preamble, read_frames,
-    take_in,
+    Carrier, Connection, Error, Link, Port, QUEUE, READ_AHEAD, Received, Sender, Tasks, client_preamble, host_preamble,
+    read_frames, take_in,
 };
 use crate::tls::{SERVER_NAME, check_alpn, peer_key};
 use crate::wire::{
@@ -51,55 +51,31 @@ fn keyframe_and_sequence(payload: &[u8]) -> Option<(bool, u32)> {
 static CLIENT_TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| build_transport(Peer::Host));
 static HOST_TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| build_transport(Peer::Client));
 
-struct EphemeralEndpoint(Option<quinn::Endpoint>);
-
-impl Drop for EphemeralEndpoint {
-    fn drop(&mut self) {
-        if let Some(ep) = self.0.take() {
-            ep.close(VarInt::from_u32(0), b"");
-        }
-    }
-}
-
 /// A QUIC connection whose handshake finished, before the control stream is opened.
 pub(super) struct Handshake {
-    endpoint: quinn::Endpoint,
-    ephemeral: EphemeralEndpoint,
     connection: quinn::Connection,
     key: String,
 }
 
 impl Handshake {
-    pub(super) async fn finish(mut self) -> Result<Connection, Error> {
+    pub(super) async fn finish(self) -> Result<Connection, Error> {
         let (mut send, mut recv) = self.connection.open_bi().await?;
         client_preamble(&mut recv, &mut send).await?;
-        let owns_endpoint = self.ephemeral.0.take().is_some();
-        Ok(start(
-            self.connection,
-            self.endpoint,
-            owns_endpoint,
-            send,
-            recv,
-            self.key,
-            Peer::Host,
-        ))
+        Ok(start(self.connection, send, recv, self.key, Peer::Host))
+    }
+
+    pub(super) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Whether the host still holds the connection.
+    pub(super) fn is_open(&self) -> bool {
+        self.connection.close_reason().is_none()
     }
 }
 
-pub(super) async fn handshake(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Handshake, Error> {
-    let local: SocketAddr = match address {
-        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
-        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
-    };
-    let ep = quinn::Endpoint::client(local)?;
-    let guard = EphemeralEndpoint(Some(ep.clone()));
-    let mut done = handshake_on(ep, address, config).await?;
-    done.ephemeral = guard;
-    Ok(done)
-}
-
-/// The handshake over a shared endpoint the caller owns (such as a cached ICE tunnel or embedded Tailnet socket).
-pub(super) async fn handshake_on(
+/// The handshake with the host at `address`, as `endpoint` reaches it.
+pub(super) async fn handshake(
     endpoint: quinn::Endpoint,
     address: SocketAddr,
     config: Arc<rustls::ClientConfig>,
@@ -109,12 +85,14 @@ pub(super) async fn handshake_on(
     client.transport_config(transport(Peer::Host));
     let connection = endpoint.connect_with(client, address, SERVER_NAME)?.await?;
     let key = verified_key(&connection)?;
-    Ok(Handshake {
-        endpoint,
-        ephemeral: EphemeralEndpoint(None),
-        connection,
-        key,
-    })
+    Ok(Handshake { connection, key })
+}
+
+/// Whether a handshake failed because the host's key is not one the client accepts (`tls::AcceptedKeys`): rustls
+/// ends it with the `access_denied` alert, which QUIC carries as a transport error.
+pub(super) fn refused_key(error: &Error) -> bool {
+    let refused = quinn::TransportErrorCode::crypto(rustls::AlertDescription::AccessDenied.into());
+    matches!(error, Error::QuicConnection(quinn::ConnectionError::TransportError(error)) if error.code == refused)
 }
 
 pub(super) fn server_config(config: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig, Error> {
@@ -170,41 +148,37 @@ fn verified_key(connection: &quinn::Connection) -> Result<String, Error> {
     Ok(peer_key(certificates.as_deref().map(Vec::as_slice))?)
 }
 
-/// Takes QUIC clients in until the endpoint closes or the listener that `connections` feeds does, each made ready by
-/// `prepare` before it is handed on.
-pub(super) async fn serve<F>(endpoint: quinn::Endpoint, connections: mpsc::Sender<Connection>, prepare: F)
-where
-    F: Fn(&mut Connection) + Send + Sync + 'static,
-{
-    let prepare = Arc::new(prepare);
+/// Takes QUIC clients in until the endpoint closes or the listener that `connections` feeds does. A client whose
+/// handshake came by one of `port`'s other ways is marked by that way before it is handed on.
+pub(super) async fn serve(endpoint: quinn::Endpoint, connections: mpsc::Sender<Connection>, port: Arc<Port>) {
     loop {
         let incoming = tokio::select! {
             incoming = endpoint.accept() => incoming,
             () = connections.closed() => None,
         };
         let Some(incoming) = incoming else { return };
-        let (endpoint, prepare) = (endpoint.clone(), Arc::clone(&prepare));
+        let way = port.way(incoming.remote_address());
         let handshake = async move {
-            let mut connection = accept(incoming, endpoint).await?;
-            prepare(&mut connection);
+            let mut connection = accept(incoming).await?;
+            if let Some(way) = way {
+                way.accepted(&mut connection);
+            }
             Ok(connection)
         };
         tokio::spawn(take_in(handshake, connections.clone()));
     }
 }
 
-pub(super) async fn accept(incoming: quinn::Incoming, endpoint: quinn::Endpoint) -> Result<Connection, Error> {
+async fn accept(incoming: quinn::Incoming) -> Result<Connection, Error> {
     let connection = incoming.await?;
     let key = verified_key(&connection)?;
     let (mut send, mut recv) = connection.accept_bi().await?;
     host_preamble(&mut recv, &mut send).await?;
-    Ok(start(connection, endpoint, false, send, recv, key, Peer::Client))
+    Ok(start(connection, send, recv, key, Peer::Client))
 }
 
 fn start(
     connection: quinn::Connection,
-    endpoint: quinn::Endpoint,
-    owns_endpoint: bool,
     control: SendStream,
     recv: RecvStream,
     key: String,
@@ -232,7 +206,7 @@ fn start(
         tokio::spawn(read_datagrams(connection.clone(), frames.clone(), link.clone())),
         tokio::spawn(read_videos(connection.clone(), frames, link)),
     ];
-    let tasks = Tasks { handles, quic: Some((connection, endpoint, owns_endpoint)) };
+    let tasks = Tasks { handles, quic: Some(connection) };
     super::connection(Carrier::Quic, key, address, sender, frames_receiver, tasks)
 }
 

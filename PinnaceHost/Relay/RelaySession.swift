@@ -68,7 +68,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private let onControl: @MainActor @Sendable (ControlRequest, Reply) async -> Void
   /// Called once the phone is let in, when it stops counting toward `Relay.maxUnadmitted`.
   private let onAdmitted: @Sendable () -> Void
-  private let onFinished: @Sendable (Bool) -> Void
+  /// Called once the session is over, with whether it was let in or began, and whether the phone left on purpose.
+  private let onFinished: @Sendable (Bool, Bool) -> Void
   /// Input is handed on by a single task, in the order it came, so a press never overtakes the move before it, nor an
   /// edit the one before it; a slow request like the launcher's never holds it up.
   private let input: AsyncStream<RelayInput>.Continuation
@@ -79,6 +80,8 @@ nonisolated final class RelaySession: @unchecked Sendable {
   private var peerKey: String?
   private var pairingTask: Task<Void, Never>?
   private var sessionStarted = false
+  /// Set when the phone sends `leave`: its end gives the Mac back at once, rather than holding it for the phone.
+  private var leftDeliberately = false
   /// Set once `sessionReady` is sent: the client reads the handshake strictly in order, so nothing else may come first.
   private var sessionReady = false
   /// When a refusal that closes the connection was queued: what the phone sends after it is ignored, and the
@@ -108,7 +111,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
     onInput: @escaping @MainActor @Sendable (RelayInput) async -> Void,
     onControl: @escaping @MainActor @Sendable (ControlRequest, Reply) async -> Void,
     onAdmitted: @escaping @Sendable () -> Void,
-    onFinished: @escaping @Sendable (Bool) -> Void
+    onFinished: @escaping @Sendable (Bool, Bool) -> Void
   ) {
     self.id = id
     queue = DispatchQueue(label: "PinnaceHost.relay.\(id.uuidString.prefix(8))", qos: .userInteractive)
@@ -346,6 +349,9 @@ nonisolated final class RelaySession: @unchecked Sendable {
       input.yield(.text(text))
     case .captureFailed(let reason):
       log.notice("Client \(self.id.uuidString, privacy: .public) can't send its camera: \(String(describing: reason), privacy: .public)")
+    case .leave:
+      leftDeliberately = true
+      stop()
     default:
       let reply = Reply(
         control: { [weak self] in self?.sendAdmitted($0) },
@@ -446,7 +452,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
         case .closed:
           sendControl(.authenticationFailed(reason: .pairingClosed), closesAfter: true)
         case .exhausted:
-          sendControl(.authenticationFailed(reason: .tooManyAttempts), closesAfter: true)
+          sendControl(.authenticationFailed(reason: .codesUsedUp), closesAfter: true)
         }
       }
     }
@@ -508,7 +514,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
       let exhausted = await trust.codeAttemptFailed(connection: id)
       self?.queue.async { [weak self] in
         guard let self, !stopped, case .checking = admission else { return }
-        if exhausted { return sendControl(.authenticationFailed(reason: .tooManyAttempts), closesAfter: true) }
+        if exhausted { return sendControl(.authenticationFailed(reason: .codesUsedUp), closesAfter: true) }
         admission = .awaitingCode
         sendControl(.codeRejected(reason: .wrong))
       }
@@ -521,10 +527,9 @@ nonisolated final class RelaySession: @unchecked Sendable {
     let sameTailnet = connection.isSameTailnetUser()
     admission = .finishing
     log.info("Client \(self.id.uuidString, privacy: .public) gave the password as \(client.name, privacy: .public) from \(self.source, privacy: .public)")
-    pairingTask = Task { [weak self, trust, source, capabilities] in
+    pairingTask = Task { [weak self, trust, capabilities] in
       let failure = await trust.admit(
-        key: key, source: source, client: client, password: password, paired: paired,
-        sameTailnetAccount: sameTailnet
+        key: key, client: client, password: password, paired: paired, sameTailnetAccount: sameTailnet
       )
       let told = await capabilities(key)
       self?.queue.async { [weak self] in
@@ -545,13 +550,14 @@ nonisolated final class RelaySession: @unchecked Sendable {
     }
   }
 
-  private func beginSession(_ options: SessionOptions, role: SessionRole) {
+  private func beginSession(_ requested: SessionOptions, role: SessionRole) {
     guard let key = peerKey else { return }
     sessionStarted = true
     // What the decoders here play: HEVC video and AAC-ELD sound, the only codecs this Mac encodes.
-    guard options.videoCodecs.contains(.hevc), options.audioCodecs.contains(.aacEld) else {
+    guard requested.videoCodecs.contains(.hevc), requested.audioCodecs.contains(.aacEld) else {
       return sendControl(.sessionFailed(failure: .unsupportedCodecs), closesAfter: true)
     }
+    let options = requested.sentByThisMac
     log.info("beginSession(\(self.id.uuidString, privacy: .public)) \(options.display.width)x\(options.display.height) max \(options.maxBitrate) bps, \(options.maxFps ?? 60) fps, 4:4:4 \(options.fullChroma), HDR \(options.hdr), fits content \(options.fitsContent), audio \(options.audio), \(String(describing: role), privacy: .public)")
     Task { [weak self, onBeginSession] in
       do {
@@ -601,6 +607,7 @@ nonisolated final class RelaySession: @unchecked Sendable {
         enqueue(Frame(channel: .video, payload: data), kind: .video)
       },
       onQuality: { [weak self] in self?.sendControl(.quality($0)) },
+      onFailure: { [weak self] failure in self?.sendControl(.sessionFailed(failure: failure), closesAfter: true) },
       // The core takes a picture on at once and writes it in the background, so most of the backlog is its own.
       backlog: { [weak self] in self.map { $0.pendingVideoBytes + Int($0.connection.videoBacklog()) } ?? 0 }
     )
@@ -696,6 +703,21 @@ nonisolated final class RelaySession: @unchecked Sendable {
     CameraFeed.shared.leave(id)
     connection.close()
     let wasAdmitted = if case .admitted = admission { true } else { false }
-    onFinished(sessionStarted || wasAdmitted)
+    onFinished(sessionStarted || wasAdmitted, leftDeliberately)
+  }
+}
+
+private extension SessionOptions {
+  /// What this Mac sends for a request. Intel Macs send SDR 4:2:0 only: VideoToolbox offers no 4:4:4 HEVC there, and
+  /// their 10-bit encoders aren't probed. The display is made SDR too, so the picture and the screen agree.
+  nonisolated var sentByThisMac: SessionOptions {
+    #if arch(x86_64)
+    var sent = self
+    sent.fullChroma = false
+    sent.hdr = false
+    return sent
+    #else
+    return self
+    #endif
   }
 }

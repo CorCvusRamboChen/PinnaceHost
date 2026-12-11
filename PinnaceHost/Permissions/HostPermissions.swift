@@ -8,7 +8,9 @@ import ServiceManagement
 
 /// The privacy permissions the host needs, as they stand now, and the ways to ask for them. Nothing asks at launch:
 /// the setup window asks for each when someone presses its button, as Ice does, and both it and the menu bar panel
-/// look again every second while they show, since macOS tells no app when the user changes them in System Settings.
+/// check the three privacy permissions once a second only while visible. Login-item status (`SMAppService`) is read on
+/// launch, when opening a panel that shows it, and when toggled—never in the 1 Hz loop, as `backgroundtaskmanagementd`
+/// re-reads the app bundle from disk when unregistered.
 @Observable
 final class HostPermissions {
   enum Status {
@@ -49,10 +51,13 @@ final class HostPermissions {
     accessibility = AXIsProcessTrusted() ? .granted : .missing
     screenRecording = Self.screenRecordingStatus()
     audioCapture = Self.audioCaptureStatus()
+  }
+
+  func refreshLoginItem() {
     launchesAtLogin = SMAppService.mainApp.status == .enabled
   }
 
-  /// Looks again every second until cancelled, as while a view that shows the permissions is on screen.
+  /// Checks privacy permissions once a second until cancelled, for windows whose lifecycle tears down `.task` on close.
   func watch() async {
     while !Task.isCancelled {
       refresh()
@@ -79,7 +84,7 @@ final class HostPermissions {
   /// No public call asks for or reads this permission; TCC's own, as AudioCap uses them, do. Without them, System
   /// Settings is opened at the pane that lists it, under System Audio Recording Only.
   func requestAudioCapture() {
-    guard asked.insert("audioCapture").inserted, let request = Self.tcc("TCCAccessRequest", as: TCCRequest.self) else {
+    guard asked.insert("audioCapture").inserted, let request = Self.tccRequest else {
       return settingsGuide.authorize(pane: .screenRecording, suggestedAppURLs: [Bundle.main.bundleURL])
     }
     request(Self.audioCaptureService, nil) { _ in }
@@ -87,7 +92,7 @@ final class HostPermissions {
 
   func setLaunchesAtLogin(_ on: Bool) {
     try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
-    launchesAtLogin = SMAppService.mainApp.status == .enabled
+    refreshLoginItem()
   }
 
   /// Quits and opens the app again, for a permission macOS gives only to a new process.
@@ -110,10 +115,12 @@ final class HostPermissions {
   private typealias TCCPreflight = @convention(c) (CFString, CFDictionary?) -> Int
   private typealias TCCRequest = @convention(c) (CFString, CFDictionary?, @escaping @convention(block) (Bool) -> Void) -> Void
   private static let audioCaptureService = "kTCCServiceAudioCapture" as CFString
+  private static let tccPreflight = tcc("TCCAccessPreflight", as: TCCPreflight.self)
+  private static let tccRequest = tcc("TCCAccessRequest", as: TCCRequest.self)
 
   /// 0 is granted, 1 denied, 2 not asked yet.
   private static func audioCaptureStatus() -> Status {
-    tcc("TCCAccessPreflight", as: TCCPreflight.self)?(audioCaptureService, nil) == 0 ? .granted : .missing
+    tccPreflight?(audioCaptureService, nil) == 0 ? .granted : .missing
   }
 
   /// A function of the private TCC framework, loaded by name so a macOS without it leaves the audio row to System

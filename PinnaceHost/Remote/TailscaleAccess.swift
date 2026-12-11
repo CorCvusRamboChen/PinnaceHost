@@ -24,15 +24,12 @@ final class TailscaleAccess {
   enum Issue: Equatable {
     /// Tailscale's own reason, worded by `TailnetProblem.message`.
     case problem(TailnetProblem)
-    /// The control server didn't answer.
-    case unreachable
     /// Anything else, with its English detail.
     case other(detail: String)
 
     init(_ error: any Error) {
       self = switch error as? PinnaceError {
       case .Tailnet(let problem): .problem(problem)
-      case .Unreachable: .unreachable
       case .Protocol(let detail), .Dead(let detail), .Network(let detail), .Identity(let detail): .other(detail: detail)
       case .Closed: .other(detail: "closed")
       case nil: .other(detail: error.localizedDescription)
@@ -42,7 +39,6 @@ final class TailscaleAccess {
     var message: LocalizedStringResource {
       switch self {
       case .problem(let problem): problem.message
-      case .unreachable: .Remote.tailscaleUnreachable
       case .other(let detail): .Remote.tailscaleFailed(detail: detail)
       }
     }

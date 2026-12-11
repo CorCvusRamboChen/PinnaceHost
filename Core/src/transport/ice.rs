@@ -1,27 +1,20 @@
-//! Section 11: the path ICE finds, and QUIC over it. webrtc-ice gathers candidates and checks pairs; the selected pair
-//! becomes a socket that quinn runs on, with the same TLS, ALPN and preambles as on a listening port, kept open across
-//! sessions while ICE consent holds and a connection used it in the last `PATH_IDLE`, so checks and reconnects reuse
-//! the punched tunnel.
+//! Section 11: the pair ICE finds, as one more way between a client and a host. webrtc-ice gathers candidates and
+//! checks pairs; the selected pair joins the client's `Paths` and the host's `Port`, so the QUIC connections that run
+//! between them take it when it is the best way there is, and leave it for a better one.
 
-use std::collections::{HashMap, HashSet};
-use std::fmt::{self, Debug, Formatter};
-use std::io::{self, IoSliceMut};
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
-use std::task::{Context, Poll};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use quinn::udp::{RecvMeta, Transmit};
-use quinn::{AsyncUdpSocket, EndpointConfig, UdpPoller};
 use stun::agent::TransactionId;
 use stun::message::{BINDING_REQUEST, Getter, Message, is_message};
 use stun::xoraddr::XorMappedAddress;
 use tokio::net::UdpSocket;
-use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::sync::{Notify, mpsc};
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use webrtc_ice::agent::Agent;
 use webrtc_ice::agent::agent_config::AgentConfig;
@@ -35,8 +28,7 @@ use webrtc_ice::state::ConnectionState;
 use webrtc_ice::url::Url;
 use webrtc_util::Conn;
 
-use super::quic;
-use super::{Connection, Error, Inbound, InboundQueue, PathKind, QUEUE, Writable};
+use super::{Connection, Error, Inbound, PathKind, Paths, Port, Reply, Sink, Way};
 
 /// How long the client checks pairs once it has the answer, when both ends have relay candidates.
 const ICE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -45,21 +37,15 @@ const PUNCH_TIMEOUT: Duration = Duration::from_secs(12);
 /// The host starts checking when it sends its answer, the client only once the answer reached it through a mailbox,
 /// so the host waits this much longer than the client would before it gives up on the attempt.
 const ANSWER_SLACK: Duration = Duration::from_secs(5);
-/// An ICE path that has carried no QUIC connection for this long is closed on that end: its consent checks would
-/// otherwise go out every 2 s for as long as the app runs, which keeps a phone's cellular radio from ever idling. A
-/// status check or a session within this time reuses the path, and resets it.
-const PATH_IDLE: Duration = Duration::from_secs(120);
-const PATH_IDLE_CHECK: Duration = Duration::from_secs(15);
 const GATHER_TIMEOUT: Duration = Duration::from_millis(1500);
-const CACHED_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Binding requests to a STUN server that hasn't answered go out again at these offsets from the first.
 const STUN_RESENDS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(250), Duration::from_millis(600)];
 /// Two answers classify the NAT at once; with one answer, wait at most `STUN_SETTLE` for a second.
 const STUN_SETTLE: Duration = Duration::from_millis(400);
 const STUN_DEADLINE: Duration = Duration::from_millis(1200);
 /// The sockets sprayed toward a peer's server-reflexive candidate: one file descriptor each. Against M = 96 mapped
-/// ports among N = 64512, a round of K = 448 random probes hits with 1 - e^(-MK/N), about 49%; four rounds (before
-/// `RELAY_DELAY`) about 93%, and all seven rounds on STUN-only channels over 99%.
+/// ports among N = 64512, a round of K = 448 random probes hits with 1 - e^(-MK/N), about 49%; four rounds about
+/// 93%, and all seven rounds over 99%.
 const SPRAY_SOCKETS: usize = 96;
 /// Probes from a server-reflexive candidate: rounds of distinct random ports, `PROBE_BATCH` every `PROBE_INTERVAL`, so
 /// a round takes ~1.12 s (~400 pkt/s, all 7 rounds in ~7.8 s), paced below gateways' flood protection.
@@ -70,33 +56,10 @@ const PROBE_INTERVAL: Duration = Duration::from_millis(10);
 /// Every unprivileged port: a carrier NAT that allocates port blocks may map a subscriber anywhere. 4500 (IPsec NAT
 /// traversal) is left out.
 const PROBE_PORTS: std::ops::RangeInclusive<u16> = 1024..=65_535;
-/// While punching, the peer's relay candidates wait this long: selection is final, and webrtc-ice would nominate a
-/// relayed pair 2 s into the checks, before four rounds of probes (~93% hit rate) have run.
-const RELAY_DELAY: Duration = Duration::from_millis(4500);
 /// The RTP component: QUIC runs over the one component ICE checks here.
 const COMPONENT: u16 = 1;
 /// Larger than any datagram, so none is cut short on its way from the agent.
 const DATAGRAM: usize = 65_536;
-
-/// A path the client reached a host over, kept for the next connection to it (section 11, step 5).
-struct CachedPath {
-    path: OpenPath,
-    remote: SocketAddr,
-    kind: PathKind,
-}
-
-static CACHED_PATHS: LazyLock<Mutex<HashMap<String, CachedPath>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Opens a new QUIC session over the ICE tunnel cached for `host_key`, evicting it if it no longer answers.
-pub async fn connect_cached(host_key: &str, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
-    let (path, remote, kind) = {
-        let paths = CACHED_PATHS.lock().unwrap_or_else(PoisonError::into_inner);
-        let cached = paths.get(host_key).ok_or(Error::Closed)?;
-        (cached.path.clone(), cached.remote, cached.kind)
-    };
-    let handshake = tokio::time::timeout(CACHED_HANDSHAKE_TIMEOUT, quic::handshake_on(path.endpoint.clone(), remote, config));
-    path.connect(async { handshake.await.map_err(|_| Error::HandshakeTimeout(CACHED_HANDSHAKE_TIMEOUT))? }, kind).await
-}
 
 /// A STUN or TURN server from an `iceServers` list, one URL each. Empty `username` and `credential` mean none.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +78,7 @@ pub enum Mapping {
     Unknown,
 }
 
-/// One side's agent for one attempt: gather candidates, exchange them and the credentials, then `dial` or accept.
+/// One side's agent for one attempt: gather candidates, exchange them and the credentials, then `join` or answer.
 pub struct IceAgent {
     agent: Closing,
     gathered: mpsc::UnboundedReceiver<Option<String>>,
@@ -196,7 +159,8 @@ impl IceAgent {
 
     /// Adds the other side's candidates and mapping. Where one side's NAT is symmetric and the other's is not, they
     /// punch by birthday collision: the symmetric side sprays sockets toward the other's server-reflexive candidate,
-    /// and the other side probes random ports (see `spray` and `probe_peer`); the relay candidates wait meanwhile.
+    /// and the other side probes random ports (see `spray` and `probe_peer`). An attempt punches or relays, never
+    /// both: the pair an agent selects is final, and it would settle for a relayed one while the probes still run.
     pub async fn add_remote(&self, candidates: &[String], peer: Mapping) -> Result<(), Error> {
         let remotes = candidates
             .iter()
@@ -205,59 +169,93 @@ impl IceAgent {
                 Ok::<_, Error>(Arc::new(unmarshal_candidate(raw)?) as Arc<dyn Candidate + Send + Sync>)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if self.has_local_relay && remotes.iter().any(|remote| remote.candidate_type() == CandidateType::Relay) {
+        // An attempt relays or punches (see above), whatever the other side sent: an agent with relay candidates pairs
+        // with relay candidates alone, one without them with the rest alone.
+        let remotes: Vec<_> =
+            remotes.into_iter().filter(|remote| (remote.candidate_type() == CandidateType::Relay) == self.has_local_relay).collect();
+        if self.has_local_relay && !remotes.is_empty() {
             self.can_relay.store(true, Ordering::Relaxed);
         }
-        let punching = matches!(
-            (self.mapping, peer),
-            (Mapping::Dependent, Mapping::Independent) | (Mapping::Independent, Mapping::Dependent)
-        );
-        let (relays, direct): (Vec<_>, Vec<_>) =
-            remotes.into_iter().partition(|remote| punching && remote.candidate_type() == CandidateType::Relay);
-        direct.iter().try_for_each(|remote| self.agent.agent.add_remote_candidate(remote))?;
+        remotes.iter().try_for_each(|remote| self.agent.agent.add_remote_candidate(remote))?;
         match (self.mapping, peer) {
             (Mapping::Dependent, Mapping::Independent) => self.spray().await?,
-            (Mapping::Independent, Mapping::Dependent) => self.probe_peer(&direct),
+            (Mapping::Independent, Mapping::Dependent) => self.probe_peer(&remotes),
             (ours, theirs) => log::info!("NAT {ours:?} with {theirs:?}: no birthday punching"),
-        }
-        if !relays.is_empty() {
-            let agent = Arc::downgrade(&self.agent.agent);
-            tokio::spawn(async move {
-                tokio::time::sleep(RELAY_DELAY).await;
-                let Some(agent) = agent.upgrade().filter(|agent| agent.get_selected_candidate_pair().is_none()) else { return };
-                log::info!("no punched pair after {RELAY_DELAY:?}: adding the peer's {} relay candidates", relays.len());
-                relays.iter().for_each(|relay| {
-                    let _ = agent.add_remote_candidate(relay);
-                });
-            });
         }
         Ok(())
     }
 
-    /// How long checks may run before the attempt is given up: longer with relay pairs, whose TURN permissions and
-    /// delayed candidates (`RELAY_DELAY`) take a while.
+    /// How long checks may run before the attempt is given up: longer with relay pairs, whose TURN permissions take
+    /// a while.
     fn check_timeout(&self) -> Duration {
         if self.can_relay.load(Ordering::Relaxed) { ICE_TIMEOUT } else { PUNCH_TIMEOUT }
     }
 
-    /// The controlling side: checks until a pair is selected, then runs QUIC over it as the client and caches the tunnel.
-    pub async fn dial(self, remote_ufrag: String, remote_pwd: String, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
+    /// The controlling side: checks until a pair is selected, then adds it to `paths` as a way to the host, named
+    /// `label`. Whether the host answered over it: a pair that reaches no host, or another one, is taken out again.
+    pub async fn join(self, paths: &Paths, label: String, remote_ufrag: String, remote_pwd: String) -> Result<bool, Error> {
         let timeout = self.check_timeout();
         let (_cancel, cancel) = mpsc::channel(1);
-        let conn = tokio::time::timeout(timeout, self.agent.agent.dial(cancel, remote_ufrag, remote_pwd))
-            .await
-            .map_err(|_| Error::IceTimeout(timeout))??;
-        IcePath::new(self.agent, conn)?.connect(config).await
+        let conn: Arc<dyn Conn + Send + Sync> =
+            tokio::time::timeout(timeout, self.agent.agent.dial(cancel, remote_ufrag, remote_pwd))
+                .await
+                .map_err(|_| Error::IceTimeout(timeout))??;
+        let selected = Selected::new(&self.agent.agent, &conn)?;
+        let way = Arc::new(PairWay {
+            kind: selected.kind,
+            remote: selected.remote.ip(),
+            outbound: outbound(Arc::clone(&conn)),
+            conn,
+            agent: self.agent,
+        });
+        let id = paths.add(format!("ice {}", selected.pair), label, way, false);
+        Ok(paths.probed(id).await)
     }
 
-    /// The controlled side: waits for the pair the controlling side selects.
-    pub(super) async fn accept(self, remote_ufrag: String, remote_pwd: String) -> Result<IcePath, Error> {
+    /// The controlled side: waits for the pair the controlling side selects, then answers the client's datagrams over
+    /// it through `port`, until ICE fails or closes, or the listener that `listening` feeds does. A client lets go of
+    /// a pair it has no use for, and ICE on this side then fails. Gives the selected pair.
+    pub(super) async fn answer(
+        self,
+        remote_ufrag: String,
+        remote_pwd: String,
+        port: Arc<Port>,
+        listening: mpsc::Sender<Connection>,
+    ) -> Result<String, Error> {
         let timeout = self.check_timeout() + ANSWER_SLACK;
         let (_cancel, cancel) = mpsc::channel(1);
-        let conn = tokio::time::timeout(timeout, self.agent.agent.accept(cancel, remote_ufrag, remote_pwd))
-            .await
-            .map_err(|_| Error::IceTimeout(timeout))??;
-        IcePath::new(self.agent, conn)
+        let conn: Arc<dyn Conn + Send + Sync> =
+            tokio::time::timeout(timeout, self.agent.agent.accept(cancel, remote_ufrag, remote_pwd))
+                .await
+                .map_err(|_| Error::IceTimeout(timeout))??;
+        let selected = Selected::new(&self.agent.agent, &conn)?;
+        let ended = Arc::new(Notify::new());
+        let on_state = Arc::clone(&ended);
+        self.agent.agent.on_connection_state_change(Box::new(move |state| {
+            if matches!(state, ConnectionState::Failed | ConnectionState::Closed) {
+                on_state.notify_one();
+            }
+            Box::pin(std::future::ready(()))
+        }));
+        let way: Arc<dyn Reply> = Arc::new(PairReply { kind: selected.kind, outbound: outbound(Arc::clone(&conn)) });
+        let (agent, remote) = (self.agent, selected.remote);
+        tokio::spawn(async move {
+            let mut buffer = vec![0; DATAGRAM];
+            loop {
+                let length = tokio::select! {
+                    received = conn.recv(&mut buffer) => match received {
+                        Ok(length) => length,
+                        Err(_) => break,
+                    },
+                    () = ended.notified() => break,
+                    () = listening.closed() => break,
+                };
+                port.deliver(&way, Inbound { payload: Bytes::copy_from_slice(&buffer[..length]), from: remote, to: None }).await;
+            }
+            port.close(remote);
+            drop(agent);
+        });
+        Ok(selected.pair)
     }
 
     /// Opens a socket per port the symmetric NAT may map: each is a local peer-reflexive candidate, whose checks toward
@@ -460,6 +458,12 @@ fn probe_targets(ip: IpAddr) -> Vec<SocketAddr> {
 }
 
 /// Raises the soft open-file limit to the hard one, up to 4096: a spray is a socket per port. Apple's start at 256.
+/// Windows has no such limit on sockets, so there is nothing to raise.
+#[cfg(windows)]
+fn raise_open_files() {}
+
+/// Raises the soft open-file limit to the hard one, up to 4096: a spray is a socket per port. Apple's start at 256.
+#[cfg(unix)]
 fn raise_open_files() {
     use nix::sys::resource::{Resource, getrlimit, setrlimit};
     let Ok((soft, hard)) = getrlimit(Resource::RLIMIT_NOFILE) else { return };
@@ -470,7 +474,7 @@ fn raise_open_files() {
 }
 
 /// Closes the agent on the runtime it was created on when its owner lets go, even if dropped from an app thread
-/// (such as UniFFI freeing a cancelled `dial` future on Swift's executor).
+/// (such as UniFFI freeing a cancelled `join` future on Swift's executor).
 struct Closing {
     agent: Arc<Agent>,
     runtime: tokio::runtime::Handle,
@@ -491,216 +495,107 @@ impl Drop for Closing {
     }
 }
 
-/// A selected pair as a socket for quinn. Two pumps move datagrams between it and the agent's connection.
-pub(super) struct IcePath {
-    agent: Closing,
+/// The pair an agent selected: what it runs over, and where its datagrams come from.
+struct Selected {
     kind: PathKind,
-    /// The selected pair as `type address:port to type address:port`, for logs.
-    pair: String,
-    local: SocketAddr,
     remote: SocketAddr,
-    outbound: mpsc::UnboundedSender<Bytes>,
-    inbound: InboundQueue,
+    /// `type address:port to type address:port`, for logs.
+    pair: String,
 }
 
-impl IcePath {
-    fn new(agent: Closing, conn: Arc<dyn Conn + Send + Sync>) -> Result<Self, Error> {
-        let local = conn.local_addr()?;
+impl Selected {
+    fn new(agent: &Agent, conn: &Arc<dyn Conn + Send + Sync>) -> Result<Self, Error> {
         let remote = conn.remote_addr().ok_or(Error::Closed)?;
         // The agent stores the pair before `dial` or `accept` returns, and the controlling side nominates only once.
-        let selected = agent.agent.get_selected_candidate_pair();
-        let kind = selected.as_ref().map_or(PathKind::Unknown, |pair| {
-            path_kind(pair.local.candidate_type(), pair.remote.candidate_type())
-        });
-        let pair = selected.map_or_else(
-            || "no selected pair".to_owned(),
-            |pair| {
-                format!(
-                    "{} {}:{} to {} {}:{}",
-                    pair.local.candidate_type(),
-                    pair.local.address(),
-                    pair.local.port(),
-                    pair.remote.candidate_type(),
-                    pair.remote.address(),
-                    pair.remote.port()
-                )
-            },
+        let pair = agent.get_selected_candidate_pair().ok_or(Error::Closed)?;
+        let kind = path_kind(pair.local.candidate_type(), pair.remote.candidate_type());
+        let pair = format!(
+            "{} {}:{} to {} {}:{}",
+            pair.local.candidate_type(),
+            pair.local.address(),
+            pair.local.port(),
+            pair.remote.candidate_type(),
+            pair.remote.address(),
+            pair.remote.port()
         );
         log::info!("selected ICE pair: {pair}");
-        let (outbound, mut sending) = mpsc::unbounded_channel::<Bytes>();
-        let (inbound_sender, inbound) = mpsc::channel(QUEUE);
-        let receiving = Arc::clone(&conn);
-        tokio::spawn(async move {
-            let mut buffer = vec![0; DATAGRAM];
-            while let Ok(length) = receiving.recv(&mut buffer).await {
-                let datagram = Inbound { payload: Bytes::copy_from_slice(&buffer[..length]), from: remote, to: None };
-                if inbound_sender.send(datagram).await.is_err() {
-                    break;
-                }
-            }
-        });
-        tokio::spawn(async move {
-            while let Some(packet) = sending.recv().await {
-                let _ = conn.send(&packet).await;
-            }
-        });
-        Ok(IcePath { agent, kind, pair, local, remote, outbound, inbound: InboundQueue::new(inbound) })
-    }
-
-    pub(super) fn pair(&self) -> &str {
-        &self.pair
-    }
-
-    async fn connect(self, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
-        let (remote, kind) = (self.remote, self.kind);
-        let path = OpenPath::new(self, None)?;
-        let connection = path.connect(quic::handshake_on(path.endpoint.clone(), remote, config), kind).await?;
-        let replaced = CACHED_PATHS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(connection.peer_key().to_owned(), CachedPath { path, remote, kind });
-        if let Some(previous) = replaced {
-            previous.path.close(b"replaced");
-        }
-        Ok(connection)
-    }
-
-    /// The host's side: accepts the client's first connection, then every later one over the same path until it closes
-    /// (ICE failing, `PATH_IDLE`, or the listener that `handoff` feeds closing).
-    pub(super) async fn answer(self, server: quinn::ServerConfig, handoff: mpsc::Sender<Connection>) -> Result<(), Error> {
-        let kind = self.kind;
-        let path = OpenPath::new(self, Some(server))?;
-        let ep = path.endpoint.clone();
-        let first = tokio::time::timeout(super::HANDSHAKE_TIMEOUT, async {
-            let incoming = ep.accept().await.ok_or(Error::Closed)?;
-            let conn = quic::accept(incoming, ep.clone()).await?;
-            conn.set_path_kind(kind);
-            Ok::<_, Error>(conn)
-        })
-        .await
-        .map_err(|_| Error::HandshakeTimeout(super::HANDSHAKE_TIMEOUT))
-        .flatten();
-        let first = match first {
-            Ok(first) => first,
-            Err(error) => {
-                path.close(b"handshake failed");
-                return Err(error);
-            }
-        };
-        if handoff.send(first).await.is_err() {
-            path.close(b"closed");
-            return Err(Error::Closed);
-        }
-        tokio::spawn(async move {
-            // Returns once the path closes, as its endpoint then takes no more, or the listener does.
-            quic::serve(ep, handoff, move |conn| conn.set_path_kind(kind)).await;
-            path.close(b"closed");
-        });
-        Ok(())
+        Ok(Selected { kind, remote, pair })
     }
 }
 
-/// An ICE path's QUIC endpoint and the agent under it, closed together and once, by whichever comes first: ICE
-/// failing or closing, no QUIC connection over it for `PATH_IDLE`, a failed handshake, eviction from the cache, or
-/// the host's listener closing. Clones share one path.
-#[derive(Clone)]
-struct OpenPath {
-    endpoint: quinn::Endpoint,
-    agent: Weak<Agent>,
-    closed: Arc<watch::Sender<bool>>,
+/// Queues datagrams for a selected pair, whose send waits: a task hands them over, until the queue is let go of.
+fn outbound(conn: Arc<dyn Conn + Send + Sync>) -> mpsc::UnboundedSender<Bytes> {
+    let (queue, mut queued) = mpsc::unbounded_channel::<Bytes>();
+    tokio::spawn(async move {
+        while let Some(datagram) = queued.recv().await {
+            let _ = conn.send(&datagram).await;
+        }
+    });
+    queue
 }
 
-impl OpenPath {
-    /// Runs QUIC over `path`, as the host with `server`, as the client without, and watches the path until it closes.
-    fn new(path: IcePath, server: Option<quinn::ServerConfig>) -> Result<Self, Error> {
-        let runtime = quinn::default_runtime().ok_or_else(|| Error::QuicConfig("no async runtime".into()))?;
-        let agent = Arc::downgrade(&path.agent.agent);
-        let path = Arc::new(path);
-        let endpoint = quinn::Endpoint::new_with_abstract_socket(EndpointConfig::default(), server, path.clone(), runtime)?;
-        let open = OpenPath { endpoint, agent, closed: Arc::new(watch::Sender::new(false)) };
-        // The agent keeps its handler, and the handler this path: taken on the first call, so the agent, which the
-        // endpoint's socket holds, isn't kept alive by its own handler once it closes.
-        let on_state = Mutex::new(Some(open.clone()));
-        path.agent.agent.on_connection_state_change(Box::new(move |state| {
-            if matches!(state, ConnectionState::Failed | ConnectionState::Closed)
-                && let Some(open) = on_state.lock().unwrap_or_else(PoisonError::into_inner).take()
-            {
-                open.close(b"ice closed");
+/// A selected pair as a client's way to the host. The agent closes with it.
+struct PairWay {
+    kind: PathKind,
+    remote: IpAddr,
+    outbound: mpsc::UnboundedSender<Bytes>,
+    conn: Arc<dyn Conn + Send + Sync>,
+    agent: Closing,
+}
+
+impl Way for PairWay {
+    /// The way goes when ICE fails or closes.
+    fn receive(self: Arc<Self>, sink: Sink) -> Option<JoinHandle<()>> {
+        let failed = sink.clone();
+        self.agent.agent.on_connection_state_change(Box::new(move |state| {
+            if matches!(state, ConnectionState::Failed | ConnectionState::Closed) {
+                failed.remove();
             }
             Box::pin(std::future::ready(()))
         }));
-        tokio::spawn(open.clone().close_when_idle());
-        Ok(open)
-    }
-
-    /// The client's connection over the path once `handshake` finishes, as `kind`. The path closes unless it does:
-    /// when the handshake fails, and when this future is dropped part-way, as a cancelled dial's is, since the path's
-    /// own watchers would otherwise keep its consent checks going until `PATH_IDLE`.
-    async fn connect(
-        &self,
-        handshake: impl Future<Output = Result<quic::Handshake, Error>>,
-        kind: PathKind,
-    ) -> Result<Connection, Error> {
-        struct Unfinished<'a>(&'a OpenPath);
-        impl Drop for Unfinished<'_> {
-            fn drop(&mut self) {
-                self.0.close(b"handshake failed");
+        let conn = Arc::clone(&self.conn);
+        Some(tokio::spawn(async move {
+            let mut buffer = vec![0; DATAGRAM];
+            while let Ok(length) = conn.recv(&mut buffer).await {
+                if !sink.deliver(Bytes::copy_from_slice(&buffer[..length])).await {
+                    return;
+                }
             }
-        }
-        let unfinished = Unfinished(self);
-        let connection = handshake.await?.finish().await?;
-        std::mem::forget(unfinished);
-        connection.set_path_kind(kind);
-        Ok(connection)
+            sink.remove();
+        }))
     }
 
-    fn close(&self, reason: &'static [u8]) {
-        // Before the check below: a path that closed just before `IcePath::connect` cached it leaves the cache here.
-        CACHED_PATHS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, cached| !Weak::ptr_eq(&cached.path.agent, &self.agent));
-        if self.closed.send_replace(true) {
-            return;
-        }
-        self.endpoint.close(quinn::VarInt::from_u32(0), reason);
-        if let Some(agent) = self.agent.upgrade() {
-            tokio::spawn(async move {
-                let _ = agent.close().await;
-            });
-        }
+    fn send(&self, datagram: &[u8]) {
+        let _ = self.outbound.send(Bytes::copy_from_slice(datagram));
     }
 
-    async fn closed(&self) {
-        let mut closed = self.closed.subscribe();
-        let _ = closed.wait_for(|closed| *closed).await;
+    fn kind(&self) -> PathKind {
+        self.kind
     }
 
-    /// Closes the path once no QUIC connection has run over it for `PATH_IDLE`. Handshakes are counted as well as
-    /// open connections, since a status check opens and closes one between two looks.
-    async fn close_when_idle(self) {
-        let handshakes = |endpoint: &quinn::Endpoint| {
-            let stats = endpoint.stats();
-            stats.accepted_handshakes + stats.outgoing_handshakes
-        };
-        let mut seen = handshakes(&self.endpoint);
-        let mut idle_since = Instant::now();
-        let mut ticks = tokio::time::interval(PATH_IDLE_CHECK);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                _ = ticks.tick() => {}
-                () = self.closed() => return,
-            }
-            let now_seen = handshakes(&self.endpoint);
-            if self.endpoint.open_connections() > 0 || now_seen != seen {
-                seen = now_seen;
-                idle_since = Instant::now();
-            } else if idle_since.elapsed() >= PATH_IDLE {
-                log::info!("closing an ICE path idle for {PATH_IDLE:?}");
-                return self.close(b"idle");
-            }
-        }
+    fn remote(&self) -> IpAddr {
+        self.remote
+    }
+
+    /// The agent's consent checks go out every 2 s for as long as the pair is open.
+    fn upkeep(&self) -> bool {
+        true
+    }
+}
+
+/// A selected pair as a host's way back to the client.
+struct PairReply {
+    kind: PathKind,
+    outbound: mpsc::UnboundedSender<Bytes>,
+}
+
+impl Reply for PairReply {
+    fn reply(&self, _: SocketAddr, datagram: &[u8]) {
+        let _ = self.outbound.send(Bytes::copy_from_slice(datagram));
+    }
+
+    fn accepted(&self, connection: &mut Connection) {
+        connection.set_path_kind(self.kind);
     }
 }
 
@@ -711,32 +606,6 @@ fn path_kind(local: CandidateType, remote: CandidateType) -> PathKind {
         (ServerReflexive | PeerReflexive, _) | (_, ServerReflexive | PeerReflexive) => PathKind::Punched,
         (Host, Host) => PathKind::Lan,
         _ => PathKind::Unknown,
-    }
-}
-
-impl Debug for IcePath {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IcePath").field("remote", &self.remote).finish_non_exhaustive()
-    }
-}
-
-impl AsyncUdpSocket for IcePath {
-    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        Box::pin(Writable)
-    }
-
-    fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
-        self.outbound
-            .send(Bytes::copy_from_slice(transmit.contents))
-            .map_err(|_| io::ErrorKind::BrokenPipe.into())
-    }
-
-    fn poll_recv(&self, cx: &mut Context, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> Poll<io::Result<usize>> {
-        self.inbound.poll_recv(cx, bufs, meta)
-    }
-
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        Ok(self.local)
     }
 }
 
@@ -775,10 +644,10 @@ mod tests {
         let (closed_tx, mut closed_rx) = tokio::sync::oneshot::channel();
         let ice_agent = runtime.block_on(async {
             let gathered = IceAgent::gather(&[], true).await.unwrap();
-            let tx = Mutex::new(Some(closed_tx));
+            let tx = std::sync::Mutex::new(Some(closed_tx));
             gathered.agent.agent.on_connection_state_change(Box::new(move |state| {
                 if state == ConnectionState::Closed
-                    && let Some(tx) = tx.lock().unwrap_or_else(PoisonError::into_inner).take()
+                    && let Some(tx) = tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
                 {
                     let _ = tx.send(());
                 }
@@ -802,34 +671,38 @@ mod tests {
         });
     }
 
+    /// The agent's state callback reaches the way's paths, which hold the way, which holds the agent: a pair that ends
+    /// must still let its agent go.
     #[tokio::test]
-    async fn closing_a_path_breaks_state_callback_cycle_and_releases_agent() {
+    async fn an_ended_pair_leaves_its_paths_and_releases_its_agent() {
         use webrtc_util::vnet::net::{Net, NetConfig};
-        let net = Net::new(Some(NetConfig {
-            static_ips: vec!["127.0.0.1".to_owned()],
-            ..Default::default()
-        }));
+        let net = Net::new(Some(NetConfig { static_ips: vec!["127.0.0.1".to_owned()], ..Default::default() }));
         let conn = net.bind("127.0.0.1:50000".parse().unwrap()).await.unwrap();
         conn.connect("127.0.0.1:50001".parse().unwrap()).await.unwrap();
+        let (host, client) = (crate::identity::Identity::generate().unwrap(), crate::identity::Identity::generate().unwrap());
+        let paths = Paths::new(
+            crate::tls::client_config(&client, crate::tls::AcceptedKeys::only([host.key()])).unwrap(),
+        )
+        .unwrap();
 
         let gathered = IceAgent::gather(&[], true).await.unwrap();
-        let path = IcePath::new(gathered.agent, conn).unwrap();
-        let open = OpenPath::new(path, None).unwrap();
-        let weak_agent = open.agent.clone();
-        assert!(weak_agent.upgrade().is_some());
+        let agent = Arc::downgrade(&gathered.agent.agent);
+        let way = PairWay {
+            kind: PathKind::Lan,
+            remote: "127.0.0.1".parse().unwrap(),
+            outbound: outbound(Arc::clone(&conn)),
+            conn,
+            agent: gathered.agent,
+        };
+        paths.add("ice".into(), "ice".into(), Arc::new(way), false);
 
-        open.close(b"evicted");
-        drop(open);
-
+        let _ = agent.upgrade().unwrap().close().await;
         for _ in 0..100 {
-            if weak_agent.upgrade().is_none() {
+            if agent.upgrade().is_none() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(
-            weak_agent.upgrade().is_none(),
-            "IcePath/Endpoint/on_connection_state_change retained Arc<Agent> after close"
-        );
+        assert!(agent.upgrade().is_none(), "the ended pair kept its agent");
     }
 }

@@ -25,7 +25,7 @@ final class HostModel {
   /// Displays ColorSync keeps that aren't connected, once there are enough to make apps hang coming forward; else 0.
   private(set) var disconnectedDisplays = 0
   private let launcher = AppLauncher()
-  private let surfaces = SurfaceHub()
+  private let agents = AgentHub()
   private let privacyScreen = PrivacyScreen()
   private let pointer = StagePointer()
   private var keys = KeyInjector()
@@ -34,13 +34,16 @@ final class HostModel {
   private var stage: VirtualDisplay?
   /// The windows shown on the stage.
   @ObservationIgnored private var windows: StageWindows!
-  /// The frontmost app's menu bar, Touch Bar and text input, for the phones.
-  @ObservationIgnored private var frontApp: FrontAppFeed!
+  /// The frontmost app's menu bar, Touch Bar and text input, for the phones; made while a display session runs.
+  @ObservationIgnored private var frontApp: FrontAppFeed?
+  /// Tells the operating phone of the Mac's authentication prompt, which it can answer in place of the Mac.
+  @ObservationIgnored private var authPrompt: AuthPromptFeed?
   /// Makes `stage` while sessions begin without one; they all wait for it.
   private var stageMaking: Task<Void, Never>?
   /// Sessions waiting for `stage`, which leave the set if their phone goes meanwhile.
   private var startingSessions: Set<UUID> = []
-  /// The sessions showing `stage`, with their device's key and name.
+  /// The sessions showing `stage`, with their device's key and name, empty when the Mac doesn't know it: the phones word
+  /// that themselves.
   private var viewers: [UUID: (key: String, name: String)] = [:]
   /// The one session operating the Mac. The others watch: their input, launches, presses and unlocking are ignored, as
   /// two phones operating at once would fight over the pointer, the keys held and the window shown.
@@ -55,6 +58,13 @@ final class HostModel {
   private var pointerHome: CGPoint?
   /// Whether the screen was locked when the first session began, so it is locked again when the last one ends.
   private var relocks = false
+  /// The phone whose dropped session keeps the Mac unlocked for it to come back to: its key, and the timer ending the hold.
+  /// Only while `relocks`, and no viewers; see `startHold`.
+  private var held: (key: String, timer: Task<Void, Never>)?
+  /// Whether a phone has the stage: a session runs, or a dropped one is held.
+  private var hasSessions: Bool { !viewers.isEmpty || held != nil }
+  /// Putting the stage away, which the next session waits for: it locks the Mac before the next one reads `relocks`.
+  private var teardown: Task<Void, Never>?
   /// Keeps the Mac's displays awake while any phone is connected, a sleeping Mac drawing nothing to capture, and until
   /// the spare display is gone, since WindowServer puts off taking a display away while they sleep: one let go then
   /// would stay until someone woke the Mac. The privacy screen keeps them black meanwhile.
@@ -62,7 +72,9 @@ final class HostModel {
   /// Keeps the Mac off its input methods while any phone is connected: the phone types with its own.
   @ObservationIgnored private var keyboardLayout: KeyboardLayoutHold?
   @ObservationIgnored private var dock: DockHold?
-  @ObservationIgnored private var focusWatcher: FocusWatcher?
+  /// Reports the frontmost app's changes while a display session runs. Made once, so its Accessibility tree writes stay in
+  /// order from one session to the next.
+  @ObservationIgnored private var focusWatcher: FocusWatcher!
   private var relayServer: RelayServer?
   @ObservationIgnored private var afarResponder: AfarResponder?
   /// Connecting from afar on the same iCloud account via CloudKit + silent APNs pushes; nil in builds without iCloud.
@@ -77,26 +89,22 @@ final class HostModel {
   init() {
     trust = DeviceIdentity.load(tag: (Bundle.main.bundleIdentifier ?? "PinnaceHost") + ".identity")
       .map(DeviceTrust.init(identity:))
+    focusWatcher = FocusWatcher { [weak self] in self?.handleFocus($0) }
     windows = StageWindows(
       stage: { [weak self] in self?.stage },
       tellController: { [weak self] in self?.tellController($0) },
       onDisplayChanged: { [weak self] in
         guard let self, let stage else { return }
         relayServer?.areaChanged(to: stage.areaSize)
-        frontApp.followFocus()
+        frontApp?.followFocus()
       },
-      onPlaced: { [weak self] in self?.frontApp.followFocus() }
+      onPlaced: { [weak self] in self?.frontApp?.followFocus() }
     )
-    frontApp = FrontAppFeed(
-      stageArea: { [weak self] in self?.stage?.area },
-      hasSessions: { [weak self] in self?.viewers.isEmpty == false },
-      // Every caller of these replies runs on the main actor, so the sends stay in the order they were made.
-      broadcast: Reply(
-        control: { [weak self] response in MainActor.assumeIsolated { self?.relayServer?.broadcast(response) } },
-        blob: { [weak self] blob in MainActor.assumeIsolated { self?.relayServer?.broadcast(blob) } }
-      ),
-      tellController: { [weak self] in self?.tellController($0) }
-    )
+    Task { [weak self] in
+      await self?.agents.setSender { [weak self] response in
+        Task { @MainActor [weak self] in self?.relayServer?.broadcastAdmitted(response) }
+      }
+    }
     // Accessibility and Screen Recording are asked for in the setup window, not here.
     Task.detached(priority: .utility) { TouchBarSymbols.prepare() }
     relayFailure = trust == nil ? .keyUnavailable : nil
@@ -113,13 +121,13 @@ final class HostModel {
         cloudKitChannel = CloudKitSignalChannel(
           containerIdentifier: container,
           deviceKey: trust.identity.key,
-          hasSessions: { [weak self] in (self?.activeSessionCount ?? 0) > 0 },
+          hasSessions: { [weak self] in self?.hasSessions ?? false },
           responder: responder
         )
       }
       remote = RemoteAccess(
         deviceKey: trust.identity.key,
-        hasSessions: { [weak self] in (self?.activeSessionCount ?? 0) > 0 },
+        hasSessions: { [weak self] in self?.hasSessions ?? false },
         responder: responder
       )
     }
@@ -140,6 +148,8 @@ final class HostModel {
     Task {
       for await _ in DistributedNotificationCenter.default().notifications(named: ScreenLock.didLock) {
         relayServer?.broadcast(.screenLocked(user: await LocalMac.user()))
+        // A lock that isn't ours, by the user or the screen saver, ends a hold; the Mac is locked already.
+        endHold(because: "screen locked")
       }
     }
     Task {
@@ -147,37 +157,19 @@ final class HostModel {
         relayServer?.broadcast(.screenUnlocked)
       }
     }
-    // A cold-launched app comes forward before its menus can be read, so its finished launch is read again.
-    [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didLaunchApplicationNotification].forEach { name in
-      Task {
-        for await _ in NSWorkspace.shared.notificationCenter.notifications(named: name) {
-          await frontApp.followFrontmostApp()
-        }
-      }
-    }
-    focusWatcher = FocusWatcher { [weak self] event in
-      guard let self else { return }
-      switch event {
-      case .window:
-        Task { await self.windows.focusChanged() }
-        frontApp.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
-      case .title:
-        frontApp.scheduleTouchBarSync(delay: .milliseconds(300), capturePreview: true)
-      case .focus:
-        frontApp.followFocus()
-        frontApp.scheduleTouchBarSync(delay: .milliseconds(90))
-      case .uiChanged:
-        windows.scheduleControlsSync()
-        frontApp.scheduleTouchBarSync(delay: .milliseconds(90))
-      case .text(let element):
-        frontApp.textChanged(in: element)
+    Task {
+      for await _ in NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.willSleepNotification) {
+        endHold(because: "sleep")
       }
     }
     // Quitting takes the stage with it, and the windows on it would land wherever macOS puts them, the Mac left
-    // unlocked and its pointer on a display gone: the sessions end as if their phones had left.
+    // unlocked and its pointer on a display gone: the sessions end as if their phones had left, starting ones too, and a
+    // hold ends with the stage.
     HostAppDelegate.beforeQuit = { [weak self] in
       guard let self else { return }
-      for id in viewers.keys { await endSession(id: id) }
+      for id in startingSessions.union(viewers.keys) { await endSession(id: id, deliberate: true) }
+      endHold(because: "quit")
+      await teardown?.value
     }
   }
 
@@ -185,6 +177,12 @@ final class HostModel {
   /// Mac's displays out. With `.control` the session operates the Mac from now on, and the one that did watches.
   func beginSession(id: UUID, options: SessionOptions, role: SessionRole, key: String) async throws -> RelayServer.SessionStart {
     guard CGPreflightScreenCaptureAccess() else { throw HostFailure.screenRecording }
+    startingSessions.insert(id)
+    defer { startingSessions.remove(id) }
+    // Another phone's hold ends first, locking the Mac: a phone that didn't hold it has to unlock it.
+    if let held, held.key != key { endHold(because: "another phone") }
+    // A stage being put away is waited for, so `relocks` is read only once its lock is done.
+    await teardown?.value
     spareRelease?.cancel()
     var activity: IOPMAssertionID = 0
     IOPMAssertionDeclareUserActivity("Pinnace" as CFString, kIOPMUserActiveLocal, &activity)
@@ -194,8 +192,6 @@ final class HostModel {
         "Pinnace" as CFString, &displayAwake
       )
     }
-    startingSessions.insert(id)
-    defer { startingSessions.remove(id) }
     if stage == nil {
       let making = stageMaking ?? Task {
         defer { stageMaking = nil }
@@ -217,19 +213,22 @@ final class HostModel {
     // The session ended while the stage was made, and `endSession` found nothing to end: left in, the stage would keep
     // the privacy screen up for good, if no other session shows it.
     guard startingSessions.contains(id) else {
-      if viewers.isEmpty, startingSessions.isEmpty {
+      // A stage a hold keeps stays up for the phone that held it.
+      if !hasSessions, startingSessions.isEmpty {
         self.stage = nil
         keepSpare(stage)
         applyPrivacyScreen()
       }
       throw CancellationError()
     }
-    if viewers.isEmpty {
+    if !hasSessions {
       pointerHome = CGEvent(source: nil)?.location
       relocks = ScreenLock.isLocked
+      startFrontWatch()
     }
-    let unnamed = String(localized: .Session.anotherDevice)
-    viewers[id] = (key, trust?.displayName(for: key, fallback: unnamed) ?? unnamed)
+    // The phone held for is back: the Mac stays as it is, and its hold ends here, without a lock.
+    releaseHold()
+    viewers[id] = (key, trust?.displayName(for: key, fallback: "") ?? "")
     activeSessionCount = viewers.count
     // Told to the others now, and to this one with `sessionReady`.
     if role == .control { takeControl(for: id) }
@@ -250,8 +249,9 @@ final class HostModel {
     controller = id
     announceController()
     tellController(.closeButton(rect: windows.closeButton))
-    // The new one's keyboard follows the input focus is in.
-    frontApp.followFocus()
+    // The new one's keyboard follows the input focus is in, which it has not been told of.
+    frontApp?.handOverTextInput()
+    authPrompt?.handOver()
   }
 
   private func announceController() {
@@ -262,7 +262,7 @@ final class HostModel {
 
   private func controller(seenBy id: UUID) -> Controller {
     guard let controller else { return .nobody }
-    return controller == id ? .you : .other(name: viewers[controller]?.name ?? String(localized: .Session.anotherDevice))
+    return controller == id ? .you : .other(name: viewers[controller]?.name ?? "")
   }
 
   /// Sends what only the operating session acts on: its window closing, a window coming in its place, the input focus.
@@ -284,15 +284,15 @@ final class HostModel {
       guard pendingResize == nil else { continue }
       await windows.stageResized()
       relayServer?.displayResized(to: stage.viewport, areaSize: stage.areaSize)
-      frontApp.followFocus()
+      frontApp?.followFocus()
     }
   }
 
-  /// Once the last session ends, gives the Mac back at once, then puts back the windows shown, and keeps the stage
-  /// `spareTime` for the phone to come back to.
-  func endSession(id: UUID) async {
-    await surfaces.endSession(id)
-    guard viewers.removeValue(forKey: id) != nil else {
+  /// Ends session `id`. When the last one ends, its stage is put away: the windows back, and the Mac locked if a phone had
+  /// unlocked it. A phone that dropped rather than left (not `deliberate`) holds that Mac for `holdTime` instead.
+  func endSession(id: UUID, deliberate: Bool) async {
+    await agents.endSession(id)
+    guard let viewer = viewers.removeValue(forKey: id) else {
       startingSessions.remove(id)
       return
     }
@@ -305,15 +305,21 @@ final class HostModel {
       keys.releaseModifiers()
       announceController()
     }
-    guard viewers.isEmpty, let stage else { return }
+    guard viewers.isEmpty, stage != nil else { return }
+    if relocks, !deliberate, !ScreenLock.isLocked {
+      startHold(key: viewer.key)
+      return
+    }
+    putStageAway(because: deliberate ? "left" : "dropped")
+  }
+
+  /// Takes the stage off the Mac's displays now and the windows back to the Mac's own. The privacy cover stays up until
+  /// they are back. `teardown` is what the next session waits for, and it locks the Mac if a phone had unlocked it.
+  private func putStageAway(because reason: String) {
+    guard let stage else { return }
     let start = ContinuousClock.now
-    // Before the cover comes off, so the Mac a phone unlocked is never left open at the desk.
-    if relocks, !ScreenLock.isLocked { ScreenLock.lock() }
     self.stage = nil
     windows.stageClosed()
-    keepSpare(stage)
-    // Before the window goes back, which takes seconds: the cover takes every click and the pointer stays hidden.
-    applyPrivacyScreen()
     // Left on the stage, kept as the spare, the pointer would keep the Mac's attention on a display nobody sees: the
     // menu bar, the Dock and the windows of apps brought up next would go there. A posted move, unlike a warp, also
     // moves that attention.
@@ -321,10 +327,113 @@ final class HostModel {
       pointer.move(to: pointerHome)
     }
     pointerHome = nil
-    sessionLog.notice("Session \(id.uuidString, privacy: .public) ended; Mac uncovered in \(ContinuousClock.now - start, privacy: .public)")
-    let restored = await windows.restoreAll(offStage: CGDisplayBounds(stage.id))
-    guard restored > 0 else { return }
-    sessionLog.notice("Session \(id.uuidString, privacy: .public) \(restored) windows restored in \(ContinuousClock.now - start, privacy: .public)")
+    // Under the privacy cover and before the lock, since a locked Mac lists no windows to Accessibility. The focus watch
+    // stops first, so a hung app's tree write doesn't hold the windows up; it is awaited after them.
+    let releasing = stopFrontWatch()
+    teardown = Task {
+      defer { teardown = nil }
+      let restored = await windows.restoreAll(offStage: CGDisplayBounds(stage.id))
+      // Before the cover comes off, so the Mac a phone unlocked is never left open at the desk.
+      if relocks, !ScreenLock.isLocked {
+        ScreenLock.lock()
+        // Asked for, not yet shown: a session that begins meanwhile reads `relocks` only once the lock is.
+        for _ in 0..<20 where !ScreenLock.isLocked { try? await Task.sleep(for: .milliseconds(100)) }
+      }
+      // Kept as the spare only once the windows are back: its five seconds would otherwise run out during a slow restore.
+      keepSpare(stage)
+      applyPrivacyScreen()
+      sessionLog.notice("Stage put away (\(reason, privacy: .public)): \(restored) windows restored; Mac uncovered in \(ContinuousClock.now - start, privacy: .public)")
+      await releasing.value
+    }
+  }
+
+  /// Keeps the stage for `key`'s phone to come back to, as after a dropped connection, with the cover up, for `holdTime`.
+  /// The Mac's own keyboard, pointer or trackpad ends it sooner, locking the Mac. That input is noticed, not stopped: what
+  /// is typed before the lock shows reaches the stage's front app.
+  private func startHold(key: String) {
+    let timer = Task { @MainActor [weak self] in
+      let start = ContinuousClock.now
+      // kCGAnyInputEventType, which Swift doesn't import.
+      let anyInput = CGEventType(rawValue: ~0)!
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(250))
+        guard let self else { return }
+        let elapsed = ContinuousClock.now - start
+        // The Mac's devices last used since the hold began.
+        if .seconds(CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)) < elapsed {
+          self.endHold(because: "local input")
+          return
+        }
+        if elapsed >= Self.holdTime {
+          self.endHold(because: "hold expired")
+          return
+        }
+      }
+    }
+    held = (key, timer)
+  }
+
+  /// Ends a hold for good: the stage is put away, and the Mac locks again if it was locked for the phone.
+  private func endHold(because reason: String) {
+    guard held != nil else { return }
+    releaseHold()
+    putStageAway(because: reason)
+  }
+
+  /// Stops the hold's timer, leaving the stage up.
+  private func releaseHold() {
+    held?.timer.cancel()
+    held = nil
+  }
+
+  /// Follows the frontmost app while a display session runs, so an idle Mac runs no Touch Bar simulator and turns no app's
+  /// Accessibility tree on.
+  private func startFrontWatch() {
+    frontApp = FrontAppFeed(
+      stageArea: { [weak self] in self?.stage?.area },
+      // Every caller of these replies runs on the main actor, so the sends stay in the order they were made.
+      broadcast: Reply(
+        control: { [weak self] response in MainActor.assumeIsolated { self?.relayServer?.broadcast(response) } },
+        blob: { [weak self] blob in MainActor.assumeIsolated { self?.relayServer?.broadcast(blob) } }
+      ),
+      tellController: { [weak self] in self?.tellController($0) }
+    )
+    authPrompt = AuthPromptFeed(tellController: { [weak self] in self?.tellController($0) })
+    focusWatcher.start()
+  }
+
+  private func handleFocus(_ event: FocusWatcher.Event) {
+    switch event {
+    // A cold-launched app comes forward before its menus can be read, so its finished launch is read again.
+    case .app:
+      frontApp?.followFrontmostApp()
+      authPrompt?.scheduleLook()
+      Task { await self.windows.focusChanged() }
+    case .window:
+      authPrompt?.scheduleLook()
+      Task { await self.windows.focusChanged() }
+      frontApp?.scheduleTouchBarSync(delay: .milliseconds(120), capturePreview: true)
+    case .title:
+      frontApp?.scheduleTouchBarSync(delay: .milliseconds(300), capturePreview: true)
+    case .focus:
+      authPrompt?.scheduleLook()
+      frontApp?.followFocus()
+      frontApp?.scheduleTouchBarSync(delay: .milliseconds(90))
+    case .uiChanged:
+      windows.scheduleControlsSync()
+      frontApp?.scheduleTouchBarSync(delay: .milliseconds(90))
+    case .text(let element):
+      frontApp?.textChanged(in: element)
+    }
+  }
+
+  /// Stops following the frontmost app. The returned task finishes once the apps' Accessibility trees are off again.
+  private func stopFrontWatch() -> Task<Void, Never> {
+    frontApp?.stop()
+    frontApp = nil
+    authPrompt?.stop()
+    authPrompt = nil
+    return focusWatcher.stop()
   }
 
   /// Keeps `display` `spareTime` for the phone to come back to, then lets the displays sleep if no session is left.
@@ -344,9 +453,12 @@ final class HostModel {
 
   private static let spareTime = Duration.seconds(5)
 
-  /// Covers the Mac's own displays, the pointer clear over them, while any session runs.
+  /// How long a phone that dropped has to come back before the Mac is locked.
+  private static let holdTime = Duration.seconds(60)
+
+  /// Covers the Mac's own displays, the pointer clear over them, while any session or hold runs.
   private func applyPrivacyScreen() {
-    guard !viewers.isEmpty else {
+    guard hasSessions else {
       privacyScreen.uncover()
       keyboardLayout?.release()
       keyboardLayout = nil
@@ -367,7 +479,8 @@ final class HostModel {
     case .leaveTextInput, .openApp, .showWindow, .closeWindow, .pressMenuItem, .pressTouchBarItem, .setTouchBarValue,
       .unlock, .fetchDockMenu, .pressDockMenuItem:
       guard id == controller else { return }
-    case .performSurfaceAction:
+    case .sendPrompt, .answerRequest, .interruptThread, .renameThread, .forkThread, .revertThread, .compactThread,
+      .startReview, .sendTerminalInput, .startThread:
       // Headless admitted connections act directly; in a display session only the operating phone acts.
       if viewers[id] != nil { guard id == controller else { return } }
     case .takeControl:
@@ -391,7 +504,7 @@ final class HostModel {
       await launcher.thumbnails(contents.windows.map(\.id)) { reply.blob(.windowThumbnail(id: $0, jpeg: $1)) }
       log.notice("Launcher sent window previews by \(ContinuousClock.now - start, privacy: .public)")
     case .leaveTextInput:
-      await frontApp.leaveTextInput()
+      await frontApp?.leaveTextInput()
     case .openApp(let path):
       await windows.open(appAt: path, reply: reply.control)
     case .showWindow(let windowID):
@@ -408,17 +521,23 @@ final class HostModel {
       } catch {
         reply(.closeFailed(failure: Failure(error)))
       }
-    case .unlock(let password):
-      // Checked first, so a wrong password is never typed and the lock screen doesn't shake at the Mac, and only as
-      // often as a new phone's is.
+    case .unlock(let password, let target):
+      // Checked first, so a wrong password is never typed into the lock screen or the Mac's prompt, and only as often as a
+      // new phone's is.
       guard let key = viewers[id]?.key, let isRight = await trust?.unlockPassword(password, isRightFrom: key) else {
         return reply(.unlockFailed(reason: .tooManyAttempts))
       }
       guard isRight else { return reply(.unlockFailed(reason: .wrongPassword)) }
-      // Typed, the screen's own unlock goes out to every phone as `screenUnlocked`, however long the Mac takes. Only one
-      // that wasn't locked any more is answered here, which no notification would tell.
-      guard await ScreenLock.unlock(typing: password) else { return }
-      reply(.screenUnlocked)
+      switch target {
+      case .screen:
+        // Typed, the screen's own unlock goes out to every phone as `screenUnlocked`, however long the Mac takes. Only one
+        // that wasn't locked any more is answered here, which no notification would tell.
+        guard await ScreenLock.unlock(typing: password) else { return }
+        reply(.screenUnlocked)
+      case .prompt:
+        // Typed in, the prompt going away is the answer: `AuthPromptFeed` tells the phone when it does.
+        guard await AuthPromptDialog.enterPassword(password) else { return reply(.unlockFailed(reason: .promptGone)) }
+      }
     case .fetchDockMenu(let path):
       do throws(MenuBarError) {
         reply(.dockMenu(path: path, items: try await DockMenuReader().items(ofAppAt: path)))
@@ -428,41 +547,78 @@ final class HostModel {
     case .pressDockMenuItem(let path, let item):
       await windows.pressDockMenuItem(item, ofAppAt: path, reply: reply.control)
     case .fetchTouchBar:
-      await frontApp.fetchTouchBar(reply: reply)
+      await frontApp?.fetchTouchBar(reply: reply)
     case .pressTouchBarItem(let processIdentifier, let path):
-      await frontApp.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
+      await frontApp?.pressTouchBarItem(at: path, in: processIdentifier, reply: reply)
     case .setTouchBarValue(let processIdentifier, let path, let value):
-      await frontApp.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
-    case .fetchSurfaceThreads(let provider):
-      let threads = await surfaces.threads(provider: provider)
-      reply(.surfaceThreads(threads: threads))
-      let iconPaths = Array(Set(threads.compactMap(\.appPath)))
+      await frontApp?.setTouchBarValue(value, at: path, in: processIdentifier, reply: reply)
+    case .fetchThreads(let provider):
+      let listed = await agents.threads(provider: provider)
+      reply(.threads(threads: listed.threads))
+      for (failedProvider, failure) in listed.failures {
+        reply(.threadError(provider: failedProvider, id: nil, failure: failure))
+      }
+      let iconPaths = Array(Set(listed.threads.compactMap(\.appPath)))
       if !iconPaths.isEmpty {
         await launcher.icons(iconPaths) { reply.blob(.appIcon(path: $0, png: $1)) }
       }
-    case .watchSurfaceThread(let provider, let threadID, let cursor):
-      await surfaces.watch(
-        sessionID: id, provider: provider, id: threadID, cursor: cursor,
-        send: reply.control,
-        broadcastThreads: { [weak self] threads in
-          Task { @MainActor [weak self] in self?.relayServer?.broadcastAdmitted(.surfaceThreads(threads: threads)) }
-        }
-      )
-    case .unwatchSurfaceThread(let provider, let threadID):
-      await surfaces.unwatch(sessionID: id, provider: provider, id: threadID)
-    case .performSurfaceAction(let provider, let threadID, let action):
-      guard !ScreenLock.isLocked else {
-        return reply(.surfaceActionFailed(failure: .screenLocked))
+    case .watchThread(let provider, let threadID):
+      await agents.watch(sessionID: id, provider: provider, id: threadID, send: reply.control)
+    case .unwatchThread(let provider, let threadID):
+      await agents.unwatch(sessionID: id, provider: provider, id: threadID)
+    case .startThread(let provider, let cwd):
+      await agentAction(provider, reply: reply) {
+        reply(.threadStarted(thread: try await $0.start(cwd: cwd)))
       }
-      do {
-        try await surfaces.perform(action, provider: provider, id: threadID)
-        reply(.surfaceThreads(threads: await surfaces.threads()))
-      } catch {
-        reply(.surfaceActionFailed(failure: Failure(error)))
+    case .sendPrompt(let provider, let threadID, let text, let images, let settings):
+      await agentAction(provider, id: threadID, reply: reply) {
+        try await $0.send(threadID, text: text, images: images, settings: settings)
+      }
+    case .answerRequest(let provider, let threadID, let requestID, let decision, let text, let answers):
+      await agentAction(provider, id: threadID, reply: reply) {
+        try await $0.answer(threadID, request: requestID, decision: decision, text: text, answers: answers)
+      }
+    case .interruptThread(let provider, let threadID):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.interrupt(threadID) }
+    case .renameThread(let provider, let threadID, let title):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.rename(threadID, title: title) }
+    case .forkThread(let provider, let threadID):
+      await agentAction(provider, id: threadID, reply: reply) {
+        reply(.threadStarted(thread: try await $0.fork(threadID)))
+      }
+    case .revertThread(let provider, let threadID, let beforeItem):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.revert(threadID, beforeItem: beforeItem) }
+    case .compactThread(let provider, let threadID):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.compact(threadID) }
+    case .startReview(let provider, let threadID, let target):
+      await agentAction(provider, id: threadID, reply: reply) {
+        reply(.threadStarted(thread: try await $0.review(threadID, target: target)))
+      }
+    case .sendTerminalInput(let provider, let threadID, let item, let text):
+      await agentAction(provider, id: threadID, reply: reply) { try await $0.input(threadID, item: item, text: text) }
+    case .fetchModels(let provider):
+      await agentAction(provider, reply: reply) {
+        reply(.models(provider: provider, models: try await $0.models()))
+      }
+    case .fetchItemImage(let provider, let threadID, let path):
+      await agentAction(provider, id: threadID, reply: reply) {
+        reply.blob(.agentImage(path: path, data: try await $0.image(threadID, path: path)))
       }
     default:
-      guard let response = await frontApp.menuResponse(to: request) else { return }
+      guard let response = await frontApp?.menuResponse(to: request) else { return }
       reply(response)
+    }
+  }
+
+  /// Does an action on a provider's thread, or on the provider itself when `id` is nil. A failure goes to the phone as the
+  /// thread's error; the thread's own changes come through its watch.
+  private func agentAction(
+    _ provider: String, id: String? = nil, reply: Reply, _ action: (any AgentPlugin) async throws -> Void
+  ) async {
+    do {
+      try await action(try await agents.plugin(provider))
+    } catch {
+      reply(.threadError(provider: provider, id: id, failure: Failure(error)))
     }
   }
 
@@ -472,7 +628,10 @@ final class HostModel {
     switch input {
     case .event(.pointer(let x, let y, let buttons)):
       guard let area = stage?.area else { return }
-      pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons)
+      // A click doesn't always move focus in a way Accessibility tells, so each click looks again.
+      if let tap = pointer.move(x: x, y: y, buttons: buttons, in: area, avoiding: windows.titleBarButtons) {
+        frontApp?.followFocus(tapped: tap)
+      }
     case .event(.scroll(let x, let y, let dx, let dy, let phase)):
       guard let stage else { return }
       pointer.scroll(x: x, y: y, dx: dx, dy: dy, phase: phase, on: stage)
@@ -493,13 +652,13 @@ final class HostModel {
       capabilities: { [weak self] key in
         // A device coming back, as after a dropped connection, takes over from itself without being asked.
         let operating = self?.controller.flatMap { self?.viewers[$0] }
-        let installed = await self?.surfaces.installedProviders() ?? []
+        let installed = await self?.agents.installedProviders() ?? []
         return HostInfo(
           computerName: LocalMac.name, platform: .macos,
-          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera, .surfaces],
+          features: [.launcher, .menuBar, .touchBar, .textInput, .unlock, .audio, .camera, .agents],
           controller: operating?.key == key ? nil : operating?.name,
           locked: ScreenLock.isLocked ? await LocalMac.user() : nil,
-          surfaceProviders: installed.isEmpty ? nil : installed
+          agentProviders: installed.isEmpty ? nil : installed
         )
       },
       onBeginSession: { [weak self] id, options, role, key in
@@ -507,7 +666,7 @@ final class HostModel {
         return try await self.beginSession(id: id, options: options, role: role, key: key)
       },
       onResize: { [weak self] id, geometry in await self?.resize(session: id, to: geometry) },
-      onEndSession: { [weak self] id in await self?.endSession(id: id) },
+      onEndSession: { [weak self] id, deliberate in await self?.endSession(id: id, deliberate: deliberate) },
       onInput: { [weak self] id, input in self?.handleInput(input, from: id) },
       onControl: { [weak self] id, request, reply in await self?.handleControl(request, from: id, reply: reply) },
       onStateChange: { [weak self] port, failure in

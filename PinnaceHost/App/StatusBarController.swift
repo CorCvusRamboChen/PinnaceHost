@@ -2,13 +2,34 @@ import AppKit
 import Observation
 import SwiftUI
 
+/// Live visibility and LAN snapshot driven by `StatusBarController`'s `NSPopoverDelegate` callbacks, avoiding
+/// SwiftUI `.task` / `.onDisappear` lifecycle retention inside a reused `NSPopover`.
+@Observable
+final class HostPanelState {
+  var isShown = false
+  var lanIPs = LocalMac.ips
+  var localName = LocalMac.localName
+  var hiddenIPs = LocalMac.hiddenIPs
+
+  func refreshLAN() {
+    let latestIPs = LocalMac.ips
+    if latestIPs != lanIPs { lanIPs = latestIPs }
+    let latestName = LocalMac.localName
+    if latestName != localName { localName = latestName }
+    let latestHidden = LocalMac.hiddenIPs
+    if latestHidden != hiddenIPs { hiddenIPs = latestHidden }
+  }
+}
+
 /// Standard macOS status item + `NSPopover` controller with top arrow beak and intrinsic auto-layout sizing.
 final class StatusBarController: NSObject, NSPopoverDelegate {
   private let model: HostModel
   private let permissions: HostPermissions
+  private let panelState = HostPanelState()
   private let statusItem: NSStatusItem
   private let popover = NSPopover()
   private var outsideClickMonitor: Any?
+  private var pollTask: Task<Void, Never>?
 
   init(model: HostModel, permissions: HostPermissions, updater: HostUpdater) {
     self.model = model
@@ -17,7 +38,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     super.init()
 
     let hosting = NSHostingController(
-      rootView: HostPanel(model: model, permissions: permissions, updater: updater)
+      rootView: HostPanel(model: model, permissions: permissions, updater: updater, state: panelState)
     )
     hosting.sizingOptions = [.preferredContentSize]
 
@@ -38,12 +59,32 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
       popover.animates = true
       popover.performClose(sender)
     } else if let button = statusItem.button {
-      permissions.refresh()
       popover.animates = true
       NSApp.activate()
       popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
       popover.contentViewController?.view.window?.makeKey()
       installOutsideClickMonitor()
+    }
+  }
+
+  func popoverWillShow(_ notification: Notification) {
+    permissions.refresh()
+    permissions.refreshLoginItem()
+    panelState.refreshLAN()
+    panelState.isShown = true
+
+    pollTask?.cancel()
+    pollTask = Task { @MainActor [permissions, panelState] in
+      var tick = 0
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(1))
+        guard !Task.isCancelled else { break }
+        permissions.refresh()
+        tick &+= 1
+        if tick.isMultiple(of: 2) {
+          panelState.refreshLAN()
+        }
+      }
     }
   }
 
@@ -53,6 +94,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
   }
 
   func popoverDidClose(_ notification: Notification) {
+    pollTask?.cancel()
+    pollTask = nil
+    panelState.isShown = false
     popover.animates = true
     removeOutsideClickMonitor()
   }
@@ -88,8 +132,8 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
       Task { @MainActor in self?.observeStatus() }
     }
 
-    // The panel and setup window look at the permissions every second while they show, which is when someone changes
-    // them; nothing polls in the background.
+    // `popoverWillShow` / `popoverDidClose` and the setup window poll permissions only while visible on screen;
+    // nothing polls in the background once closed.
     updateIcon(hasWarning: !allGranted || hasRelayIssue)
   }
 

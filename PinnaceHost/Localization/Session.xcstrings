@@ -1,48 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "anotherDevice" : {
-      "comment" : "Name used for a connected device whose name isn't known, told to the other devices watching.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Another Device"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "另一台设备"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "另一台裝置"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "別のデバイス"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Другое устройство"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Başka Bir Cihaz"
-          }
-        }
-      }
-    },
     "keyUnavailable" : {
       "comment" : "Error in the panel when this Mac's device key can't be read or made.",
       "extractionState" : "manual",

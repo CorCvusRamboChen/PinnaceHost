@@ -390,7 +390,7 @@ final class StageWindows {
   /// open on the stage.
   func focusChanged() async {
     guard let placed = placement, launching == 0,
-          let app = NSWorkspace.shared.frontmostApplication, app != .current, app.activationPolicy == .regular
+          let app = TargetApp.frontmost, app.activationPolicy == .regular
     else { return }
 
     if app.processIdentifier != placed.processIdentifier {
@@ -462,7 +462,7 @@ final class StageWindows {
   }
 
   private func frontmostStandardWindow() async -> (id: CGWindowID, pid: pid_t)? {
-    guard let app = NSWorkspace.shared.frontmostApplication, app.activationPolicy == .regular,
+    guard let app = TargetApp.frontmost, app.activationPolicy == .regular,
           let focus = await launcher.focusedWindow(of: app.processIdentifier), focus.kind == .standard
     else { return nil }
     return (focus.id, app.processIdentifier)

@@ -1,12 +1,16 @@
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import OSLog
+
+private let log = Logger.host("FocusedText")
 
 /// The text input keyboard focus is in, found through Accessibility, so the phone knows to bring up its keyboard and
 /// where to keep clear of it. What is typed reaches the input as keys.
 /// `element` is only read, through Accessibility calls, which work from any thread; the struct crosses back to the main actor.
 public struct FocusedText: @unchecked Sendable {
-  public struct Location: Equatable {
+  public struct Location {
     /// The input, in global points with a top-left origin.
     public var frame: CGRect
     /// The insertion point, likewise, when the input tells where it is.
@@ -15,15 +19,38 @@ public struct FocusedText: @unchecked Sendable {
 
   public let element: AXUIElement
 
-  /// The text input keyboard focus is in now, in whichever app, or nil when it isn't in one.
+  /// The element keyboard focus is in now, in whichever app, or nil when no app shows any.
   @concurrent
-  public static func current() async -> FocusedText? {
-    AXUIElementCreateSystemWide().element(kAXFocusedUIElementAttribute).flatMap(FocusedText.init)
+  public static func focusedElement() async -> AXUIElement? {
+    // The system-wide element can lose track of which app is focused and answer nothing, as it did for VS Code and
+    // Claude with the Mac operated from a phone, while the frontmost app still tells its own focus.
+    AXUIElementCreateSystemWide().element(kAXFocusedUIElementAttribute)
+      ?? TargetApp.frontmost.flatMap {
+        AXUIElementCreateApplication($0.processIdentifier).element(kAXFocusedUIElementAttribute)
+      }
   }
 
-  /// Nil when typing doesn't go into `element`: only a text input lets its insertion point be moved.
+  /// Where the pointer is, when it shows an I-beam where no app shows keyboard focus at all, as over WeChat, which draws
+  /// its inputs itself: a tap there has just put the insertion point under the pointer, which stands for the input's frame.
+  @MainActor
+  public static func underPointer() -> Location? {
+    let cursor = NSCursor.currentSystem
+    let iBeam = cursor?.image.tiffRepresentation == iBeamPicture
+    log.notice("No Accessibility focus; the pointer shows \(iBeam ? "an I-beam" : "no I-beam", privacy: .public)")
+    guard iBeam, let cursor, let point = CGEvent(source: nil)?.location else { return nil }
+    let height = cursor.image.size.height
+    let caret = CGRect(x: point.x, y: point.y - height / 2, width: 1, height: height)
+    return Location(frame: caret, caret: caret)
+  }
+
+  /// The system's cursor comes back as a copy, so an I-beam is told from the others by its picture.
+  @MainActor private static let iBeamPicture = NSCursor.iBeam.image.tiffRepresentation
+
+  /// Nil when typing doesn't go into `element`, or when `element` belongs to this host process itself. Only text roles
+  /// take typing: a container that reports a settable selection, as Electron's do, doesn't.
   public init?(_ element: AXUIElement) {
-    guard element.isSettable(kAXSelectedTextRangeAttribute) == true else { return nil }
+    let role = element.value(kAXRoleAttribute) as? String
+    guard element.isGuestElement, [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role) else { return nil }
     self.element = element
   }
 
@@ -53,9 +80,14 @@ public struct FocusedText: @unchecked Sendable {
   }
 }
 
+extension FocusedText: Equatable {
+  /// The same element, as Accessibility identifies elements: an input that only gets focus again is still the same one.
+  public static func == (lhs: FocusedText, rhs: FocusedText) -> Bool { CFEqual(lhs.element, rhs.element) }
+}
+
 extension AXUIElement {
   /// What is inside, `depth` levels down; a page's insides are left out, being large and never what is looked for.
-  fileprivate func descendants(depth: Int) -> [AXUIElement] {
+  func descendants(depth: Int) -> [AXUIElement] {
     guard depth > 0, value(kAXRoleAttribute) as? String != "AXWebArea",
       let children = value(kAXChildrenAttribute) as? [AXUIElement]
     else { return [] }

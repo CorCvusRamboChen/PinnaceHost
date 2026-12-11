@@ -25,14 +25,15 @@ public final class TouchBarReader: @unchecked Sendable {
     invalidateSimulator = unsafeBitCast(invalidateSymbol, to: (@convention(c) (AnyObject) -> Void).self)
   }
 
-  deinit {
+  /// Ends the virtual Touch Bar session, once, when the apps' Touch Bars are no longer followed.
+  public func invalidate() {
     invalidateSimulator(simulator)
   }
 
   /// Reads the active Touch Bar of `processIdentifier` as semantic, left-to-right `TouchBarItem`s.
   @concurrent
   public func items(of processIdentifier: pid_t) async throws(TouchBarReadError) -> [TouchBarItem] {
-    let root = AXUIElementCreateApplication(processIdentifier)
+    guard let root = AXUIElement.guestApplication(processIdentifier) else { return [] }
     var raw: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(root, "AXFunctionRowTopLevelElements" as CFString, &raw)
     switch error {
@@ -73,7 +74,7 @@ public final class TouchBarReader: @unchecked Sendable {
   ) async -> (title: String, jpeg: Data)? {
     guard CGPreflightScreenCaptureAccess(),
           let title = items.selectedTabScrubberTitle,
-          let window = AXUIElementCreateApplication(processIdentifier).element(kAXFocusedWindowAttribute),
+          let window = AXUIElement.guestApplication(processIdentifier)?.element(kAXFocusedWindowAttribute),
           var windowID = window.windowID,
           let windowFrame = window.frame,
           let page = window.pageViewport(depth: 8),
@@ -94,11 +95,9 @@ public final class TouchBarReader: @unchecked Sendable {
   }
 
   private func element(at path: [Int], in processIdentifier: pid_t) throws(TouchBarReadError) -> AXUIElement {
-    guard !path.isEmpty else { throw .itemNotFound }
+    guard !path.isEmpty, let root = AXUIElement.guestApplication(processIdentifier) else { throw .itemNotFound }
     var raw: CFTypeRef?
-    let error = AXUIElementCopyAttributeValue(
-      AXUIElementCreateApplication(processIdentifier), "AXFunctionRowTopLevelElements" as CFString, &raw
-    )
+    let error = AXUIElementCopyAttributeValue(root, "AXFunctionRowTopLevelElements" as CFString, &raw)
     guard error == .success else { throw error == .apiDisabled ? .notTrusted : .accessibility(error) }
     var children = raw as? [AXUIElement] ?? []
     var current: AXUIElement?

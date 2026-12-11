@@ -823,48 +823,6 @@
         }
       }
     },
-    "tailscaleUnreachable" : {
-      "comment" : "Error when the Tailscale control server doesn't answer.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Can’t reach the Tailscale control server."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法连接 Tailscale 控制服务器"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法連線 Tailscale 控制伺服器"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailscale のコントロールサーバに接続できません。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не удаётся связаться с сервером управления Tailscale."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailscale denetim sunucusuna ulaşılamıyor."
-          }
-        }
-      }
-    },
     "teardownFailed" : {
       "comment" : "Shown when turning off couldn't delete what was made in the Cloudflare account. The placeholder is the error.",
       "extractionState" : "manual",

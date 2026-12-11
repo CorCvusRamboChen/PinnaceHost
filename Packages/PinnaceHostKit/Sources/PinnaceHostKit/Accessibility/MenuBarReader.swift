@@ -39,7 +39,7 @@ public struct MenuBarReader: Sendable {
   }
 
   private func menuBarItems(of processIdentifier: pid_t) throws(MenuBarError) -> [AXUIElement] {
-    let app = AXUIElementCreateApplication(processIdentifier)
+    guard let app = AXUIElement.guestApplication(processIdentifier) else { throw .noMenuBar }
     var raw: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &raw)
     guard error == .success else { throw MenuBarError(error) }

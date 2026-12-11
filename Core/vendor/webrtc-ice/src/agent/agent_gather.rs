@@ -19,6 +19,10 @@ use crate::url::{ProtoType, SchemeType, Url};
 use crate::util::*;
 
 const STUN_GATHER_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one relay allocation try may take before `allocate_relay` drops it for a new socket. An answer from
+/// Cloudflare's TURN takes about 0.1 s, and two tries fit within the 1.5 s `GATHER_TIMEOUT` of `IceAgent::candidates`.
+const RELAY_TRY: Duration = Duration::from_millis(700);
+const RELAY_TRIES: usize = 2;
 
 pub(crate) struct GatherCandidatesInternalParams {
     pub(crate) udp_network: UDPNetwork,
@@ -773,75 +777,29 @@ impl Agent {
 
                 let turn_server_addr = format!("{}:{}", url.host, url.port);
 
-                let (loc_conn, rel_addr, rel_port) =
-                    if url.proto == ProtoType::Udp && url.scheme == SchemeType::Turn {
-                        let loc_conn = match net2.bind(SocketAddr::from_str("0.0.0.0:0")?).await {
-                            Ok(c) => c,
-                            Err(err) => {
-                                log::warn!(
-                                    "[{}]: Failed to listen due to error: {}",
-                                    agent_internal2.get_name(),
-                                    err
-                                );
-                                return Ok(());
-                            }
-                        };
-
-                        let local_addr = loc_conn.local_addr()?;
-                        let rel_addr = local_addr.ip().to_string();
-                        let rel_port = local_addr.port();
-                        (loc_conn, rel_addr, rel_port)
-                    /*TODO: case url.proto == ProtoType::UDP && url.scheme == SchemeType::TURNS{
-                    case a.proxyDialer != nil && url.Proto == ProtoTypeTCP && (url.Scheme == SchemeTypeTURN || url.Scheme == SchemeTypeTURNS):
-                    case url.Proto == ProtoTypeTCP && url.Scheme == SchemeTypeTURN:
-                    case url.Proto == ProtoTypeTCP && url.Scheme == SchemeTypeTURNS:*/
-                    } else {
-                        log::warn!(
-                            "[{}]: Unable to handle URL in gather_candidates_relay {}",
-                            agent_internal2.get_name(),
-                            url
-                        );
-                        return Ok(());
-                    };
-
-                let cfg = turn::client::ClientConfig {
-                    stun_serv_addr: String::new(),
-                    turn_serv_addr: turn_server_addr.clone(),
-                    username: url.username,
-                    password: url.password,
-                    realm: String::new(),
-                    software: String::new(),
-                    rto_in_ms: 0,
-                    conn: loc_conn,
-                    vnet: Some(Arc::clone(&net2)),
-                };
-                let client = match turn::client::Client::new(cfg).await {
-                    Ok(client) => Arc::new(client),
-                    Err(err) => {
-                        log::warn!(
-                            "[{}]: Failed to build new turn.Client {} {}\n",
-                            agent_internal2.get_name(),
-                            turn_server_addr,
-                            err
-                        );
-                        return Ok(());
-                    }
-                };
-                if let Err(err) = client.listen().await {
-                    let _ = client.close().await;
+                /*TODO: case url.proto == ProtoType::UDP && url.scheme == SchemeType::TURNS{
+                case a.proxyDialer != nil && url.Proto == ProtoTypeTCP && (url.Scheme == SchemeTypeTURN || url.Scheme == SchemeTypeTURNS):
+                case url.Proto == ProtoTypeTCP && url.Scheme == SchemeTypeTURN:
+                case url.Proto == ProtoTypeTCP && url.Scheme == SchemeTypeTURNS:*/
+                if url.proto != ProtoType::Udp || url.scheme != SchemeType::Turn {
                     log::warn!(
-                        "[{}]: Failed to listen on turn.Client {} {}",
+                        "[{}]: Unable to handle URL in gather_candidates_relay {}",
                         agent_internal2.get_name(),
-                        turn_server_addr,
-                        err
+                        url
                     );
                     return Ok(());
                 }
 
-                let relay_conn: Arc<dyn Conn + Send + Sync> = match client.allocate().await {
-                    Ok(conn) => Arc::new(conn),
+                let (client, relay_conn, rel_addr, rel_port) = match allocate_relay(
+                    &url,
+                    &net2,
+                    &turn_server_addr,
+                    agent_internal2.get_name(),
+                )
+                .await
+                {
+                    Ok(allocated) => allocated,
                     Err(err) => {
-                        let _ = client.close().await;
                         log::warn!(
                             "[{}]: Failed to allocate on turn.Client {} {}",
                             agent_internal2.get_name(),
@@ -908,3 +866,61 @@ impl Agent {
         wg.wait().await;
     }
 }
+
+/// Allocates a relay on `url` for the agent `name`. Each try takes a socket of its own: the turn client resends one
+/// Allocate for about 6 s before it gives up, and a socket that gets no answer stays silent, so a try with no answer
+/// within `RELAY_TRY` is closed and the next try starts on a new socket. A definite error answer from the server ends
+/// it at once, since another try would get the same answer.
+async fn allocate_relay(
+    url: &Url,
+    net: &Arc<Net>,
+    turn_server_addr: &str,
+    name: &str,
+) -> Result<(Arc<turn::client::Client>, Arc<dyn Conn + Send + Sync>, String, u16)> {
+    for _ in 0..RELAY_TRIES {
+        let loc_conn = net.bind(SocketAddr::from_str("0.0.0.0:0")?).await?;
+        let local_addr = loc_conn.local_addr()?;
+        let client = Arc::new(
+            turn::client::Client::new(turn::client::ClientConfig {
+                stun_serv_addr: String::new(),
+                turn_serv_addr: turn_server_addr.to_string(),
+                username: url.username.clone(),
+                password: url.password.clone(),
+                realm: String::new(),
+                software: String::new(),
+                rto_in_ms: 0,
+                conn: loc_conn,
+                vnet: Some(Arc::clone(net)),
+            })
+            .await?,
+        );
+        let answer = tokio::time::timeout(RELAY_TRY, async {
+            client.listen().await?;
+            client.allocate().await
+        })
+        .await;
+        match answer {
+            Ok(Ok(conn)) => {
+                let relay_conn: Arc<dyn Conn + Send + Sync> = Arc::new(conn);
+                return Ok((client, relay_conn, local_addr.ip().to_string(), local_addr.port()));
+            }
+            Ok(Err(err)) => {
+                let _ = client.close().await;
+                return Err(err.into());
+            }
+            Err(_) => {
+                let _ = client.close().await;
+                log::warn!(
+                    "[{}]: No allocation answer from turn.Client {} within {:?}, trying a new socket",
+                    name,
+                    turn_server_addr,
+                    RELAY_TRY
+                );
+            }
+        }
+    }
+    Err(Error::Other(format!(
+        "no allocation answer from {turn_server_addr} in {RELAY_TRIES} tries of {RELAY_TRY:?}"
+    )))
+}
+

@@ -23,9 +23,10 @@ struct SetupClientsStep: View {
       Spacer(minLength: 0)
       Toggle(
         String(localized: .Setup.openAtLogin),
-        isOn: Binding(get: { permissions.launchesAtLogin }, set: permissions.setLaunchesAtLogin)
+        isOn: Binding(get: { permissions.launchesAtLogin }, set: { permissions.setLaunchesAtLogin($0) })
       )
     }
+    .onAppear { permissions.refreshLoginItem() }
   }
 
   private var download: some View {

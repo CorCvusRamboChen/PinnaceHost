@@ -74,12 +74,15 @@ public final class VirtualDisplay {
     self.viewport = viewport
     self.areaSize = DisplaySize(width: max(2, viewport.width), height: max(2, viewport.height))
     self.highDynamicRange = highDynamicRange
+    // The context only tells this instance's registration from another's, so `deinit` removes exactly this one.
+    CGDisplayRegisterReconfigurationCallback(Self.arrangementChanged, Unmanaged.passUnretained(self).toOpaque())
 
     // A new `CGVirtualDisplay` starts on its 1x mode on first apply and switches to `@2x` on a subsequent mode change.
     let initial = clampedArea(width: viewport.width, height: viewport.height, chrome: Self.dockStrip)
     let initialSide = max(Self.minHiDPISide, initial.width, initial.height)
     let probeWidth = max(1, initialSide - 1)
     await applyMode(width: probeWidth, height: initialSide + Self.dockStrip)
+    Self.unmirrorPinnaceDisplays()
     menuBarHeight = measureMenuBar()
     if let mode = CGDisplayCopyDisplayMode(id), mode.width == probeWidth, mode.pixelWidth == mode.width {
       log.notice("Display \(self.id) has no HiDPI mode; using 1x mode")
@@ -92,6 +95,10 @@ public final class VirtualDisplay {
       canvasSide = 0
       await updateArea(scale: 1, restoringPhysical: savedPhysical)
     }
+  }
+
+  deinit {
+    CGDisplayRemoveReconfigurationCallback(Self.arrangementChanged, Unmanaged.passUnretained(self).toOpaque())
   }
 
   /// How many displays ColorSync keeps registered that aren't connected.
@@ -113,6 +120,37 @@ public final class VirtualDisplay {
     let connected = online.prefix(Int(count)).compactMap { CGDisplayCreateUUIDFromDisplayID($0)?.takeRetainedValue() }
       .map { CFUUIDCreateString(nil, $0) as String }
     return found.ids.subtracting(connected).count
+  }
+
+  /// Runs once a display change is reported, not inside its callback, where CoreGraphics is still reporting it.
+  private nonisolated static let arrangementChanged: CGDisplayReconfigurationCallBack = { _, flags, _ in
+    guard !flags.contains(.beginConfigurationFlag) else { return }
+    Task { @MainActor in VirtualDisplay.unmirrorPinnaceDisplays() }
+  }
+
+  /// Takes Pinnace's displays out of any mirror set, in either direction, writing that into the `DisplaySet` so it holds
+  /// next time.
+  ///
+  /// `WindowServer` remembers an arrangement per set of displays. A MacBook with its lid closed can bring the stage up
+  /// mirrored onto its external one: that display then shows the stage, and AppKit lists only one screen for the set, the
+  /// stage, so the privacy screen has nothing to cover.
+  private static func unmirrorPinnaceDisplays() {
+    var online = [CGDirectDisplayID](repeating: 0, count: 16)
+    var count: UInt32 = 0
+    CGGetOnlineDisplayList(16, &online, &count)
+    let mirrored = online.prefix(Int(count)).filter { display in
+      let target = CGDisplayMirrorsDisplay(display)
+      guard target != kCGNullDirectDisplay else { return false }
+      return CGDisplayVendorNumber(display) == vendorID || CGDisplayVendorNumber(target) == vendorID
+    }
+    guard !mirrored.isEmpty else { return }
+    var config: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+    mirrored.forEach { display in
+      log.notice("Display \(display) was mirrored with a Pinnace display; unmirroring")
+      CGConfigureDisplayMirrorOfDisplay(config, display, kCGNullDirectDisplay)
+    }
+    CGCompleteDisplayConfiguration(config, .permanently)
   }
 
   /// The part of the display where windows go, in global coordinates, top-left origin, as `CGDisplayBounds` gives them.
@@ -192,9 +230,26 @@ public final class VirtualDisplay {
       )
     ]
     display.apply(settings)
-    for _ in 0..<80 where !isSettled(width: width, height: height, allowFallback1x: true) {
+    for attempt in 0..<80 where !isSettled(width: width, height: height, allowFallback1x: true) {
+      if attempt == 8 { activateRegisteredMode(width: width, height: height) }
       try? await Task.sleep(for: .milliseconds(25))
     }
+  }
+
+  /// Switches to the mode `apply` registered when WindowServer on Intel Macs leaves the virtual display at `1x1`.
+  private func activateRegisteredMode(width: Int, height: Int) {
+    let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+    guard let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] else { return }
+    let candidate = modes.first {
+      $0.width == width && $0.height == height
+        && $0.pixelWidth == width * pixelsPerPoint && $0.pixelHeight == height * pixelsPerPoint
+    } ?? modes.first { $0.width == width && $0.height == height }
+    guard let candidate, CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != candidate.ioDisplayModeID else { return }
+    var config: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+    CGConfigureDisplayWithDisplayMode(config, id, candidate, nil)
+    let result = CGCompleteDisplayConfiguration(config, .forSession)
+    log.notice("Activated virtual display mode \(candidate.width)x\(candidate.height)pt (\(candidate.pixelWidth)x\(candidate.pixelHeight)px): \(result.rawValue)")
   }
 
   /// Pulls a pointer located anywhere on this display into `area` so shrinking `area` never leaves the pointer outside
