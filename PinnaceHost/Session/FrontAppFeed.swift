@@ -13,7 +13,6 @@ final class FrontAppFeed {
   private let menuReader = MenuBarReader()
   /// The stage's area, while there is a stage; only an input on it is told to the phone.
   private let stageArea: () -> CGRect?
-  private let hasSessions: () -> Bool
   /// Sends to every session.
   private let broadcast: Reply
   /// Sends to the session operating the Mac.
@@ -30,26 +29,35 @@ final class FrontAppFeed {
   /// Where focus is sent to the phone once it settles: an app coming forward can report it in a text field, then in
   /// the window, within milliseconds.
   private var focusFollow: Task<Void, Never>?
+  /// A click that ended while `focusFollow` waits; it counts for the focus read that follows.
+  private var pendingTap: CGPoint?
   /// The text input focus is in, while it is in one.
   private var focusedText: FocusedText?
-  /// Where `focusedText` was last sent, so a notification that moved nothing sends nothing.
-  private var focusedTextLocation: FocusedText.Location?
+  /// What the operating phone was last told of the input focus, so a notification that changed nothing sends nothing.
+  private var sentState: TextInputState?
   /// Coalesces the burst of value and selection notifications one keystroke sets off.
   private var caretFollow: Task<Void, Never>?
+  /// The app that came forward, read once it has settled.
+  private var appFollow: Task<Void, Never>?
+  /// Set when the session ends: a request still in flight then schedules no Touch Bar read after it.
+  private var stopped = false
 
-  init(
-    stageArea: @escaping () -> CGRect?, hasSessions: @escaping () -> Bool,
-    broadcast: Reply, tellController: @escaping (ControlResponse) -> Void
-  ) {
+  init(stageArea: @escaping () -> CGRect?, broadcast: Reply, tellController: @escaping (ControlResponse) -> Void) {
     self.stageArea = stageArea
-    self.hasSessions = hasSessions
     self.broadcast = broadcast
     self.tellController = tellController
   }
 
+  /// Ends following with the session: what it was reading or sending stops, and the Touch Bar session ends.
+  func stop() {
+    stopped = true
+    [touchBarSync, focusFollow, caretFollow, appFollow].forEach { $0?.cancel() }
+    touchBarReader?.invalidate()
+  }
+
   /// Answers `fetchTouchBar` with the frontmost app's Touch Bar and every tab preview kept for it.
   func fetchTouchBar(reply: Reply) async {
-    guard let app = target ?? NSWorkspace.shared.frontmostApplication else { return }
+    guard let app = target ?? TargetApp.frontmost else { return }
     let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: true)
     lastSentTouchBar = (app.processIdentifier, snapshot.items)
     reply(.touchBar(pid: app.processIdentifier, items: snapshot.items))
@@ -103,7 +111,7 @@ final class FrontAppFeed {
     do throws(MenuBarError) {
       switch request {
       case .fetchMenuBar:
-        guard let app = target ?? NSWorkspace.shared.frontmostApplication else { return nil }
+        guard let app = target ?? TargetApp.frontmost else { return nil }
         return .menuBar(try await menuBar(of: app))
       case .fetchMenu(let processIdentifier, let index):
         let items = try await menuReader.items(ofMenu: index, in: processIdentifier)
@@ -120,34 +128,37 @@ final class FrontAppFeed {
     }
   }
 
-  func followFrontmostApp() async {
-    guard let app = NSWorkspace.shared.frontmostApplication, app != .current else { return }
+  /// Follows the app that came forward: its menu bar and Touch Bar go to the phones once it has settled. Another app coming
+  /// forward before that cancels this.
+  func followFrontmostApp() {
+    guard let app = TargetApp.frontmost else { return }
     target = app
-    touchBarSync?.cancel()
-    try? await Task.sleep(for: .milliseconds(80))
-    guard target == app else { return }
-    touchBarSync?.cancel()
-    let menuBar = (try? await menuBar(of: app))
-      ?? MenuBar(pid: app.processIdentifier, appName: app.localizedName, titles: [])
-    broadcast(.menuBar(menuBar))
-    let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: false)
-    lastSentTouchBar = (app.processIdentifier, snapshot.items)
-    broadcast(.touchBar(pid: app.processIdentifier, items: snapshot.items))
-    snapshot.previews.forEach(broadcast.blob)
-    // Cold-launched or heavy apps finish populating their Touch Bar and window content shortly after activation.
-    scheduleTouchBarSync(delay: .milliseconds(380), capturePreview: true)
+    appFollow?.cancel()
+    appFollow = Task {
+      try? await Task.sleep(for: .milliseconds(80))
+      guard !Task.isCancelled else { return }
+      touchBarSync?.cancel()
+      let menuBar = (try? await menuBar(of: app))
+        ?? MenuBar(pid: app.processIdentifier, appName: app.localizedName, titles: [])
+      guard !Task.isCancelled else { return }
+      broadcast(.menuBar(menuBar))
+      let snapshot = await touchBar(of: app, withEveryPreview: true, capturePreview: false)
+      guard !Task.isCancelled else { return }
+      lastSentTouchBar = (app.processIdentifier, snapshot.items)
+      broadcast(.touchBar(pid: app.processIdentifier, items: snapshot.items))
+      snapshot.previews.forEach(broadcast.blob)
+      // Cold-launched or heavy apps finish populating their Touch Bar and window content shortly after activation.
+      scheduleTouchBarSync(delay: .milliseconds(380), capturePreview: true)
+    }
   }
 
   /// Debounces Touch Bar reads across focus, UI, and title notifications, broadcasting only when items or previews change.
   func scheduleTouchBarSync(delay: Duration = .milliseconds(80), capturePreview: Bool = false) {
-    guard hasSessions() else { return }
+    guard !stopped else { return }
     touchBarSync?.cancel()
     touchBarSync = Task {
       try? await Task.sleep(for: delay)
-      guard !Task.isCancelled,
-            let app = NSWorkspace.shared.frontmostApplication,
-            app != .current
-      else { return }
+      guard !Task.isCancelled, let app = TargetApp.frontmost else { return }
       target = app
       let snapshot = await touchBar(of: app, withEveryPreview: false, capturePreview: capturePreview)
       guard !Task.isCancelled else { return }
@@ -188,23 +199,43 @@ final class FrontAppFeed {
     MenuBar(
       pid: app.processIdentifier,
       appName: app.localizedName,
-      titles: try await menuReader.titles(of: app.processIdentifier)
+      // The login window, in front while the Mac is locked, has no menu bar: it is not read, so no failure is reported.
+      titles: try await app.bundleIdentifier == "com.apple.loginwindow"
+        ? [] : menuReader.titles(of: app.processIdentifier)
     )
   }
 
-  /// Sends the operating phone the text input focus moved into once focus settles, or nil when it left one.
-  func followFocus() {
+  /// Sends the operating phone the text input focus is in once focus settles. A click that ended at `tapped` asks again
+  /// for the keyboard of the input it landed in, which the phone may have put away.
+  func followFocus(tapped: CGPoint? = nil) {
+    // An app coming forward on a click reports focus just after it; the click still counts.
+    pendingTap = tapped ?? pendingTap
     focusFollow?.cancel()
     focusFollow = Task {
       try? await Task.sleep(for: .milliseconds(150))
       guard !Task.isCancelled else { return }
-      let text = await FocusedText.current()
+      let element = await FocusedText.focusedElement()
       guard !Task.isCancelled else { return }
+      let text = element.flatMap(FocusedText.init)
+      let location = await text?.locate()
+      guard !Task.isCancelled else { return }
+      // Taken only here, with nothing awaited after it, so a superseded read leaves the click for the one replacing it.
+      let tap = pendingTap
+      pendingTap = nil
+      // Where no app shows focus at all, a click on an I-beam is taken for one in an input its app draws itself, as
+      // WeChat's.
+      let input = element == nil && tap != nil ? FocusedText.underPointer() : location
+      let clicked = tap.map { point in element == nil || input?.frame.contains(point) == true } ?? false
+      let newFocus = text != focusedText || clicked
       focusedText = text
-      focusedTextLocation = await text?.locate()
-      guard !Task.isCancelled else { return }
-      tellController(.textInputFocus(state: focusedTextLocation.flatMap(state(of:))))
+      tellInput(input.flatMap(state(of:)), newFocus: newFocus)
     }
+  }
+
+  /// A phone taking control has been told none of the input, so the input focus is sent to it.
+  func handOverTextInput() {
+    sentState = nil
+    followFocus()
   }
 
   /// Sends the operating phone where the focused input's insertion point went once it settles after a keystroke or a click.
@@ -212,12 +243,28 @@ final class FrontAppFeed {
     caretFollow?.cancel()
     caretFollow = Task {
       try? await Task.sleep(for: .milliseconds(30))
-      guard !Task.isCancelled, let location = await focusedText?.locate(), !Task.isCancelled else { return }
-      guard location != focusedTextLocation else { return }
-      focusedTextLocation = location
-      guard let state = state(of: location) else { return }
-      tellController(.textInputMoved(state: state))
+      // Typing never ends focus here, or the keyboard would drop mid-word and stay down until the next click; the input
+      // leaving the stage is for `followFocus` to tell.
+      guard !Task.isCancelled, let location = await focusedText?.locate(), !Task.isCancelled,
+        let state = state(of: location)
+      else { return }
+      tellInput(state, newFocus: false)
     }
+  }
+
+  /// Tells the operating phone the input focus is in, when that changed. `newFocus` is an input it has not been told of,
+  /// or one clicked, which asks for its keyboard again; otherwise the same input has only moved, or nothing changed.
+  private func tellInput(_ state: TextInputState?, newFocus: Bool) {
+    guard let state else {
+      guard sentState != nil else { return }
+      sentState = nil
+      tellController(.textInputFocus(state: nil))
+      return
+    }
+    let isFocus = newFocus || sentState == nil
+    guard isFocus || state != sentState else { return }
+    sentState = state
+    tellController(isFocus ? .textInputFocus(state: state) : .textInputMoved(state: state))
   }
 
   private func state(of location: FocusedText.Location) -> TextInputState? {

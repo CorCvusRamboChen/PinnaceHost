@@ -1,0 +1,102 @@
+import Darwin
+import Foundation
+
+/// The `claude` processes Pinnace runs, each on a pseudo-terminal the Host holds. The screen is never read: a thread's
+/// items come from its transcript, and the terminal takes only the phone's prompts and Esc.
+actor ClaudeTerminals {
+  private var terminals: [String: Terminal] = [:]
+
+  var ids: Set<String> { Set(terminals.keys) }
+
+  /// Runs `zsh -l` in `folder` with `claudeArguments`, which replaces itself with `claude`. The terminal is kept under
+  /// `id` until its process exits. `posix_spawn` rather than `forkpty`, which is unsafe in a multithreaded process.
+  func spawn(_ id: String, folder: String, claudeArguments: [String]) throws {
+    guard terminals[id] == nil else { throw AgentError.actionFailed("Claude is already running this session") }
+    let master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
+    guard master >= 0, grantpt(master) == 0, unlockpt(master) == 0 else {
+      close(master)
+      throw AgentError.actionFailed("Couldn't open a terminal for Claude")
+    }
+    let slave = open(String(cString: ptsname(master)), O_RDWR | O_NOCTTY | O_CLOEXEC)
+    guard slave >= 0 else {
+      close(master)
+      throw AgentError.actionFailed("Couldn't open a terminal for Claude")
+    }
+    var size = winsize(ws_row: 40, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0)
+    _ = ioctl(master, TIOCSWINSZ, &size)
+
+    var actions: posix_spawn_file_actions_t? = nil
+    posix_spawn_file_actions_init(&actions)
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    for descriptor in Int32(0)...2 {
+      posix_spawn_file_actions_adddup2(&actions, slave, descriptor)
+    }
+    posix_spawn_file_actions_addchdir_np(&actions, folder)
+    var attributes: posix_spawnattr_t? = nil
+    posix_spawnattr_init(&attributes)
+    defer { posix_spawnattr_destroy(&attributes) }
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+
+    let argv = (["/bin/zsh", "-l", "-c", "exec claude \"$@\"", "zsh"] + claudeArguments).map { strdup($0) } + [nil]
+    let environment = [
+      "HOME=\(NSHomeDirectory())", "USER=\(NSUserName())", "LOGNAME=\(NSUserName())", "SHELL=/bin/zsh",
+      "TERM=xterm-256color", "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+    ]
+    let envp = environment.map { strdup($0) } + [nil]
+    var pid: pid_t = 0
+    let spawned = posix_spawn(&pid, "/bin/zsh", &actions, &attributes, argv, envp)
+    argv.forEach { free($0) }
+    envp.forEach { free($0) }
+    close(slave)
+    guard spawned == 0 else {
+      close(master)
+      throw AgentError.actionFailed("Couldn't start Claude")
+    }
+
+    // The reader owns `master`; writes go through a duplicate, so the two never race over one descriptor.
+    terminals[id] = Terminal(pid: pid, writer: fcntl(master, F_DUPFD_CLOEXEC, 0))
+    DispatchQueue.global().async { Self.drain(master) }
+    let child = pid
+    DispatchQueue.global().async { [self] in
+      var status: Int32 = 0
+      waitpid(child, &status, 0)
+      Task { await self.exited(id, child) }
+    }
+  }
+
+  /// Types `text` into the session's terminal, as keys pressed one after another.
+  func type(_ text: String, into id: String) throws {
+    guard let terminal = terminals[id] else { throw AgentError.readOnly }
+    var rest = Array(text.utf8)[...]
+    while !rest.isEmpty {
+      let sent = rest.withUnsafeBytes { write(terminal.writer, $0.baseAddress, $0.count) }
+      guard sent > 0 else { throw AgentError.actionFailed("Claude's terminal has closed") }
+      rest = rest.dropFirst(sent)
+    }
+  }
+
+  /// Kills the process; its terminal is forgotten when the process is reaped.
+  func stop(_ id: String) {
+    guard let terminal = terminals[id] else { return }
+    kill(terminal.pid, SIGKILL)
+  }
+
+  /// Claude writes to its terminal all the time, so its output is read and dropped to keep it from filling. The reader
+  /// ends when the last holder of the terminal's child side closes it.
+  private nonisolated static func drain(_ master: Int32) {
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while buffer.withUnsafeMutableBytes({ read(master, $0.baseAddress, $0.count) }) > 0 {}
+    close(master)
+  }
+
+  private func exited(_ id: String, _ pid: pid_t) {
+    guard let terminal = terminals[id], terminal.pid == pid else { return }
+    close(terminal.writer)
+    terminals[id] = nil
+  }
+}
+
+private struct Terminal {
+  let pid: pid_t
+  let writer: Int32
+}

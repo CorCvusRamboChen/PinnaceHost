@@ -391,9 +391,13 @@ impl Trust {
         if !Self::is_open(&state, Instant::now()) {
             return Some(AuthenticationFailure::PairingClosed);
         }
+        // The password after the code wouldn't be checked.
+        if !state.limiter.may_check_password(Instant::now()) {
+            return Some(AuthenticationFailure::PasswordLocked);
+        }
         let window = state.window.as_mut()?;
         if window.codes.failures >= CodeSchedule::MAX_FAILURES {
-            return Some(AuthenticationFailure::TooManyAttempts);
+            return Some(AuthenticationFailure::CodesUsedUp);
         }
         window.typing_client = Some(client.name.clone());
         None
@@ -477,7 +481,7 @@ impl Trust {
     ) -> Option<AuthenticationFailure> {
         let wait = self.state().limiter.wait_left(key, source, Instant::now());
         if wait > LONGEST_PASSWORD_WAIT {
-            return Some(AuthenticationFailure::TooManyAttempts);
+            return Some(AuthenticationFailure::PasswordLocked);
         }
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
@@ -490,7 +494,7 @@ impl Trust {
             return Some(AuthenticationFailure::PairingClosed);
         }
         if !self.state().limiter.may_ask(key, source, Instant::now()) {
-            return Some(AuthenticationFailure::TooManyAttempts);
+            return Some(AuthenticationFailure::PasswordLocked);
         }
         // Another phone's password is being checked: wait for it, a few seconds at most.
         for _ in 0..50 {
@@ -501,8 +505,11 @@ impl Trust {
         }
         {
             let mut state = self.state();
-            if state.limiter.checking || !state.limiter.may_check_password(Instant::now()) {
-                return Some(AuthenticationFailure::TooManyAttempts);
+            if state.limiter.checking {
+                return Some(AuthenticationFailure::PasswordBusy);
+            }
+            if !state.limiter.may_check_password(Instant::now()) {
+                return Some(AuthenticationFailure::PasswordLocked);
             }
             state.limiter.checking = true;
         }
@@ -514,7 +521,7 @@ impl Trust {
         if !checked.unwrap_or(false) {
             state.limiter.failed(key, source, now);
             if !state.limiter.may_check_password(now) {
-                return Some(AuthenticationFailure::TooManyAttempts);
+                return Some(AuthenticationFailure::PasswordLocked);
             }
             if let Some(window) = state.window.as_mut() {
                 window.end = window.end.max(now + PASSWORD_TIME);

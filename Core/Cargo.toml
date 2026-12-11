@@ -42,7 +42,11 @@ x509-parser = "0.18.1"
 zeroize = "1.8"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.26.4", default-features = false, features = ["resource"] }
+nix = { version = "0.26.4", default-features = false, features = ["net", "resource"] }
+
+[target.'cfg(windows)'.dependencies]
+# The network adapters, for the Tailnet's LAN endpoints: nix's getifaddrs is Unix only.
+if-addrs = "0.15"
 
 
 [workspace]

@@ -70,7 +70,7 @@ extension AppLauncher {
   private func windows() async -> [LauncherWindow] {
     let apps = Dictionary(
       NSWorkspace.shared.runningApplications
-        .filter { $0.activationPolicy == .regular && $0.processIdentifier != getpid() }
+        .filter { $0.activationPolicy == .regular && TargetApp.allows($0) }
         .map { ($0.processIdentifier, $0) },
       uniquingKeysWith: { first, _ in first }
     )
@@ -110,6 +110,11 @@ extension AppLauncher {
         titles.merge(found, uniquingKeysWith: { first, _ in first })
       }
     }
+    // Apps such as WeChat and QQ keep windows ordered out that carry the app's title and show nothing; WeChat tells AX
+    // of no window at all, its main one included.
+    let restorable = WindowServer.restorable(candidates.compactMap { window in
+      window[kCGWindowIsOnscreen as String] as? Bool == true ? nil : window[kCGWindowNumber as String] as? UInt32
+    })
     return candidates.compactMap { window in
       guard let id = window[kCGWindowNumber as String] as? UInt32,
             let processIdentifier = window[kCGWindowOwnerPID as String] as? Int32,
@@ -118,8 +123,11 @@ extension AppLauncher {
               .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) })
       else { return nil }
       let title = titles[id].flatMap { $0.isEmpty ? nil : $0 } ?? window[kCGWindowName as String] as? String ?? ""
-      // Windows on other Spaces aren't in AX, so they're kept only when Screen Recording gives their title.
-      guard titles[id] != nil || !title.isEmpty else { return nil }
+      // Windows on other Spaces aren't in AX, so they're kept only when Screen Recording gives their title, and when a
+      // person can bring them up. A hidden app's windows are all off screen, so it keeps every titled one.
+      guard titles[id] != nil
+        || !title.isEmpty && (window[kCGWindowIsOnscreen as String] as? Bool == true || restorable.contains(id) || app.isHidden)
+      else { return nil }
       return LauncherWindow(
         id: id,
         pid: processIdentifier,
@@ -147,8 +155,7 @@ extension AppLauncher {
             seen.insert(url.path).inserted
       else { return nil }
       let identifier = Bundle(url: url)?.bundleIdentifier
-      // The phone's launcher already is what the Apps (Launchpad) tile opens.
-      guard identifier != "com.apple.apps.launcher", identifier != "com.apple.launchpad.launcher" else { return nil }
+      guard TargetApp.allows(url: url, bundleIdentifier: identifier) else { return nil }
       let fileName = url.deletingPathExtension().lastPathComponent
       return DockApp(
         path: url.path,
@@ -171,15 +178,12 @@ extension AppLauncher {
         // Menu bar extras and background agents have no window to show.
         guard !flag("LSUIElement"), !flag("LSBackgroundOnly") else { return nil }
         let identifier = info["CFBundleIdentifier"] as? String
-        guard seen.insert(identifier ?? url.path).inserted else { return nil }
+        guard TargetApp.allows(url: url, bundleIdentifier: identifier), seen.insert(identifier ?? url.path).inserted
+        else { return nil }
         let fileName = url.deletingPathExtension().lastPathComponent
         // FileManager.displayName follows this process's localization, not the user's, so the localized name is read
         // from the bundle's InfoPlist table in the user's language. A missing key comes back unchanged.
-        let languages = Bundle.preferredLocalizations(from: bundle.localizations, forPreferences: Locale.preferredLanguages)
-          .prefix(1).map { Locale.Language(identifier: $0) }
-        let name = ["CFBundleDisplayName", "CFBundleName"].lazy
-          .map { ($0, bundle.localizedString(forKey: $0, value: nil, table: "InfoPlist", localizations: languages)) }
-          .first { key, value in value != key && !value.isEmpty }?.1
+        let name = Self.localizedAppName(in: bundle)
         return LauncherApp(
           path: url.path,
           name: name ?? fileName,
@@ -187,6 +191,37 @@ extension AppLauncher {
         )
       }
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }
+
+  private static func localizedAppName(in bundle: Bundle) -> String? {
+    let keys = ["CFBundleDisplayName", "CFBundleName"]
+    let preferred = Bundle.preferredLocalizations(
+      from: bundle.localizations, forPreferences: Locale.preferredLanguages
+    ).first
+    if #available(macOS 15.4, *) {
+      let languages = preferred.map { [Locale.Language(identifier: $0)] } ?? []
+      return keys.lazy
+        .map { ($0, bundle.localizedString(forKey: $0, value: nil, table: "InfoPlist", localizations: languages)) }
+        .first { key, value in value != key && !value.isEmpty }?.1
+    }
+    if let preferred {
+      let table: [String: String]? = if let url = bundle.url(
+        forResource: "InfoPlist", withExtension: "strings", subdirectory: nil, localization: preferred
+      ), let strings = NSDictionary(contentsOf: url) as? [String: String] {
+        strings
+      } else if let url = bundle.url(forResource: "InfoPlist", withExtension: "loctable"),
+                let loctable = NSDictionary(contentsOf: url) as? [String: Any] {
+        loctable[preferred] as? [String: String]
+      } else {
+        nil
+      }
+      if let table, let match = keys.lazy.compactMap({ table[$0] }).first(where: { !$0.isEmpty }) {
+        return match
+      }
+    }
+    return keys.lazy
+      .map { ($0, bundle.localizedString(forKey: $0, value: nil, table: "InfoPlist")) }
+      .first { key, value in value != key && !value.isEmpty }?.1
   }
 
   /// App bundles in `directory` and, `depth` levels down, in its subfolders, such as Utilities.

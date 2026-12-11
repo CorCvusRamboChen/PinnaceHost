@@ -7,7 +7,7 @@
 //! back to, as after a dropped connection. While any phone is connected, and while the spare is kept, the PC doesn't
 //! sleep or turn its displays off: a sleeping PC draws nothing to capture.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -56,8 +56,8 @@ struct Spare {
 #[derive(Default)]
 struct Inner {
     viewers: HashMap<u64, Viewer>,
-    /// Sessions whose phone went while the stage was being made for them.
-    gone: HashSet<u64>,
+    /// Sessions whose phone went while the stage was being made for them, and whether it may come back.
+    gone: HashMap<u64, bool>,
     controller: Option<u64>,
     /// The phone's own display the stage is, and the points it was made for.
     display: Option<VirtualDisplay>,
@@ -172,11 +172,11 @@ impl Hub {
         }
         let mut inner = self.inner();
         let stage = inner.stage.expect("made above");
-        if inner.gone.remove(&id) {
-            // Gone while the stage was made: it may be the only one, whose stage goes as the spare.
+        if let Some(spare) = inner.gone.remove(&id) {
+            // Gone while the stage was made: it may be the only one, whose stage goes as the spare if it may come back.
             inner.viewers.insert(id, Viewer { key: key.to_owned(), name: name.to_owned(), tell });
             drop(inner);
-            self.leave(id);
+            self.leave(id, spare);
             return Err("the phone went".into());
         }
         if inner.viewers.is_empty() {
@@ -219,14 +219,15 @@ impl Hub {
         }
     }
 
-    /// Session `id` ended: when it was the last, the stage is kept as the spare for a while, the pointer goes back
-    /// where it was, and the PC may sleep again once the spare is gone.
-    pub fn leave(self: &Arc<Self>, id: u64) {
+    /// Session `id` ended: when it was the last, the pointer goes back where it was, and the stage is kept as the spare
+    /// for a while when `spare` (a dropped connection may come back), removed at once otherwise. The PC may sleep again
+    /// once no display is left.
+    pub fn leave(self: &Arc<Self>, id: u64, spare: bool) {
         let mut inner = self.inner();
         if inner.viewers.remove(&id).is_none() {
             // A stage is being made, maybe for this session: it is turned away once it is.
             if self.making.try_lock().is_err() {
-                inner.gone.insert(id);
+                inner.gone.insert(id, spare);
             }
             return;
         }
@@ -258,6 +259,13 @@ impl Hub {
             inner.awake = None;
             return;
         };
+        if !spare {
+            inner.awake = None;
+            drop(inner);
+            drop(display);
+            log::info!("The phone left; its display is gone");
+            return;
+        }
         inner.generation += 1;
         let generation = inner.generation;
         inner.spare = Some(Spare { display, points, generation });

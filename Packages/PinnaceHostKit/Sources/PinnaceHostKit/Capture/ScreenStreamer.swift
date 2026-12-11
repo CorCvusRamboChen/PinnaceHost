@@ -15,7 +15,7 @@ private let log = Logger.host("ScreenStreamer")
 /// sharp as the link allows. The phone's most is the target: the phone sets it to its level's ceiling on a network
 /// whose data costs nothing, and to its floor on a metered one. The bitrate starts at `initialBitrate` and climbs
 /// rapidly until a queue or slow frame shows the link's ceiling, so a LAN reaches the ceiling within half a second
-/// without swamping a slower link. It holds while the screen is still, drops in one step to the link's measured speed
+/// without swamping a slower link. It holds while the screen is still, drops in one step to what the phone received
 /// once frames queue, and climbs back whenever a large frame or steady motion shows room. The frame rate follows the
 /// bitrate; the video's size and chroma only step down once it has stayed low. For a phone with an HDR screen the video
 /// is 10-bit Display P3 with HLG throughout, from ScreenCaptureKit's canonical HDR capture. Everything runs on `queue`,
@@ -36,6 +36,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   private let queue: DispatchQueue
   private let send: (RelayChannel, Data) -> Void
   private let onQuality: (StreamQuality) -> Void
+  /// The encoder couldn't be made, so the stream stopped; the session reports it to the phone.
+  private let onFailure: (Failure) -> Void
   /// Video bytes the session has yet to hand to the network.
   private let backlog: () -> Int
   private var stream: SCStream?
@@ -57,8 +59,25 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// already encodes at its native pixel ratio (< 1.0) even at the top tier.
   private var ladderScale = 1.0
   private var quality: StreamQuality
-  private var encoder: VTCompressionSession?
-  private var encoderFormat: (width: Int, height: Int, pixelFormat: OSType)?
+  /// The encoder, the size and pixel format of the frames it was made for, and whether each frame is flushed through it.
+  /// Replacing or clearing it first emits the frames still in the old one, so each reports back and `encoding` drains.
+  /// Invalidating with frames in flight may leave some unreported, and each one left counted holds every later frame.
+  private var encoder: (
+    session: VTCompressionSession,
+    format: (width: Int, height: Int, pixelFormat: OSType),
+    flushesPerFrame: Bool
+  )? {
+    didSet {
+      guard let old = oldValue?.session else { return }
+      VTCompressionSessionCompleteFrames(old, untilPresentationTimeStamp: .invalid)
+      VTCompressionSessionInvalidate(old)
+    }
+  }
+  private static let intelGPUEncoder = "com.apple.videotoolbox.videoencoder.hevc.gva"
+  #if arch(x86_64)
+  /// Set when the default Intel encoder rejects a frame (`kVTPropertyNotSupportedErr`) so the next frame retries `hevc.gva`.
+  private var useIntelGPUEncoder = false
+  #endif
   private var audio: AudioEncoder?
   /// The Mac's sound, tapped for as long as the stream runs, which also keeps the Mac's own output muted.
   private var systemAudio: SystemAudioTap?
@@ -70,6 +89,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// The last frame encoded, encoded again a few times once the screen stops changing, each pass sharper than the
   /// one before at the same bitrate.
   private var last: (frame: CVPixelBuffer, time: ContinuousClock.Instant, passes: Int)?
+  /// Frames in the encoder. At two the next waits in `pending`, so one that never reported back would hold them all.
   private var encoding = 0
   /// The next video packet's `VideoPacket.sequence`.
   private var sequence: UInt32 = 0
@@ -91,6 +111,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   /// Why the frame in `pending` wasn't encoded when it last could have been. A newer frame replaces it, and the log
   /// counts it under this.
   private var held = Skip.pacing
+  /// Frames replaced while held for the backlog since the last report; see `report`.
+  private var skippedForBacklog = 0
 
   /// Why a captured frame never reached the phone.
   private enum Skip: String, CaseIterable {
@@ -129,6 +151,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     queue: DispatchQueue,
     send: @escaping (RelayChannel, Data) -> Void,
     onQuality: @escaping (StreamQuality) -> Void,
+    onFailure: @escaping (Failure) -> Void,
     backlog: @escaping () -> Int
   ) {
     self.displayID = displayID
@@ -143,6 +166,7 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     self.queue = queue
     self.send = send
     self.onQuality = onQuality
+    self.onFailure = onFailure
     self.backlog = backlog
     let start = Self.initialBitrate(for: maxBitrate)
     quality = StreamQuality(bitrate: start, fps: 30, fullChroma: false, scale: 1, hdr: highDynamicRange, size: areaSize)
@@ -154,13 +178,19 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
   /// Starts capturing. A display just made takes a moment to be shareable, so this waits up to two seconds for it.
   public func start() async throws {
+    let asked = ContinuousClock.now
     var shared: (content: SCShareableContent, display: SCDisplay)?
+    var listed: [CGDirectDisplayID] = []
     for _ in 0..<20 where shared == nil {
       let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+      listed = content.displays.map(\.displayID)
       shared = content.displays.first { $0.displayID == displayID }.map { (content, $0) }
       if shared == nil { try await Task.sleep(for: .milliseconds(100)) }
     }
-    guard let shared else { throw StreamerError.displayNotShareable }
+    guard let shared else {
+      log.error("ScreenCaptureKit never listed display \(self.displayID); it listed \(listed, privacy: .public)")
+      throw StreamerError.displayNotShareable
+    }
     // The wallpaper's apps are left out, so windows sit on black, which the video carries for almost nothing. Leaving out apps rather
     // than windows covers the wallpaper windows a display change makes anew, and keeps the capture a full display's:
     // a capture of chosen windows would put a "being viewed" badge in place of every window's buttons.
@@ -195,7 +225,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       wake()
     }
     let base = captureBaseSize()
-    log.info("Capturing display \(self.displayID) at \(base.width)x\(base.height) (area \(self.areaSize.width)x\(self.areaSize.height)pt)")
+    log.info(
+      "Capturing display \(self.displayID) at \(base.width)x\(base.height) (area \(self.areaSize.width)x\(self.areaSize.height)pt), \(ContinuousClock.now - asked, privacy: .public) after asking"
+    )
   }
 
   public func stop() {
@@ -208,7 +240,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     stream = nil
     systemAudio?.stop()
     systemAudio = nil
-    encoder.map(VTCompressionSessionInvalidate)
     encoder = nil
   }
 
@@ -246,7 +277,6 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public func setFitsContent(_ fits: Bool) {
     guard fits != fitsContent else { return }
     fitsContent = fits
-    encoder.map(VTCompressionSessionInvalidate)
     encoder = nil
     change(bitrate: quality.bitrate, because: "fitting content turned \(fits ? "on" : "off")")
   }
@@ -267,6 +297,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   public func report(_ report: ReceiverReport) {
     let now = ContinuousClock.now
     let link = report.capacity.map { $0 * 7 / 10 }
+    // Read before the guard below, so frames replaced during a restart don't carry into the next report.
+    let skipped = skippedForBacklog
+    skippedForBacklog = 0
     second.delay = report.queueDelay
     second.link = report.capacity ?? second.link
     // The frames the capture's restart held up arrive late without the network being at fault, and a few small frames
@@ -291,18 +324,32 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       measured = true
       return
     }
+    // Video waiting on the Mac is a queue the phone's reports don't show, so their delay can read zero while frames are
+    // held back. The allowed burst (`burstLimit`) replaces frames too, so only a link that carried less than the bitrate
+    // is cut. The backlog takes a moment to drain after a cut, hence a second between cuts.
+    // What the phone received in this report's window is the link's real speed. The bytes the Mac has handed to the
+    // network overstate it, as they wait in the network's buffers.
+    let delivered = report.bytes * 8000 / max(report.milliseconds, 1)
+    if skipped > 1, now - lastCut > .seconds(1), delivered < quality.bitrate {
+      lastCut = now
+      measured = true
+      return change(
+        bitrate: max(delivered, quality.bitrate / 2),
+        because: "\(skipped) frames skipped behind video waiting on the Mac; the phone received \(delivered / 1000) kbps"
+      )
+    }
     guard rise < 10, now - lastCut > .seconds(2) else {
       return change(bitrate: quality.bitrate, because: "holding after a cut or a rising delay")
     }
     // Motion that kept arriving without a queue building shows room too, though not how much: a link too fast for any
     // frame to take measurably long, as on a LAN (where frames finish in < 1.5 ms so `capacity` is nil), shows it only
-    // this way. Before any queue or slow frame has been seen (`!measured`), double each 250 ms report so a fast scroll
-    // reaches the ceiling within half a second; once a ceiling has been felt (`measured`), probe gently at +25%.
-    let flowing = report.bytes * 8000 / max(report.milliseconds, 1) >= quality.bitrate / 10
-    let blindClimb = measured ? quality.bitrate * 5 / 4 : quality.bitrate * 2
-    let target = link ?? (flowing ? blindClimb : quality.bitrate)
+    // this way. Before any link speed or queue has been seen, double each 250 ms report so a fast scroll reaches the
+    // ceiling within half a second. After that every climb probes at +25% a report, link-shown ones too: a burst can
+    // show far more than the link carries (202 Mbps one second, about 6 Mbps two seconds later).
+    let flowing = delivered >= quality.bitrate / 10
+    let target = link ?? (flowing ? quality.bitrate * 2 : quality.bitrate)
     change(
-      bitrate: measured ? max(target, quality.bitrate) : target,
+      bitrate: measured || link != nil ? min(max(target, quality.bitrate), quality.bitrate * 5 / 4) : target,
       because: link.map { "the link showed \($0 / 1000) kbps" } ?? (flowing ? "video flowing without a queue" : "nothing to go by")
     )
     measured = measured || link != nil
@@ -311,6 +358,8 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
   // MARK: SCStreamOutput
 
   public func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+    // Frames still queued when the stream stopped, after an encoder failure or `stop()`, go nowhere.
+    guard !isStopped else { return }
     switch type {
     case .screen:
       let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
@@ -318,7 +367,10 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
       // Frames that only say nothing changed carry no picture.
       guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue, let frame = sample.imageBuffer
       else { return }
-      if pending != nil { second.skipped[held, default: 0] += 1 }
+      if pending != nil {
+        second.skipped[held, default: 0] += 1
+        if held == .backlog { skippedForBacklog += 1 }
+      }
       pending = frame
       encodePending()
       wake()
@@ -380,11 +432,11 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let waiting = backlog()
     second.backlog = max(second.backlog, waiting)
     // At the capture's full 60 fps `SCStream` already paces frames at 1/60 s, so gating again at 13.3 ms only turns
-    // slight compositor jitter into beat-frequency holds. Also give `backlog` ~31 ms (~2 frames) of headroom so QUIC's
-    // 10 ms delayed ACKs don't falsely skip scroll frames on an idle LAN.
+    // slight compositor jitter into beat-frequency holds. Also give `backlog` ~31 ms (`bitrate / 256` bytes, ~2 frames)
+    // of headroom so QUIC's 10 ms delayed ACKs don't falsely skip scroll frames on an idle LAN.
     let hold: Skip? = if quality.fps < 60 && now - lastEncode < .seconds(0.8 / Double(quality.fps)) { .pacing }
       else if encoding >= 2 { .encoder }
-      else if waiting >= max(256 << 10, quality.bitrate / 32) { .backlog }
+      else if waiting >= max(256 << 10, quality.bitrate / 256) { .backlog }
       else { nil }
     if let hold {
       held = hold
@@ -397,8 +449,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     let keyframe = needsKeyframe
     needsKeyframe = false
     encoding += 1
+    let pts = CMClockGetTime(CMClockGetHostTimeClock())
     VTCompressionSessionEncodeFrame(
-      encoder, imageBuffer: frame, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+      encoder, imageBuffer: frame, presentationTimeStamp: pts,
       duration: .invalid, frameProperties: keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil,
       infoFlagsOut: nil
     ) { [weak self] status, _, sample in
@@ -414,6 +467,15 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
           return
         }
         guard status == noErr, var packet else {
+          #if arch(x86_64)
+          if status == kVTPropertyNotSupportedErr, !useIntelGPUEncoder {
+            log.notice("Default HEVC encoder failed with \(status); switching to Intel GPU encoder")
+            useIntelGPUEncoder = true
+            self.encoder = nil
+            needsKeyframe = true
+            return
+          }
+          #endif
           log.error("Encoding failed: \(status)")
           needsKeyframe = true
           return
@@ -428,27 +490,27 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
         send(.video, encoded)
       }
     }
+    // `hevc.gva` holds two frames before it emits the first, so each frame is flushed through it to come out now.
+    if self.encoder?.flushesPerFrame == true { VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: pts) }
   }
 
-  /// The encoder for frames like `frame`, made anew when their size or format changes; the new one starts with a
-  /// keyframe that carries the new parameter sets.
+  /// The encoder for frames like `frame`, made anew when their size or format changes. Its first frame is a keyframe,
+  /// which carries the new parameter sets.
   private func encoder(for frame: CVPixelBuffer) -> VTCompressionSession? {
-    let format = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame), CVPixelBufferGetPixelFormatType(frame))
-    if let encoder, let encoderFormat, encoderFormat == format { return encoder }
-    encoder.map(VTCompressionSessionInvalidate)
-    encoder = nil
-    var session: VTCompressionSession?
-    let status = VTCompressionSessionCreate(
-      allocator: nil, width: Int32(format.0), height: Int32(format.1), codecType: kCMVideoCodecType_HEVC,
-      encoderSpecification: [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary,
-      imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil,
-      compressionSessionOut: &session
+    let format = (
+      width: CVPixelBufferGetWidth(frame),
+      height: CVPixelBufferGetHeight(frame),
+      pixelFormat: CVPixelBufferGetPixelFormatType(frame)
     )
-    guard status == noErr, let session else {
-      log.error("VTCompressionSessionCreate failed: \(status)")
+    if let encoder, encoder.format == format { return encoder.session }
+    guard let session = makeSession(width: format.width, height: format.height) else {
+      log.error("No HEVC encoder for \(format.width)x\(format.height)")
+      // Without an encoder every frame would be dropped in silence, so the phone is told and the stream stops.
+      onFailure(.other(detail: "The Mac couldn't start its video encoder"))
+      stop()
       return nil
     }
-    let fullChroma = format.2 == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
+    let fullChroma = format.pixelFormat == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
     [
       kVTCompressionPropertyKey_RealTime: true,
       kVTCompressionPropertyKey_AllowFrameReordering: false,
@@ -469,13 +531,40 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // this saved 12 to 17% of the bits, and nothing on a picture changing all over, which needs all it gets anyway.
     if fitsContent { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MinAllowedFrameQP, value: 22 as CFNumber) }
     VTCompressionSessionPrepareToEncodeFrames(session)
+    var encoderID: Unmanaged<CFTypeRef>?
+    VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_EncoderID, allocator: nil, valueOut: &encoderID)
+    let id = encoderID?.takeRetainedValue() as? String
     log.info(
-      "Encoder \(format.0)x\(format.1) \(fullChroma ? "4:4:4" : "4:2:0") \(self.highDynamicRange ? "HDR" : "SDR") at \(self.quality.bitrate) bps\(self.fitsContent ? ", fitting content" : "")"
+      "Encoder \(id ?? "?", privacy: .public) \(format.width)x\(format.height) \(fullChroma ? "4:4:4" : "4:2:0", privacy: .public) \(self.highDynamicRange ? "HDR" : "SDR", privacy: .public) at \(self.quality.bitrate) bps\(self.fitsContent ? ", fitting content" : "", privacy: .public)"
     )
-    encoder = session
-    encoderFormat = format
-    needsKeyframe = true
+    encoder = (session, format, id == Self.intelGPUEncoder)
     return session
+  }
+
+  /// A session for frames `width` by `height`. Apple silicon takes low-latency rate control. Intel's HEVC refuses it, so
+  /// an Intel Mac runs without it, and takes the default encoder first, the T2's `hevc.ave` where there is one, which
+  /// emits each frame as it comes. The Intel GPU's `hevc.gva` refuses to emit before it holds two frames, so each frame
+  /// is flushed through it, at 50 to 60 ms a frame: it is for Macs without a T2, and for a default encoder that can't be
+  /// made or whose encodes fail with `kVTPropertyNotSupportedErr` (crbug 580153607).
+  private func makeSession(width: Int, height: Int) -> VTCompressionSession? {
+    #if arch(x86_64)
+    let intelGPU: [CFString: Any] = [kVTVideoEncoderSpecification_EncoderID: Self.intelGPUEncoder as CFString]
+    return (useIntelGPUEncoder ? [intelGPU, [:]] : [[:], intelGPU])
+      .firstNonNil { createSession(width: width, height: height, specification: $0) }
+    #else
+    return createSession(width: width, height: height, specification: [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true])
+    #endif
+  }
+
+  private func createSession(width: Int, height: Int, specification: [CFString: Any]) -> VTCompressionSession? {
+    var session: VTCompressionSession?
+    let status = VTCompressionSessionCreate(
+      allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_HEVC,
+      encoderSpecification: specification as CFDictionary,
+      imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil,
+      compressionSessionOut: &session
+    )
+    return status == noErr ? session : nil
   }
 
   // MARK: Quality
@@ -502,9 +591,9 @@ public final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @
     ladderScale = candidate.tierScale
     quality = next
     if let encoder {
-      VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_AverageBitRate, value: next.bitrate as CFNumber)
-      VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_DataRateLimits, value: Self.burstLimit(next.bitrate))
-      VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: next.fps as CFNumber)
+      VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_AverageBitRate, value: next.bitrate as CFNumber)
+      VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_DataRateLimits, value: Self.burstLimit(next.bitrate))
+      VTSessionSetProperty(encoder.session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: next.fps as CFNumber)
     }
     if reshaped { reconfigure() }
     onQuality(next)
@@ -629,7 +718,7 @@ public enum StreamerError: Error, CustomStringConvertible {
   /// The case a client words for the person.
   public var failure: Failure {
     switch self {
-    case .displayNotShareable: .screenRecording
+    case .displayNotShareable: .virtualDisplay
     case .audioTapUnavailable: .audioRecording
     }
   }

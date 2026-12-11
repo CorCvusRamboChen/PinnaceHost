@@ -1,9 +1,22 @@
 import ApplicationServices
 import CoreGraphics
+import Darwin
 
 /// Accessibility attributes read and written the same way everywhere in the host. Each call is a synchronous round trip
 /// to the element's app, which stalls while that app is busy, so callers run them off the main actor.
 extension AXUIElement {
+  /// Root Accessibility element of a targetable guest app; `nil` for the host process itself, whose AX calls bypass
+  /// Mach IPC and would execute inside `AppKit` on the caller's background thread.
+  static func guestApplication(_ pid: pid_t) -> AXUIElement? {
+    TargetApp.allows(pid: pid) ? AXUIElementCreateApplication(pid) : nil
+  }
+
+  /// Whether this element belongs to a guest process rather than the host itself (local check, zero IPC).
+  var isGuestElement: Bool {
+    var id: pid_t = 0
+    return AXUIElementGetPid(self, &id) == .success && TargetApp.allows(pid: id)
+  }
+
   /// The attribute's value, or nil when the element has none or its app didn't answer.
   func value(_ name: String) -> CFTypeRef? {
     var raw: CFTypeRef?

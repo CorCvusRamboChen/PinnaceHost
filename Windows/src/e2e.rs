@@ -14,13 +14,33 @@ use pinnace_ffi::codec::{
     DisplaySize, HostPlatform, Integer, PasskeyRole, ROUNDS, SessionOptions, SessionRole, VideoCodec, decode_blob,
     decode_response, decode_video_header, encode_request, passkey_bit, passkey_commitment, passkey_opens,
 };
-use pinnace_ffi::{Connection, Frame, Identity, Listener, connect};
+use pinnace_ffi::{Connection, Frame, Identity, Listener, PathGroup};
 use rand::RngCore;
 
 use crate::server::Host;
 use crate::trust::Trust;
 
 const PASSWORD: &str = "correct horse battery staple";
+
+/// A connection as a phone makes one, over a group of ways to the host that holds just this address.
+struct Connected {
+    connection: Arc<Connection>,
+    _ways: Arc<PathGroup>,
+}
+
+impl std::ops::Deref for Connected {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+async fn connect(identity: Arc<Identity>, host: String, port: u16, host_key: Option<String>) -> Connected {
+    let ways = PathGroup::new(identity, host_key.map(|key| vec![key])).unwrap();
+    ways.add_address(host, port).await.unwrap();
+    Connected { connection: ways.connect().await.unwrap(), _ways: ways }
+}
 
 fn client() -> ClientInfo {
     ClientInfo { name: "Test iPhone".into(), kind: DeviceKind::Iphone }
@@ -81,7 +101,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
     let phone_key = phone.key();
 
     // A stranger, with the pairing window closed, is turned away before anything is asked.
-    let stranger = connect(Identity::generate().unwrap(), "127.0.0.1".into(), port, None).await.unwrap();
+    let stranger = connect(Identity::generate().unwrap(), "127.0.0.1".into(), port, None).await;
     assert!(matches!(
         reply(&stranger).await,
         ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::PairingClosed }
@@ -89,7 +109,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
 
     // Pairing: the code the PC shows, proven a bit at a time.
     trust.open_pairing_window();
-    let connection = connect(Arc::clone(&phone), "127.0.0.1".into(), port, Some(host_key.clone())).await.unwrap();
+    let connection = connect(Arc::clone(&phone), "127.0.0.1".into(), port, Some(host_key.clone())).await;
     assert!(matches!(reply(&connection).await, ControlResponse::PairingRequired {}));
     send(&connection, ControlRequest::RequestCode { client: client() }).await;
     assert!(matches!(reply(&connection).await, ControlResponse::EnterCode {}));
@@ -220,7 +240,7 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
 
     // Another connection watches the same stage, as a second phone would, and then takes over: each hears who
     // operates the PC.
-    let watcher = connect(Arc::clone(&phone), "127.0.0.1".into(), port, Some(host_key.clone())).await.unwrap();
+    let watcher = connect(Arc::clone(&phone), "127.0.0.1".into(), port, Some(host_key.clone())).await;
     let ControlResponse::Hello { host } = reply(&watcher).await else { panic!("the watcher is let in") };
     assert_eq!(host.controller, None, "the same device operating is no other");
     send(&watcher, ControlRequest::BeginSession { options, role: SessionRole::Observe }).await;
@@ -236,11 +256,13 @@ async fn a_phone_pairs_gets_in_and_sees_the_screen() {
     until(&watcher, |told| matches!(told, ControlResponse::Controller { controller: Controller::You {}, .. })).await;
     until(&connection, |told| matches!(told, ControlResponse::Controller { controller: Controller::Other { .. }, .. }))
         .await;
+    // The phone ends its session on purpose; the watcher just goes.
+    send(&connection, ControlRequest::Leave {}).await;
     watcher.close();
     connection.close();
 
     // Back again: an approved phone is let in at once.
-    let again = connect(phone, "127.0.0.1".into(), port, Some(host_key)).await.unwrap();
+    let again = connect(phone, "127.0.0.1".into(), port, Some(host_key)).await;
     assert!(matches!(reply(&again).await, ControlResponse::Hello { .. }));
 
     // Requests out of their phase end the connection.

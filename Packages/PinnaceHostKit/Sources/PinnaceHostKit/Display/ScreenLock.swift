@@ -41,16 +41,7 @@ public enum ScreenLock {
     try? await Task.sleep(for: .milliseconds(500))
     // Touch ID or a Watch may have unlocked it meanwhile, and then the password would go into the app in front.
     guard isLocked else { return true }
-    // As the characters themselves, so the password comes out the same whatever keyboard layout the lock screen has.
-    password.forEach { character in
-      let units = Array(String(character).utf16)
-      [true, false].forEach { down in
-        let event = CGEvent(keyboardEventSource: source, virtualKey: 0x31, keyDown: down)
-        event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-        event?.post(tap: .cghidEventTap)
-      }
-    }
-    [true, false].forEach { CGEvent(keyboardEventSource: source, virtualKey: 0x24, keyDown: $0)?.post(tap: .cghidEventTap) }
+    PasswordTyping.submit(password)
     return false
   }
 }

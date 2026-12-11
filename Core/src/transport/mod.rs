@@ -3,6 +3,8 @@
 //! without anything from it; in the `session` phase the times are 2 and 6 seconds.
 
 mod ice;
+mod paths;
+mod port;
 mod quic;
 mod stream;
 #[cfg(test)]
@@ -10,7 +12,7 @@ mod tests;
 
 use std::io::{self, IoSlice, IoSliceMut};
 use std::net::{IpAddr, SocketAddr};
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::sync::{Arc, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -29,8 +31,11 @@ use crate::wire::{
     SESSION_PING_AFTER,
 };
 
-pub use ice::{IceAgent, IceServer, Mapping, connect_cached};
-pub(crate) use ice::{binding_request, binding_response};
+pub use ice::{IceAgent, IceServer, Mapping};
+pub(crate) use ice::binding_response;
+pub use paths::{Active, Paths};
+pub(crate) use paths::{Sink, Way};
+pub(crate) use port::{Port, Reply};
 
 pub const PORT: u16 = 5988;
 /// How long a client waits for QUIC before it settles for the stream carrier.
@@ -42,8 +47,10 @@ const QUEUE: usize = 64;
 type Received = Result<(Frame, Duration), Error>;
 /// The room a reader keeps in its buffer for each read.
 const READ_AHEAD: usize = 64 * 1024;
-/// Maximum QUIC UDP datagram size over Tailnet WireGuard + Geneve overlays so outer UDP packets stay below 1492 MTU.
-const OVERLAY_MAX_UDP_PAYLOAD: u16 = 1340;
+/// The largest QUIC datagram either end takes. A connection may move to a way through the Tailnet at any time, where
+/// WireGuard, Geneve and the inner IP and UDP headers go around it, and the outer packet must stay below a 1492-byte
+/// PPPoE or cellular MTU: a size found on a LAN would vanish there until QUIC noticed.
+const MAX_UDP_PAYLOAD: u16 = 1340;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -77,8 +84,6 @@ pub enum Error {
     Dead(Duration),
     #[error("the connection is closed")]
     Closed,
-    #[error("neither carrier connected; quic: {quic}; stream: {stream}")]
-    Unreachable { quic: Box<Error>, stream: Box<Error> },
 }
 
 impl Error {
@@ -112,7 +117,7 @@ pub enum PathKind {
 }
 
 impl PathKind {
-    const fn from_u8(v: u8) -> Self {
+    pub(crate) const fn from_u8(v: u8) -> Self {
         match v {
             0 => Self::Direct,
             1 => Self::Lan,
@@ -124,14 +129,19 @@ impl PathKind {
     }
 }
 
-/// Weak lock-free handle for an overlay to push live path transitions without polling.
+/// Where a path kind is kept for whoever shows it, a connection or a way, for the one that knows the path to write
+/// to as it changes. False once nobody reads it any more.
 #[derive(Clone)]
-pub(crate) struct PathUpdater(Weak<Link>);
+pub(crate) struct PathUpdater(Weak<AtomicU8>);
 
 impl PathUpdater {
+    pub(crate) fn new(kind: &Arc<AtomicU8>) -> Self {
+        PathUpdater(Arc::downgrade(kind))
+    }
+
     pub(crate) fn set(&self, kind: PathKind) -> bool {
-        let Some(link) = self.0.upgrade() else { return false };
-        link.path.store(kind as u8, Ordering::Relaxed);
+        let Some(path) = self.0.upgrade() else { return false };
+        path.store(kind as u8, Ordering::Relaxed);
         true
     }
 }
@@ -146,6 +156,8 @@ pub struct Connection {
     frames: mpsc::Receiver<Received>,
     link: Arc<Link>,
     _tasks: Tasks,
+    /// A client's paths, which carry the connection for as long as it runs.
+    _paths: Option<Arc<dyn Send + Sync>>,
 }
 
 impl Connection {
@@ -153,7 +165,8 @@ impl Connection {
         self.carrier
     }
 
-    /// Live transport path classification (`Direct` without ICE/overlay, ICE's selected pair, or active Tailnet route).
+    /// What the connection's packets travel over now. A client's follows the way its paths send by; a host's is the
+    /// way the client's handshake came by.
     pub fn path_kind(&self) -> PathKind {
         self.sender.path_kind()
     }
@@ -171,8 +184,12 @@ impl Connection {
         self.same_tailnet_user = same;
     }
 
+    pub(crate) fn keep(&mut self, paths: Arc<dyn Send + Sync>) {
+        self._paths = Some(paths);
+    }
+
     pub(crate) fn path_updater(&self) -> PathUpdater {
-        PathUpdater(Arc::downgrade(&self.link))
+        PathUpdater::new(&self.link.path)
     }
 
     /// QUIC's current estimate of the round trip; None on the stream carrier, which has none.
@@ -315,7 +332,7 @@ impl Sender {
 struct Link {
     /// The other end.
     peer: Peer,
-    path: AtomicU8,
+    path: Arc<AtomicU8>,
     sent: Stamp,
     /// When bytes last came from the peer, so a long frame still arriving is not silence.
     received: Stamp,
@@ -330,7 +347,7 @@ impl Link {
     fn new(peer: Peer) -> Arc<Self> {
         Arc::new(Link {
             peer,
-            path: AtomicU8::new(PathKind::Direct as u8),
+            path: Arc::new(AtomicU8::new(PathKind::Direct as u8)),
             sent: Stamp::new(),
             received: Stamp::new(),
             admitted: AtomicBool::new(false),
@@ -372,7 +389,7 @@ impl Stamp {
 /// The tasks behind a connection or listener, stopped when it is dropped.
 struct Tasks {
     handles: Vec<JoinHandle<()>>,
-    quic: Option<(quinn::Connection, quinn::Endpoint, bool)>,
+    quic: Option<quinn::Connection>,
 }
 
 impl Drop for Tasks {
@@ -380,11 +397,8 @@ impl Drop for Tasks {
         for handle in &self.handles {
             handle.abort();
         }
-        if let Some((connection, endpoint, owns_endpoint)) = &self.quic {
+        if let Some(connection) = &self.quic {
             connection.close(quinn::VarInt::from_u32(0), b"");
-            if *owns_endpoint {
-                endpoint.close(quinn::VarInt::from_u32(0), b"");
-            }
         }
     }
 }
@@ -408,6 +422,7 @@ fn connection(
         frames,
         link,
         _tasks: tasks,
+        _paths: None,
     }
 }
 
@@ -568,53 +583,11 @@ impl UdpPoller for Writable {
     }
 }
 
-/// Caps overlay QUIC UDP payloads at 1340 bytes so outer IP/UDP + 8B Geneve + WireGuard + inner IP/UDP framing
-/// stays safely below 1492-byte PPPoE / cellular MTUs without outer UDP fragmentation.
-pub(crate) fn overlay_endpoint_config() -> quinn::EndpointConfig {
-    let mut cfg = quinn::EndpointConfig::default();
-    let _ = cfg.max_udp_payload_size(OVERLAY_MAX_UDP_PAYLOAD);
-    cfg
-}
-
-/// Connects over a caller-managed overlay `quinn::Endpoint` (such as an embedded Tailnet WireGuard socket).
-pub(crate) async fn connect_overlay(
-    endpoint: quinn::Endpoint,
-    remote: SocketAddr,
-    config: Arc<rustls::ClientConfig>,
-) -> Result<Connection, Error> {
-    quic::handshake_on(endpoint, remote, config).await?.finish().await
-}
-
-/// Connects to a host by both carriers at once, on the same address and port: QUIC gets `QUIC_HEAD_START`, then the
-/// first carrier whose TLS handshake finished is kept, QUIC if both have.
-pub async fn connect(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
-    let mut quic = pin!(quic::handshake(address, config.clone()));
-    let mut stream = pin!(stream::tcp_handshake(address, config));
-    let mut head_start = pin!(tokio::time::sleep(QUIC_HEAD_START));
-    let mut head_started = false;
-    let mut quic_result = None;
-    let mut stream_result = None;
-    loop {
-        tokio::select! {
-            biased;
-            result = &mut quic, if quic_result.is_none() => quic_result = Some(result),
-            result = &mut stream, if stream_result.is_none() => stream_result = Some(result),
-            () = &mut head_start, if !head_started => head_started = true,
-        }
-        match (quic_result.take(), stream_result.take()) {
-            (Some(Ok(handshake)), _) => return handshake.finish().await,
-            (failed_quic, Some(Ok(handshake))) if head_started || failed_quic.is_some() => {
-                return handshake.finish().await;
-            }
-            (Some(Err(quic)), Some(Err(stream))) => {
-                return Err(Error::Unreachable { quic: Box::new(quic), stream: Box::new(stream) });
-            }
-            (quic, stream) => {
-                quic_result = quic;
-                stream_result = stream;
-            }
-        }
-    }
+/// What every QUIC endpoint runs with, a client's paths and a host's port alike.
+fn endpoint_config() -> quinn::EndpointConfig {
+    let mut config = quinn::EndpointConfig::default();
+    let _ = config.max_udp_payload_size(MAX_UDP_PAYLOAD);
+    config
 }
 
 /// A listening socket bound to `address`, nonblocking for tokio: for TCP listening already, and for an IPv6 address
@@ -638,11 +611,12 @@ fn dual_stack(address: SocketAddr, kind: socket2::Type) -> io::Result<socket2::S
     Ok(socket)
 }
 
-/// A host's port: TCP and UDP on the same port number, both handed to the same admission.
+/// A host's port: TCP and UDP on the same port number, both handed to the same admission. One QUIC endpoint takes
+/// every client, whichever way its datagrams come: the UDP port, an ICE pair, the Tailnet (see `Port`).
 pub struct Listener {
     address: SocketAddr,
     connections: mpsc::Receiver<Connection>,
-    server: quinn::ServerConfig,
+    port: Arc<Port>,
     handoff: mpsc::Sender<Connection>,
     _tasks: Tasks,
 }
@@ -652,29 +626,37 @@ impl Listener {
     /// IPv6 address takes IPv4 clients too, on every platform: Windows, unlike Apple's and Linux, makes an IPv6 socket
     /// IPv6-only unless told otherwise before it binds.
     pub async fn bind(address: SocketAddr, config: Arc<rustls::ServerConfig>) -> Result<Self, Error> {
-        let tcp = TcpListener::from_std(dual_stack(address, socket2::Type::STREAM)?.into())?;
-        let address = tcp.local_addr()?;
-        let server = quic::server_config(config.clone())?;
-        let endpoint = quinn::Endpoint::new(
-            quinn::EndpointConfig::default(),
-            Some(server.clone()),
-            dual_stack(address, socket2::Type::DGRAM)?.into(),
-            Arc::new(quinn::TokioRuntime),
-        )?;
-        let (sender, connections) = mpsc::channel(QUEUE);
-        let handles = vec![
-            tokio::spawn(stream::serve(tcp, config, sender.clone())),
-            tokio::spawn(quic::serve(endpoint, sender.clone(), |_| {})),
-        ];
-        Ok(Listener { address, connections, server, handoff: sender, _tasks: Tasks { handles, quic: None } })
+        loop {
+            let tcp = TcpListener::from_std(dual_stack(address, socket2::Type::STREAM)?.into())?;
+            let bound = tcp.local_addr()?;
+            match dual_stack(bound, socket2::Type::DGRAM) {
+                // Asked for any port, TCP got one some UDP socket already has: another may be free for both.
+                Err(error) if address.port() == 0 && error.kind() == io::ErrorKind::AddrInUse => continue,
+                udp => return Self::over(bound, Some(udp?.into()), Some(tcp), config),
+            }
+        }
     }
 
+    /// A listener no socket reaches, for clients that come by other ways alone.
     #[cfg(test)]
     pub(crate) fn virtual_only(config: Arc<rustls::ServerConfig>) -> Result<Self, Error> {
-        let server = quic::server_config(config)?;
+        Self::over(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, PORT)), None, None, config)
+    }
+
+    fn over(
+        address: SocketAddr,
+        udp: Option<std::net::UdpSocket>,
+        tcp: Option<TcpListener>,
+        config: Arc<rustls::ServerConfig>,
+    ) -> Result<Self, Error> {
+        let runtime = quinn::default_runtime().ok_or_else(|| Error::QuicConfig("no async runtime".into()))?;
+        let port = Port::new(udp.map(|udp| runtime.wrap_udp_socket(udp)).transpose()?);
+        let server = quic::server_config(config.clone())?;
+        let endpoint = quinn::Endpoint::new_with_abstract_socket(endpoint_config(), Some(server), port.clone(), runtime)?;
         let (sender, connections) = mpsc::channel(QUEUE);
-        let address = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, PORT));
-        Ok(Listener { address, connections, server, handoff: sender, _tasks: Tasks { handles: Vec::new(), quic: None } })
+        let mut handles = vec![tokio::spawn(quic::serve(endpoint, sender.clone(), port.clone()))];
+        handles.extend(tcp.map(|tcp| tokio::spawn(stream::serve(tcp, config, sender.clone()))));
+        Ok(Listener { address, connections, port, handoff: sender, _tasks: Tasks { handles, quic: None } })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -684,7 +666,7 @@ impl Listener {
     /// Answers ICE from clients of this listener, without holding the listener itself: `accept` takes `&mut self` and
     /// may wait a long time.
     pub fn answerer(&self) -> Answerer {
-        Answerer { server: self.server.clone(), handoff: self.handoff.clone() }
+        Answerer { port: self.port.clone(), listening: self.handoff.clone() }
     }
 
     /// The next client past TLS and the preamble, by either carrier. Clients that fail either, or take longer than
@@ -694,48 +676,31 @@ impl Listener {
     }
 }
 
-/// Hands ICE paths to a `Listener`'s admission. Must be called inside a tokio runtime.
+/// Opens other ways into a `Listener`'s port. Must be called inside a tokio runtime.
 #[derive(Clone)]
 pub struct Answerer {
-    server: quinn::ServerConfig,
-    handoff: mpsc::Sender<Connection>,
+    port: Arc<Port>,
+    /// Closed once the listener is gone.
+    listening: mpsc::Sender<Connection>,
 }
 
 impl Answerer {
     /// Answers a client that reached this host through ICE, in the background: the path is checked as the controlled
-    /// side, then the connection comes out of the listener's `accept` like any other, past the same admission. The
-    /// receiver gets the selected pair once the connection is handed on, or the error that ended the attempt.
+    /// side, then the client's datagrams over it reach the listener's port like any others, and its connections come
+    /// out of `accept` past the same admission. The receiver gets the selected pair, or the error that ended the
+    /// attempt.
     pub fn answer(&self, agent: IceAgent, remote_ufrag: String, remote_pwd: String) -> oneshot::Receiver<Result<String, Error>> {
-        let server = self.server.clone();
-        let handoff = self.handoff.clone();
+        let (port, listening) = (self.port.clone(), self.listening.clone());
         let (reporter, outcome) = oneshot::channel();
         tokio::spawn(async move {
-            let result: Result<String, Error> = async {
-                let path = agent.accept(remote_ufrag, remote_pwd).await?;
-                let pair = path.pair().to_owned();
-                path.answer(server, handoff).await?;
-                Ok(pair)
-            }
-            .await;
-            let _ = reporter.send(result);
+            let _ = reporter.send(agent.answer(remote_ufrag, remote_pwd, port, listening).await);
         });
         outcome
     }
 
-    /// Accepts incoming QUIC sessions from an overlay socket (such as Tailnet UDP `:5988`) into this listener's
-    /// admission queue until either `socket` or the listener closes.
-    pub(crate) fn serve_overlay<F>(&self, socket: Arc<dyn quinn::AsyncUdpSocket>, on_accept: F) -> Result<JoinHandle<()>, Error>
-    where
-        F: Fn(&mut Connection) + Send + Sync + 'static,
-    {
-        let runtime = quinn::default_runtime().ok_or_else(|| Error::QuicConfig("no async runtime".into()))?;
-        let endpoint =
-            quinn::Endpoint::new_with_abstract_socket(overlay_endpoint_config(), Some(self.server.clone()), socket, runtime)?;
-        let handoff = self.handoff.clone();
-        Ok(tokio::spawn(async move {
-            quic::serve(endpoint.clone(), handoff, on_accept).await;
-            endpoint.close(quinn::VarInt::from_u32(0), b"listener closed");
-        }))
+    /// The listener's port, for the Tailnet to hand its clients' datagrams to.
+    pub(crate) fn port(&self) -> &Arc<Port> {
+        &self.port
     }
 }
 

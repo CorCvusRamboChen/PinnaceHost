@@ -1,10 +1,10 @@
-//! ICE between two agents on loopback, then QUIC over the path they select.
+//! ICE between two agents on loopback, then QUIC over the pair they select, as one of a client's ways to the host.
 
 use std::sync::Arc;
 
 use pinnace_core::identity::Identity;
 use pinnace_core::tls::{AcceptedKeys, client_config, server_config};
-use pinnace_core::transport::{Carrier, Connection, IceAgent, IceServer, Listener, Mapping, PathKind};
+use pinnace_core::transport::{Carrier, Connection, IceAgent, IceServer, Listener, Mapping, PathKind, Paths};
 use pinnace_core::wire::{Channel, Frame};
 use stun::message::{BINDING_SUCCESS, Message};
 use stun::xoraddr::XorMappedAddress;
@@ -43,13 +43,12 @@ async fn ice_selects_a_loopback_pair_and_quic_runs_over_it() {
     )
     .await
     .unwrap();
-    let client_side = client_config(&client, AcceptedKeys::only([host.key()])).unwrap();
+    let paths = Paths::new(client_config(&client, AcceptedKeys::only([host.key()])).unwrap()).unwrap();
 
-    listener.answerer().answer(host_agent, client_credentials.0, client_credentials.1);
-    let (accepted, connected) = tokio::join!(
-        listener.accept(),
-        client_agent.dial(host_credentials.0, host_credentials.1, client_side.clone())
-    );
+    let answered = listener.answerer().answer(host_agent, client_credentials.0, client_credentials.1);
+    assert!(client_agent.join(&paths, "ice".into(), host_credentials.0, host_credentials.1).await.unwrap());
+    assert!(answered.await.unwrap().unwrap().contains("host"));
+    let (accepted, connected) = tokio::join!(listener.accept(), paths.connect());
     let (mut accepted, mut connected) = (accepted.unwrap(), connected.unwrap());
 
     assert_eq!((accepted.carrier(), connected.carrier()), (Carrier::Quic, Carrier::Quic));
@@ -66,10 +65,8 @@ async fn ice_selects_a_loopback_pair_and_quic_runs_over_it() {
     drop(connected);
     drop(accepted);
 
-    let (reaccepted, reconnected) = tokio::join!(
-        listener.accept(),
-        pinnace_core::transport::connect_cached(host.key(), client_side)
-    );
+    // The pair stays with the paths: the next connection runs over it without another attempt.
+    let (reaccepted, reconnected) = tokio::join!(listener.accept(), paths.connect());
     let mut reaccepted = reaccepted.unwrap();
     let mut reconnected = reconnected.unwrap();
     assert_eq!(reconnected.path_kind(), PathKind::Lan);
@@ -77,6 +74,46 @@ async fn ice_selects_a_loopback_pair_and_quic_runs_over_it() {
     assert_eq!(reaccepted.recv().await.unwrap(), control(b"reused"));
     reaccepted.send(control(b"instant")).await.unwrap();
     assert_eq!(after_bottle(&mut reconnected).await, control(b"instant"));
+}
+
+/// A session that began over the pair ICE found goes on over the host's address once that answers. The host's one
+/// endpoint serves both ways, so the connection moves instead of ending, and a second session joins it there.
+#[tokio::test]
+async fn a_session_over_ice_moves_to_the_hosts_address_once_it_answers() {
+    let (host, client, host_agent, client_agent, host_credentials, client_credentials) = gathered_pair(&[], None).await;
+    let mut listener = Listener::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::new(server_config(&host, AcceptedKeys::only([client.key()])).unwrap()),
+    )
+    .await
+    .unwrap();
+    let paths = Paths::new(client_config(&client, AcceptedKeys::only([host.key()])).unwrap()).unwrap();
+
+    listener.answerer().answer(host_agent, client_credentials.0, client_credentials.1);
+    assert!(client_agent.join(&paths, "ice".into(), host_credentials.0, host_credentials.1).await.unwrap());
+    let (accepted, connected) = tokio::join!(listener.accept(), paths.connect());
+    let (mut accepted, mut connected) = (accepted.unwrap(), connected.unwrap());
+    assert_eq!(paths.active().unwrap().label, "ice");
+    connected.send(control(b"over ice")).await.unwrap();
+    assert_eq!(accepted.recv().await.unwrap(), control(b"over ice"));
+
+    paths.add_address(listener.local_addr(), "address".into()).await.unwrap();
+    paths.settled().await;
+    connected.send(control(b"direct")).await.unwrap();
+    assert_eq!(accepted.recv().await.unwrap(), control(b"direct"));
+    assert_eq!(connected.path_kind(), PathKind::Direct);
+    assert_eq!(paths.active().unwrap().label, "address");
+    accepted.send(control(b"both ways")).await.unwrap();
+    assert_eq!(after_bottle(&mut connected).await, control(b"both ways"));
+
+    // A second session connects over the address at once, the first still running.
+    let (also_accepted, also_connected) = tokio::join!(listener.accept(), paths.connect());
+    let (mut also_accepted, also_connected) = (also_accepted.unwrap(), also_connected.unwrap());
+    assert_eq!(also_connected.path_kind(), PathKind::Direct);
+    also_connected.send(control(b"second")).await.unwrap();
+    assert_eq!(also_accepted.recv().await.unwrap(), control(b"second"));
+    connected.send(control(b"first")).await.unwrap();
+    assert_eq!(accepted.recv().await.unwrap(), control(b"first"));
 }
 
 /// Two STUN servers on loopback see the same mapping, so each side's NAT is independent and has a server-reflexive
@@ -93,13 +130,11 @@ async fn stun_maps_the_nat_and_probing_still_selects_a_pair() {
     )
     .await
     .unwrap();
-    let client_side = client_config(&client, AcceptedKeys::only([host.key()])).unwrap();
+    let paths = Paths::new(client_config(&client, AcceptedKeys::only([host.key()])).unwrap()).unwrap();
 
     listener.answerer().answer(host_agent, client_credentials.0, client_credentials.1);
-    let (accepted, connected) = tokio::join!(
-        listener.accept(),
-        client_agent.dial(host_credentials.0, host_credentials.1, client_side)
-    );
+    assert!(client_agent.join(&paths, "ice".into(), host_credentials.0, host_credentials.1).await.unwrap());
+    let (accepted, connected) = tokio::join!(listener.accept(), paths.connect());
     let (mut accepted, connected) = (accepted.unwrap(), connected.unwrap());
     connected.send(control(b"probed")).await.unwrap();
     assert_eq!(accepted.recv().await.unwrap(), control(b"probed"));

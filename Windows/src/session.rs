@@ -67,10 +67,22 @@ fn phases(request: &ControlRequest) -> &'static [Phase] {
         RequestPairing {} => &[Admission, Admitted],
         BeginSession { .. } => &[Admitted],
         FetchPreview {}
-        | FetchSurfaceThreads { .. }
-        | WatchSurfaceThread { .. }
-        | UnwatchSurfaceThread { .. }
-        | PerformSurfaceAction { .. } => &[Admitted, Session],
+        | FetchThreads { .. }
+        | WatchThread { .. }
+        | UnwatchThread { .. }
+        | StartThread { .. }
+        | SendPrompt { .. }
+        | AnswerRequest { .. }
+        | InterruptThread { .. }
+        | RenameThread { .. }
+        | FetchModels { .. }
+        | ForkThread { .. }
+        | RevertThread { .. }
+        | CompactThread { .. }
+        | StartReview { .. }
+        | FetchItemImage { .. }
+        | SendTerminalInput { .. } => &[Admitted, Session],
+        Leave {} => &[Admitted, Starting, Session],
         _ => &[Session],
     }
 }
@@ -112,6 +124,8 @@ struct Session {
     closing_since: Option<Instant>,
     began: Instant,
     stopped: bool,
+    /// The client sent `leave`, ending its session on purpose rather than losing its connection.
+    left: bool,
     control: mpsc::UnboundedSender<Frame>,
     video: mpsc::Sender<Frame>,
     /// Video bytes queued here that the core hasn't taken yet.
@@ -184,6 +198,7 @@ pub async fn run(host: Arc<Host>, connection: Arc<Connection>, id: u64, mut kill
         closing_since: None,
         began: Instant::now(),
         stopped: false,
+        left: false,
         control,
         video,
         pending_video,
@@ -410,6 +425,12 @@ impl Session {
             }
             // Every session hears who operates now, this one through `Told::Controller`.
             ControlRequest::TakeControl {} => self.host.hub.take_control(self.id),
+            // The phone ends its session on purpose: no display is kept for it to come back to.
+            ControlRequest::Leave {} => {
+                log::info!("Client {} left", self.id);
+                self.left = true;
+                self.stopped = true;
+            }
             ControlRequest::SetAudio { on } => {
                 if let Some(audio) = &self.audio {
                     audio.set_on(on);
@@ -448,9 +469,29 @@ impl Session {
             ControlRequest::FetchDockMenu { .. } | ControlRequest::PressDockMenuItem { .. } => {
                 Some(ControlResponse::MenuFailed { failure: Failure::NotInDock {} })
             }
-            ControlRequest::FetchSurfaceThreads { .. } => Some(ControlResponse::SurfaceThreads { threads: vec![] }),
-            ControlRequest::WatchSurfaceThread { provider, .. } | ControlRequest::PerformSurfaceAction { provider, .. } => {
-                Some(ControlResponse::SurfaceActionFailed { failure: Failure::UnknownProvider { provider } })
+            // No agent provider runs on Windows yet, and none is offered in `hello`.
+            ControlRequest::FetchThreads { .. } => Some(ControlResponse::Threads { threads: vec![] }),
+            ControlRequest::WatchThread { provider, id }
+            | ControlRequest::SendPrompt { provider, id, .. }
+            | ControlRequest::AnswerRequest { provider, id, .. }
+            | ControlRequest::InterruptThread { provider, id }
+            | ControlRequest::RenameThread { provider, id, .. }
+            | ControlRequest::ForkThread { provider, id }
+            | ControlRequest::RevertThread { provider, id, .. }
+            | ControlRequest::CompactThread { provider, id }
+            | ControlRequest::StartReview { provider, id, .. }
+            | ControlRequest::FetchItemImage { provider, id, .. }
+            | ControlRequest::SendTerminalInput { provider, id, .. } => Some(ControlResponse::ThreadError {
+                failure: Failure::UnknownProvider { provider: provider.clone() },
+                provider,
+                id: Some(id),
+            }),
+            ControlRequest::StartThread { provider, .. } | ControlRequest::FetchModels { provider } => {
+                Some(ControlResponse::ThreadError {
+                    failure: Failure::UnknownProvider { provider: provider.clone() },
+                    provider,
+                    id: None,
+                })
             }
             _ => None,
         };
@@ -484,7 +525,7 @@ impl Session {
             features: vec![HostFeature::Launcher, HostFeature::MenuBar, HostFeature::TextInput, HostFeature::Audio],
             controller: self.host.hub.operating_name(&self.peer_key),
             locked: crate::system::screen_locked().then(|| self.user()),
-            surface_providers: None,
+            agent_providers: None,
         };
         self.send_control(ControlResponse::Hello { host: info }, false);
     }
@@ -557,7 +598,7 @@ impl Session {
             }
             CodeAttempt::Exhausted => {
                 self.admission = Admission::Checking;
-                self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::TooManyAttempts });
+                self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::CodesUsedUp });
             }
         }
     }
@@ -648,7 +689,7 @@ impl Session {
         log::info!("Client {} failed its code attempt: {why}", self.id);
         if self.host.trust.code_attempt_failed(self.id) {
             self.admission = Admission::Checking;
-            return self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::TooManyAttempts });
+            return self.refuse(ControlResponse::AuthenticationFailed { reason: AuthenticationFailure::CodesUsedUp });
         }
         self.admission = Admission::AwaitingCode;
         self.send_control(ControlResponse::CodeRejected { reason: CodeRejection::Wrong }, false);
@@ -1018,10 +1059,11 @@ impl Session {
             injector.stop();
         }
         self.audio = None;
-        // The desktop puts the windows it moved back as its thread ends; the stage stays a while as the spare.
+        // The desktop puts the windows it moved back as its thread ends; the stage stays a while as the spare, unless the
+        // phone left on purpose.
         self.desk = None;
         if self.session_started {
-            self.host.hub.leave(self.id);
+            self.host.hub.leave(self.id, !self.left);
         }
         self.connection.close();
         log::info!("Client {} closed", self.id);
